@@ -2,8 +2,8 @@
 // XForwarder Web UI - Host Telemetry & Topology Renderer (Native ES Module)
 // ============================================================================
 
-import { formatBytes, formatTrafficMB, formatEngineVersion, escapeHtml, showToast, getRuleId, copyText } from "./utils.js";
-import { lastTrafficData } from "./state.js";
+import { formatBytes, formatTrafficMB, formatEngineVersion, formatLoss50Badge, escapeHtml, showToast, getRuleId, copyText } from "./utils.js";
+import { lastTrafficData, lastLatestLoss, lastRuntime, currentRules } from "./state.js";
 import { t } from "./i18n.js";
 
 export let _trafficModeRate = true;
@@ -664,6 +664,65 @@ export function renderStats(rules, runtime, traffic) {
     }
 }
 
+function _findTunnelFallbackLoss(probeIpKey) {
+    if (!probeIpKey || !Array.isArray(currentRules) || !lastRuntime || !lastRuntime.rules_state) {
+        return null;
+    }
+    const rulesState = lastRuntime.rules_state;
+    let disabledFallback = null;
+    for (const rule of currentRules) {
+        if (!rule) continue;
+        const rId = getRuleId(rule);
+        const rState = rulesState[rId] || rulesState[String(rule.port)] || null;
+        const destStats = rState && rState.dest_stats ? rState.dest_stats : null;
+        if (!destStats) continue;
+
+        for (const dest of (rule.destinations || [])) {
+            if (!dest) continue;
+            const dStat = destStats[`prio_${dest.priority}`];
+            if (!dStat) continue;
+
+            const destIp = String(dest.target || "").trim().replace(/^\[|\]$/g, "").toLowerCase();
+            if (destIp === probeIpKey && dStat.packet_loss !== undefined && dStat.packet_loss !== null) {
+                const lossVal = Number(dStat.packet_loss);
+                if (!isNaN(lossVal)) {
+                    if (dest.enabled !== false) return lossVal;
+                    if (disabledFallback === null) disabledFallback = lossVal;
+                }
+            }
+
+            if (Array.isArray(dStat.lb_members)) {
+                for (const m of dStat.lb_members) {
+                    if (!m) continue;
+                    const mIp = String(m.target || "").trim().replace(/^\[|\]$/g, "").toLowerCase();
+                    if (mIp === probeIpKey && m.packet_loss !== undefined && m.packet_loss !== null) {
+                        const mLoss = Number(m.packet_loss);
+                        if (!isNaN(mLoss)) {
+                            if (dest.enabled !== false) return mLoss;
+                            if (disabledFallback === null) disabledFallback = mLoss;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return disabledFallback;
+}
+
+function _renderTunnelLossBadge(t, isUp) {
+    if (!isUp) return "";
+    const probeIpKey = String(t.target_to_ping || t.peer_ip || "").split("/")[0].trim().replace(/^\[|\]$/g, "").toLowerCase();
+    if (!probeIpKey) return "";
+
+    const lossInfo = (lastLatestLoss && lastLatestLoss[probeIpKey]) ? lastLatestLoss[probeIpKey] : null;
+    let fallbackLoss = _findTunnelFallbackLoss(probeIpKey);
+    if (!lossInfo && fallbackLoss === null && !t.reachable && t.target_to_ping) {
+        fallbackLoss = 100;
+    }
+    if (!lossInfo && fallbackLoss === null) return "";
+    return formatLoss50Badge(lossInfo, fallbackLoss);
+}
+
 export function renderNetworkTopology(network) {
     if (!network) return;
 
@@ -766,6 +825,7 @@ export function renderNetworkTopology(network) {
 
                 const localIpClean = String(t.ip || "").split("/")[0].trim();
                 const peerIpClean = String(t.peer_ip || "").split("/")[0].trim();
+                const tunnelLossBadge = _renderTunnelLossBadge(t, isUp);
                 const copySvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
                 return `
                     <div class="tunnel-card ${isUp ? 'is-up' : 'is-down'}">
@@ -795,9 +855,12 @@ export function renderNetworkTopology(network) {
                         </div>
                         ${tTrafficHtml}
                         <div class="tunnel-card-footer">
-                            <div class="tunnel-ping-pill ${pingClass}" title="Real-time roundtrip latency probe">
-                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-                                <span>${pingText}</span>
+                            <div class="tunnel-telemetry-pills">
+                                <div class="tunnel-ping-pill ${pingClass}" title="Real-time roundtrip latency probe">
+                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                                    <span>${pingText}</span>
+                                </div>
+                                ${tunnelLossBadge}
                             </div>
                             <span class="tunnel-mtu-tag">MTU ${t.mtu || 1500}</span>
                         </div>

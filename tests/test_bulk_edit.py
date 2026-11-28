@@ -462,12 +462,15 @@ class TestBulkEdit(unittest.TestCase):
         with open(os.path.join(REPO_ROOT, "web", "js", "modules", "i18n.js"), "r", encoding="utf-8") as f:
             i18n_js = f.read()
 
-        for dom_id in ("btnBulkModeToggle", "bulkSelectionBar", "bulkEditModal", "bulkPreviewList", "btnApplyBulkEdit"):
+        for dom_id in ("btnBulkModeToggle", "bulkSelectionBar", "bulkEditModal", "bulkPreviewList", "btnApplyBulkEdit", "bulkQuickGrid", "bulkAdvancedDetails", "bulkFieldTarget"):
             self.assertIn(f'id="{dom_id}"', html)
         self.assertIn("./js/modules/bulk_edit.js", app_js)
         self.assertIn("initBulkEdit(fetchStatus)", app_js)
+        self.assertIn("enterBulkModeForCategory", app_js)
         self.assertIn('"bulk.mode_btn": "Bulk Edit"', i18n_js)
         self.assertIn('"bulk.mode_btn": "ویرایش گروهی"', i18n_js)
+        self.assertIn('"bulk.keep_current": "— Keep Current —"', i18n_js)
+        self.assertIn('"bulk.keep_current": "— بدون تغییر —"', i18n_js)
 
     def test_rule_only_patch_with_by_ip_mode_and_missing_id_skip_incompatible(self):
         """Verifies rule_patch works even if match.mode='by_ip' has empty target_ip, and missing IDs skip cleanly."""

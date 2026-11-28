@@ -19,6 +19,8 @@ import { t } from "./i18n.js";
 let _fetchStatusCb = null;
 let _previewDebounceTimer = null;
 let _lastPreviewResponse = null;
+let _openedFromShortcut = false;
+let _wasBulkActiveBeforeShortcut = false;
 
 function cleanIp(val) {
     return String(val || "").trim().replace(/^\[|\]$/g, "").toLowerCase();
@@ -153,6 +155,8 @@ export function enterBulkModeForIp(targetIp) {
     if (!clean) return;
     const ipIndex = collectTargetIpIndex(currentRules);
     const match = ipIndex.find(item => item.ip === clean);
+    _wasBulkActiveBeforeShortcut = isBulkModeActive();
+    _openedFromShortcut = true;
     setBulkModeActive(true);
     if (match && match.ruleIds.length > 0) {
         setSelectedRuleIds(match.ruleIds);
@@ -162,6 +166,28 @@ export function enterBulkModeForIp(targetIp) {
     if (match && match.ruleIds.length > 0) {
         openBulkEditModal(clean);
     }
+}
+
+export function enterBulkModeForCategory(catKey) {
+    const targetCat = String(catKey || "");
+    const ids = (Array.isArray(currentRules) ? currentRules : [])
+        .filter(r => {
+            const rc = String(r.category || "").trim();
+            return targetCat === "__uncategorized__" ? !rc : rc === targetCat;
+        })
+        .map(r => getRuleId(r))
+        .filter(Boolean);
+    if (ids.length === 0) {
+        showToast(t("bulk.select_first", {}, "Select at least one port rule first"), "warn");
+        return;
+    }
+    _wasBulkActiveBeforeShortcut = isBulkModeActive();
+    _openedFromShortcut = true;
+    setBulkModeActive(true);
+    setSelectedRuleIds(ids);
+    renderRules(currentRules, lastRuntime);
+    refreshBulkSelectionBar();
+    openBulkEditModal("");
 }
 
 function populateNetworkInterfaceSelects() {
@@ -190,20 +216,32 @@ function populateNetworkInterfaceSelects() {
         options.push({ name: primaryWan, label: `${primaryWan} (Primary WAN)` });
     }
 
+    const keepLabel = escapeHtml(t("bulk.keep_current", {}, "— Keep Current —"));
+
     const outSel = document.getElementById("bulkFieldTunnelIface");
     if (outSel) {
         const prev = outSel.value;
-        outSel.innerHTML = `<option value="">${escapeHtml(t("modal.tunnel_iface_auto", {}, "Auto (Kernel Route)"))}</option>` +
+        outSel.innerHTML = `<option value="__keep__">${keepLabel}</option>` +
+            `<option value="__auto__">${escapeHtml(t("modal.tunnel_iface_auto", {}, "Auto (Kernel Route)"))}</option>` +
             options.map(o => `<option value="${escapeHtml(o.name)}">${escapeHtml(o.label)}</option>`).join("");
-        if (prev) outSel.value = prev;
+        if (prev && Array.from(outSel.options).some(o => o.value === prev)) {
+            outSel.value = prev;
+        } else {
+            outSel.value = "__keep__";
+        }
     }
 
     const inSel = document.getElementById("bulkFieldIngressIface");
     if (inSel) {
         const prev = inSel.value;
-        inSel.innerHTML = `<option value="">${escapeHtml(t("modal.ingress_iface_auto", {}, "Auto (All Non-WAN)"))}</option>` +
+        inSel.innerHTML = `<option value="__keep__">${keepLabel}</option>` +
+            `<option value="__auto__">${escapeHtml(t("modal.ingress_iface_auto", {}, "Auto (All Non-WAN)"))}</option>` +
             options.map(o => `<option value="${escapeHtml(o.name)}">${escapeHtml(o.label)}</option>`).join("");
-        if (prev) inSel.value = prev;
+        if (prev && Array.from(inSel.options).some(o => o.value === prev)) {
+            inSel.value = prev;
+        } else {
+            inSel.value = "__keep__";
+        }
     }
 }
 
@@ -218,16 +256,34 @@ function resetBulkModalForm(preselectedIp = "") {
     if (tabPaths) tabPaths.style.display = "block";
     if (tabRule) tabRule.style.display = "none";
 
+    // Reset quick fields (no checkboxes needed)
+    const targetInp = document.getElementById("bulkFieldTarget");
+    if (targetInp) targetInp.value = "";
+    ["bulkFieldType", "bulkFieldTunnelIface", "bulkFieldIngressIface", "bulkFieldEnabled", "bulkFieldPortMode", "bulkFieldProxyProto", "bulkFieldIsRelay", "bulkRuleProto", "bulkRuleOverride"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = "__keep__";
+    });
+    const portInp = document.getElementById("bulkFieldPort");
+    if (portInp) {
+        portInp.value = "";
+        portInp.style.display = "none";
+        portInp.disabled = true;
+    }
+
+    // Reset clearable advanced checkbox fields & collapse Advanced drawer
     document.querySelectorAll("#bulkEditModal .bulk-opt-toggle").forEach(chk => {
         chk.checked = false;
         const row = chk.closest(".bulk-field-row");
         if (row) {
             row.classList.remove("is-enabled");
-            row.querySelectorAll(".bulk-opt-input, #bulkFieldPort").forEach(el => {
+            row.querySelectorAll(".bulk-opt-input").forEach(el => {
+                el.value = "";
                 el.disabled = true;
             });
         }
     });
+    const advDetails = document.getElementById("bulkAdvancedDetails");
+    if (advDetails) advDetails.open = false;
 
     const skipChk = document.getElementById("bulkSkipIncompatible");
     if (skipChk) skipChk.checked = false;
@@ -252,9 +308,7 @@ function resetBulkModalForm(preselectedIp = "") {
     if (matchModeSel) {
         if (preselectedIp && ipIndex.some(x => x.ip === preselectedIp)) {
             matchModeSel.value = "by_ip";
-        } else if (ipIndex.length > 0 && ipIndex[0].count === selectedRules.length) {
-            matchModeSel.value = "by_ip";
-        } else if (ipIndex.length > 0 && ipIndex[0].count > 1) {
+        } else if (ipIndex.length > 0 && ipIndex[0].count >= 1) {
             matchModeSel.value = "by_ip";
         } else {
             matchModeSel.value = "by_priority";
@@ -263,6 +317,7 @@ function resetBulkModalForm(preselectedIp = "") {
 
     syncBulkActionScopeVisibility();
     populateNetworkInterfaceSelects();
+    updateAdvancedActiveBadge();
 
     if (!lastNetwork) {
         fetch(`${API_BASE}/network`)
@@ -323,6 +378,7 @@ function syncBulkActionScopeVisibility() {
     const matchIpGrp = document.getElementById("bulkMatchIpGroup");
     const matchPrioGrp = document.getElementById("bulkMatchPrioGroup");
     const insertPosGrp = document.getElementById("bulkInsertPosGroup");
+    const quickGrid = document.getElementById("bulkQuickGrid");
     const fieldsGrid = document.getElementById("bulkDestFieldsGrid");
 
     const isAdd = action === "add_priority";
@@ -332,7 +388,31 @@ function syncBulkActionScopeVisibility() {
     if (insertPosGrp) insertPosGrp.style.display = isAdd ? "block" : "none";
     if (matchIpGrp) matchIpGrp.style.display = (!isAdd && matchMode === "by_ip") ? "block" : "none";
     if (matchPrioGrp) matchPrioGrp.style.display = (!isAdd && matchMode === "by_priority") ? "block" : "none";
-    if (fieldsGrid) fieldsGrid.style.display = isRemove ? "none" : "grid";
+    if (quickGrid) quickGrid.style.display = isRemove ? "none" : "grid";
+    if (fieldsGrid) {
+        fieldsGrid.querySelectorAll(".bulk-quick-field, .bulk-field-row").forEach(el => {
+            if (el.dataset.field !== "action") {
+                el.style.display = isRemove ? "none" : "";
+            }
+        });
+    }
+}
+
+function updateAdvancedActiveBadge() {
+    const badge = document.getElementById("bulkAdvActiveBadge");
+    if (!badge) return;
+    let cnt = 0;
+    const action = document.getElementById("bulkDestAction")?.value || "update";
+    if (action !== "update") cnt += 1;
+    ["bulkFieldPortMode", "bulkFieldIngressIface", "bulkFieldProxyProto", "bulkFieldIsRelay"].forEach(id => {
+        const val = document.getElementById(id)?.value;
+        if (val && val !== "__keep__") cnt += 1;
+    });
+    document.querySelectorAll("#bulkAdvancedDetails .bulk-opt-toggle").forEach(chk => {
+        if (chk.checked) cnt += 1;
+    });
+    badge.textContent = String(cnt);
+    badge.style.display = cnt > 0 ? "inline-flex" : "none";
 }
 
 function buildBulkPayloadFromModal() {
@@ -352,24 +432,28 @@ function buildBulkPayloadFromModal() {
 
     const destPatch = {};
     if (action !== "remove_matching") {
-        if (document.getElementById("bulkFieldTargetToggle")?.checked) {
-            destPatch.target = (document.getElementById("bulkFieldTarget")?.value || "").trim();
+        const newTarget = (document.getElementById("bulkFieldTarget")?.value || "").trim();
+        if (newTarget) {
+            destPatch.target = newTarget;
         }
-        if (document.getElementById("bulkFieldTypeToggle")?.checked) {
-            destPatch.type = document.getElementById("bulkFieldType")?.value || "nftables";
+        const typeVal = document.getElementById("bulkFieldType")?.value || "__keep__";
+        if (typeVal && typeVal !== "__keep__") {
+            destPatch.type = typeVal;
         }
-        if (document.getElementById("bulkFieldPortToggle")?.checked) {
-            const pMode = document.getElementById("bulkFieldPortMode")?.value || "match_inbound";
-            destPatch.port_mode = pMode;
-            if (pMode === "explicit") {
+        const portMode = document.getElementById("bulkFieldPortMode")?.value || "__keep__";
+        if (portMode && portMode !== "__keep__") {
+            destPatch.port_mode = portMode;
+            if (portMode === "explicit") {
                 destPatch.port = (document.getElementById("bulkFieldPort")?.value || "").trim();
             }
         }
-        if (document.getElementById("bulkFieldTunnelIfaceToggle")?.checked) {
-            destPatch.tunnel_iface = (document.getElementById("bulkFieldTunnelIface")?.value || "").trim();
+        const outIf = document.getElementById("bulkFieldTunnelIface")?.value || "__keep__";
+        if (outIf !== "__keep__") {
+            destPatch.tunnel_iface = (outIf === "__auto__") ? "" : outIf.trim();
         }
-        if (document.getElementById("bulkFieldIngressIfaceToggle")?.checked) {
-            destPatch.ingress_iface = (document.getElementById("bulkFieldIngressIface")?.value || "").trim();
+        const inIf = document.getElementById("bulkFieldIngressIface")?.value || "__keep__";
+        if (inIf !== "__keep__") {
+            destPatch.ingress_iface = (inIf === "__auto__") ? "" : inIf.trim();
         }
         if (document.getElementById("bulkFieldSpoofIpToggle")?.checked) {
             destPatch.spoof_ip = (document.getElementById("bulkFieldSpoofIp")?.value || "").trim();
@@ -382,14 +466,17 @@ function buildBulkPayloadFromModal() {
             const ep = (document.getElementById("bulkFieldExitPort")?.value || "").trim();
             if (ep) destPatch.exit_port = ep;
         }
-        if (document.getElementById("bulkFieldEnabledToggle")?.checked) {
-            destPatch.enabled = (document.getElementById("bulkFieldEnabled")?.value !== "false");
+        const enabledVal = document.getElementById("bulkFieldEnabled")?.value || "__keep__";
+        if (enabledVal !== "__keep__") {
+            destPatch.enabled = (enabledVal !== "false");
         }
-        if (document.getElementById("bulkFieldProxyProtoToggle")?.checked) {
-            destPatch.proxy_protocol = (document.getElementById("bulkFieldProxyProto")?.value === "true");
+        const proxyVal = document.getElementById("bulkFieldProxyProto")?.value || "__keep__";
+        if (proxyVal !== "__keep__") {
+            destPatch.proxy_protocol = (proxyVal === "true");
         }
-        if (document.getElementById("bulkFieldIsRelayToggle")?.checked) {
-            destPatch.is_relay = (document.getElementById("bulkFieldIsRelay")?.value === "true");
+        const relayVal = document.getElementById("bulkFieldIsRelay")?.value || "__keep__";
+        if (relayVal !== "__keep__") {
+            destPatch.is_relay = (relayVal === "true");
         }
         if (document.getElementById("bulkFieldCommentToggle")?.checked) {
             destPatch.comment = (document.getElementById("bulkFieldComment")?.value || "").trim();
@@ -397,14 +484,16 @@ function buildBulkPayloadFromModal() {
     }
 
     const rulePatch = {};
-    if (document.getElementById("bulkRuleProtoToggle")?.checked) {
-        rulePatch.protocol = document.getElementById("bulkRuleProto")?.value || "both";
+    const protoVal = document.getElementById("bulkRuleProto")?.value || "__keep__";
+    if (protoVal !== "__keep__") {
+        rulePatch.protocol = protoVal;
     }
     if (document.getElementById("bulkRuleCatToggle")?.checked) {
         rulePatch.category = (document.getElementById("bulkRuleCategory")?.value || "").trim();
     }
-    if (document.getElementById("bulkRuleOverrideToggle")?.checked) {
-        rulePatch.force_override = parseInt(document.getElementById("bulkRuleOverride")?.value || "0", 10) || 0;
+    const overrideVal = document.getElementById("bulkRuleOverride")?.value || "__keep__";
+    if (overrideVal !== "__keep__") {
+        rulePatch.force_override = parseInt(overrideVal, 10) || 0;
     }
     if (document.getElementById("bulkRuleMaxLatToggle")?.checked) {
         const rawLat = (document.getElementById("bulkRuleMaxLat")?.value || "").trim();
@@ -534,12 +623,25 @@ export function openBulkEditModal(preselectedIp = "") {
     if (!modal) return;
     resetBulkModalForm(preselectedIp);
     modal.classList.add("show");
+    setTimeout(() => {
+        const inp = document.getElementById("bulkFieldTarget");
+        if (inp) inp.focus();
+    }, 45);
 }
 
 export function closeBulkEditModal() {
     clearTimeout(_previewDebounceTimer);
     const modal = document.getElementById("bulkEditModal");
     if (modal) modal.classList.remove("show");
+    if (_openedFromShortcut) {
+        _openedFromShortcut = false;
+        if (!_wasBulkActiveBeforeShortcut) {
+            clearSelectedRuleIds();
+            setBulkModeActive(false);
+            renderRules(currentRules, lastRuntime);
+            refreshBulkSelectionBar();
+        }
+    }
 }
 
 async function applyBulkEditChanges() {
@@ -752,32 +854,46 @@ export function initBulkEdit(fetchStatusCallback) {
                     row.querySelectorAll(".bulk-opt-input").forEach(el => {
                         el.disabled = !on;
                     });
-                    const portInp = row.querySelector("#bulkFieldPort");
-                    const portMode = row.querySelector("#bulkFieldPortMode");
-                    if (portInp && portMode) {
-                        portInp.disabled = !on || portMode.value !== "explicit";
+                    if (on) {
+                        const firstInp = row.querySelector(".bulk-opt-input");
+                        if (firstInp) firstInp.focus();
                     }
                 }
             }
             if (target.id === "bulkFieldPortMode") {
                 const portInp = document.getElementById("bulkFieldPort");
-                const toggleOn = Boolean(document.getElementById("bulkFieldPortToggle")?.checked);
                 if (portInp) {
                     const isExplicit = target.value === "explicit";
                     portInp.style.display = isExplicit ? "block" : "none";
-                    portInp.disabled = !toggleOn || !isExplicit;
+                    portInp.disabled = !isExplicit;
+                    if (isExplicit) portInp.focus();
                 }
             }
             if (target.id === "bulkDestAction" || target.id === "bulkMatchMode") {
                 syncBulkActionScopeVisibility();
             }
+            updateAdvancedActiveBadge();
             scheduleBulkPreview();
         });
 
         modal.addEventListener("input", (ev) => {
-            if (ev.target.closest(".bulk-field-row, .bulk-scope-box")) {
+            if (ev.target.closest(".bulk-quick-field, .bulk-field-row, .bulk-scope-box")) {
+                updateAdvancedActiveBadge();
                 scheduleBulkPreview();
             }
         });
+
+        const targetIpInp = document.getElementById("bulkFieldTarget");
+        if (targetIpInp) {
+            targetIpInp.addEventListener("keydown", (ev) => {
+                if (ev.key === "Enter") {
+                    ev.preventDefault();
+                    const { hasMutation } = buildBulkPayloadFromModal();
+                    if (hasMutation) {
+                        applyBulkEditChanges();
+                    }
+                }
+            });
+        }
     }
 }

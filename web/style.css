@@ -3045,9 +3045,40 @@ input:-webkit-autofill:active {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 8px;
     margin-top: auto;
     padding-top: 8px;
     border-top: 1px solid var(--border-color);
+}
+
+.tunnel-telemetry-pills {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+}
+
+.tunnel-telemetry-pills .loss50-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    padding: 5px 9px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    line-height: 1;
+}
+
+.tunnel-telemetry-pills .loss50-pill span {
+    display: inline-flex;
+    align-items: center;
+    line-height: 1;
+}
+
+.tunnel-telemetry-pills .loss50-pill svg {
+    display: block;
+    flex-shrink: 0;
 }
 
 .tunnel-ping-pill {
@@ -8813,11 +8844,15 @@ input:-webkit-autofill:active {
 
 .btn-bulk-ip {
     color: var(--accent-text);
-    opacity: 0.78;
+    background: var(--accent-wash);
+    border-radius: 6px;
+    padding: 3px 5px;
+    opacity: 0.92;
 }
 
 .btn-bulk-ip:hover {
     opacity: 1;
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 @media (max-width: 768px) {
@@ -11781,6 +11816,93 @@ input#formCategory::-webkit-list-button {
     margin-bottom: 0;
 }
 
+.bulk-quick-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 12px;
+}
+
+.bulk-quick-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: 11px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    transition: border-color var(--fast) var(--ease), background var(--fast) var(--ease);
+}
+
+.bulk-quick-field.is-primary-ip {
+    grid-column: 1 / -1;
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--border-color));
+    background: color-mix(in srgb, var(--accent) 5%, var(--bg-surface));
+}
+
+.bulk-quick-field label {
+    font-size: 0.78rem;
+    font-weight: 650;
+    color: var(--text-primary);
+    margin: 0;
+}
+
+.bulk-advanced-details {
+    margin-bottom: 14px;
+    border: 1px solid var(--border-color);
+    border-radius: 11px;
+    background: var(--bg-surface);
+    overflow: hidden;
+}
+
+.bulk-advanced-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 12px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+}
+
+.bulk-advanced-summary::-webkit-details-marker {
+    display: none;
+}
+
+.bulk-advanced-summary:hover {
+    color: var(--text-primary);
+    background: var(--raise-2);
+}
+
+.bulk-advanced-summary-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+}
+
+.bulk-adv-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    background: var(--accent-wash);
+    color: var(--accent-text);
+}
+
+.bulk-advanced-body {
+    padding: 10px 12px 2px;
+    border-top: 1px solid var(--line);
+}
+
 .bulk-patch-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -11964,6 +12086,7 @@ input#formCategory::-webkit-list-button {
 }
 
 @media (max-width: 680px) {
+    .bulk-quick-grid,
     .bulk-patch-grid {
         grid-template-columns: 1fr;
     }
@@ -12141,6 +12264,8 @@ input#formCategory::-webkit-list-button {
 [dir="rtl"] .path-dest,
 [dir="rtl"] .latency-pill,
 [dir="rtl"] .loss50-pill,
+[dir="rtl"] .tunnel-ping-pill,
+[dir="rtl"] .tunnel-mtu-tag,
 [dir="rtl"] .rule-port,
 [dir="rtl"] .port-num,
 [dir="rtl"] .stat-number,
@@ -12162,6 +12287,11 @@ input#formCategory::-webkit-list-button {
     direction: ltr !important;
     unicode-bidi: embed !important;
     display: inline-block;
+}
+
+[dir="rtl"] .tunnel-telemetry-pills .tunnel-ping-pill,
+[dir="rtl"] .tunnel-telemetry-pills .loss50-pill {
+    display: inline-flex !important;
 }
 
 /* 5. Sidebar in RTL */
@@ -12996,6 +13126,7 @@ input#formCategory::-webkit-list-button {
 }
 
 [dir="rtl"] .bulk-field-row,
+[dir="rtl"] .bulk-quick-field,
 [dir="rtl"] .bulk-preview-header,
 [dir="rtl"] .bulk-preview-item {
     text-align: right !important;

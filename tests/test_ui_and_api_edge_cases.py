@@ -2204,11 +2204,11 @@ stream {
         with open(sh_path, "r", encoding="utf-8") as f:
             sh_code = f.read()
 
-        # 1. Version 1.12.1 alignment across stack
-        self.assertIn('APP_VERSION = "1.12.1"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.12.1"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.12.1</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.12.1</span>', html)
+        # 1. Version 1.12.2 alignment across stack
+        self.assertIn('APP_VERSION = "1.12.2"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.12.2"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.12.2</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.12.2</span>', html)
 
         # 2. Topbar manual refresh button completely removed
         self.assertNotIn('id="btnManualRefresh"', html)
@@ -2233,6 +2233,20 @@ stream {
         self.assertIn('formatLoss50Inline(lossInfo, fallbackLoss = null)', utils_js)
         self.assertIn('formatLoss50Badge(lossInfo, stat.packet_loss)', rules_js)
         self.assertIn('formatLoss50Inline(lossInfo, stat.packet_loss)', rules_js)
+
+        # 6. Overview Tunnel Topology cards display packet loss badge alongside latency pill
+        stats_js_path = os.path.join(REPO_ROOT, "web", "js", "modules", "stats.js")
+        components_css_path = os.path.join(REPO_ROOT, "web", "css", "components.css")
+        with open(stats_js_path, "r", encoding="utf-8") as f:
+            stats_js = f.read()
+        with open(components_css_path, "r", encoding="utf-8") as f:
+            components_css = f.read()
+        self.assertIn('formatLoss50Badge', stats_js)
+        self.assertIn('lastLatestLoss', stats_js)
+        self.assertIn('_renderTunnelLossBadge', stats_js)
+        self.assertIn('class="tunnel-telemetry-pills"', stats_js)
+        self.assertIn('.tunnel-telemetry-pills', style_css)
+        self.assertIn('.tunnel-telemetry-pills', components_css)
 
     def test_overview_telemetry_gauges_and_daily_traffic_chart(self):
         """Verifies Overview graphical telemetry dashboard, 24h daily traffic chart, and edge case resilience."""

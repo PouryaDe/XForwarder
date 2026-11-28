@@ -59,6 +59,7 @@ import {
     openBulkEditModal,
     closeBulkEditModal,
     enterBulkModeForIp,
+    enterBulkModeForCategory,
     refreshBulkSelectionBar
 } from "./js/modules/bulk_edit.js";
 import {
@@ -150,6 +151,7 @@ window.toggleRuleSelection = toggleRuleSelection;
 window.openBulkEditModal = openBulkEditModal;
 window.closeBulkEditModal = closeBulkEditModal;
 window.enterBulkModeForIp = enterBulkModeForIp;
+window.enterBulkModeForCategory = enterBulkModeForCategory;
 window.refreshBulkSelectionBar = refreshBulkSelectionBar;
 window.openImportModal = openImportModal;
 window.closeImportModal = closeImportModal;

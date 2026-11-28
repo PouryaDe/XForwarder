@@ -163,6 +163,8 @@
 [dir="rtl"] .path-dest,
 [dir="rtl"] .latency-pill,
 [dir="rtl"] .loss50-pill,
+[dir="rtl"] .tunnel-ping-pill,
+[dir="rtl"] .tunnel-mtu-tag,
 [dir="rtl"] .rule-port,
 [dir="rtl"] .port-num,
 [dir="rtl"] .stat-number,
@@ -184,6 +186,11 @@
     direction: ltr !important;
     unicode-bidi: embed !important;
     display: inline-block;
+}
+
+[dir="rtl"] .tunnel-telemetry-pills .tunnel-ping-pill,
+[dir="rtl"] .tunnel-telemetry-pills .loss50-pill {
+    display: inline-flex !important;
 }
 
 /* 5. Sidebar in RTL */
@@ -1018,6 +1025,7 @@
 }
 
 [dir="rtl"] .bulk-field-row,
+[dir="rtl"] .bulk-quick-field,
 [dir="rtl"] .bulk-preview-header,
 [dir="rtl"] .bulk-preview-item {
     text-align: right !important;

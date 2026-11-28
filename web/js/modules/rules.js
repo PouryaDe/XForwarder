@@ -521,7 +521,7 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         : [{ priority: 1, type: 'haproxy', target: 'Not configured', port: rule.port }];
 
     const copyPortSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
-    const bulkIpSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/><path d="M9 14l2 2 4-4"/></svg>`;
+    const bulkIpSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>`;
 
     const pathsHtml = sortedDests.map((dest, destIndex) => {
         const prio = dest.priority || (destIndex + 1);
@@ -669,6 +669,10 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
                 const mLossInfo = m.loss_50 || (lastLatestLoss && lastLatestLoss[mCleanT]) || null;
                 const mLatBadge = mEn ? formatLatencyBadge(m) : `<span class="latency-pill latency-good">${escapeHtml(t("status.off", {}, "Off"))}</span>`;
                 const mLossBadge = mEn ? formatLoss50Badge(mLossInfo, m.packet_loss) : '';
+                const mSharedCount = countsMap.get(mCleanT) || 0;
+                const mBulkBtn = mSharedCount >= 2
+                    ? `<button type="button" class="btn-copy btn-bulk-ip" onclick="enterBulkModeForIp(decodeURIComponent('${encodeURIComponent(mCleanT)}'))" title="${escapeHtml(t("bulk.edit_same_ip_tip", { ip: mRawT, count: mSharedCount }, `Change ${mRawT} across all ${mSharedCount} ports`))}">${bulkIpSvg}</button>`
+                    : '';
                 const mTitle = [m.comment || '', m.reason || ''].filter(Boolean).join(' · ');
 
                 return `
@@ -678,6 +682,7 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
                             <span class="lb-node-addr font-mono">${mDispT}:${mPortTxt}</span>
                             ${m.tunnel_iface ? `<span class="mono-tag lb-node-iface">${escapeHtml(m.tunnel_iface)}</span>` : ''}
                             <button class="btn-copy" onclick="copyText(decodeURIComponent('${encodeURIComponent(mRawT)}'), this)" title="${escapeHtml(t("rules.copy_dest_ip", {}, "Copy Destination IP"))}">${copyPortSvg}</button>
+                            ${mBulkBtn}
                         </div>
                         <div class="lb-node-right">
                             ${mEn ? `<span class="lb-weight-badge font-mono">${mPct}%</span>` : ''}
@@ -1114,6 +1119,7 @@ export function renderRules(rules, runtime) {
             const toggleTip = isCollapsed
                 ? t("rules.toggle_cat_show", {}, "Show category ports")
                 : t("rules.toggle_cat_hide", {}, "Hide category ports");
+            const editCatTip = t("bulk.edit_category_tip", { cat: catTitle }, `Quick bulk edit all ports in '${catTitle}'`);
             const copyTip = t("rules.copy_category_json_tooltip", { cat: catTitle }, `Copies all '${catTitle}' ports as JSON`);
             const deleteTip = t("rules.delete_category_tooltip", { cat: catTitle }, `Delete all ports in '${catTitle}'`);
             const encodedCat = encodeURIComponent(catKey);
@@ -1133,6 +1139,12 @@ export function renderRules(rules, runtime) {
                         </div>
                         <div class="rule-category-line"></div>
                         <div class="rule-category-actions">
+                            <button type="button" class="btn-cat-action is-edit" onclick="enterBulkModeForCategory(decodeURIComponent('${encodedCat}'))" title="${escapeHtml(editCatTip)}" aria-label="${escapeHtml(editCatTip)}">
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+                                </svg>
+                            </button>
                             <button type="button" class="btn-cat-action is-toggle" onclick="toggleCategoryVisibility(decodeURIComponent('${encodedCat}'), this)" title="${escapeHtml(toggleTip)}" aria-expanded="${isCollapsed ? "false" : "true"}">
                                 ${getEyeIconSvg(isCollapsed)}
                             </button>
