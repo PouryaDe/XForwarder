@@ -590,6 +590,8 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             conf_file = os.path.join(tmp, "99-xforwarder-dsr.conf")
             proc_conf_dir = os.path.join(tmp, "proc_conf")
             os.makedirs(os.path.join(proc_conf_dir, "tun99"), exist_ok=True)
+            os.makedirs(os.path.join(proc_conf_dir, "esp6"), exist_ok=True)
+            os.makedirs(os.path.join(proc_conf_dir, "erspan0"), exist_ok=True)
             os.makedirs(os.path.join(proc_conf_dir, "all"), exist_ok=True)
             os.makedirs(os.path.join(proc_conf_dir, "lo"), exist_ok=True)
             with patch("core.firewall.sys.platform", "linux"), \
@@ -604,10 +606,74 @@ class TestNFTablesDSRMethods(unittest.TestCase):
                 self.assertIn("net.ipv4.conf.eth0.rp_filter=0", body)
                 self.assertIn("net.ipv4.conf.gre15.rp_filter=0", body)
                 self.assertIn("net.ipv4.conf.tun99.rp_filter=0", body)
+                self.assertIn("net.ipv4.conf.esp6.rp_filter=0", body)
+                self.assertIn("net.ipv4.conf.esp6.disable_policy=1", body)
+                self.assertNotIn("net.ipv4.conf.eth0.disable_policy=1", body)
+                self.assertNotIn("net.ipv4.conf.gre15.disable_policy=1", body)
+                self.assertNotIn("net.ipv4.conf.erspan0.disable_policy=1", body)
                 self.assertNotIn("net.ipv4.conf.lo.rp_filter=0", body)
 
                 cleanup_dsr_sysctl(sysctl_conf_path=conf_file)
                 self.assertFalse(os.path.isfile(conf_file))
+
+    def test_xfrm_iface_detection_and_disable_policy_edge_cases(self):
+        """Tests XFRM interface discovery, trailing-slash sysctl paths, IPv6 disable_policy, and error resilience."""
+        from core.firewall import _detect_xfrm_ifaces, ensure_dsr_sysctl
+
+        with tempfile.TemporaryDirectory() as tmp:
+            net_root = os.path.join(tmp, "net")
+            v4_conf = os.path.join(net_root, "ipv4", "conf")
+            v6_esp_conf = os.path.join(net_root, "ipv6", "conf", "esp6")
+            os.makedirs(os.path.join(v4_conf, "esp6"), exist_ok=True)
+            os.makedirs(os.path.join(v4_conf, "xfrm0"), exist_ok=True)
+            os.makedirs(v6_esp_conf, exist_ok=True)
+            with open(os.path.join(v6_esp_conf, "disable_policy"), "w", encoding="utf-8") as f:
+                f.write("0\n")
+
+            conf_file = os.path.join(tmp, "99-xforwarder-dsr.conf")
+            # Trailing slash on proc_net_conf_dir must still resolve ipv6/conf/esp6/disable_policy
+            with patch("core.firewall.sys.platform", "linux"), \
+                 patch("core.firewall.shutil.which", return_value=None):
+                ensure_dsr_sysctl(
+                    {"eth0", "esp6", "xfrm0"},
+                    sysctl_conf_path=conf_file,
+                    proc_net_conf_dir=v4_conf + os.sep
+                )
+            with open(conf_file, "r", encoding="utf-8") as f:
+                body = f.read()
+            self.assertIn("net.ipv4.conf.esp6.disable_policy=1", body)
+            self.assertIn("net.ipv6.conf.esp6.disable_policy=1", body)
+            self.assertIn("net.ipv4.conf.xfrm0.disable_policy=1", body)
+            self.assertNotIn("net.ipv6.conf.xfrm0.disable_policy=1", body)
+            self.assertNotIn("net.ipv4.conf.eth0.disable_policy=1", body)
+
+            # Custom-named XFRM interface discovered via `ip -o link show type xfrm` with invalid-name guard
+            ip_output = (
+                "23: tun_ipsec@eth0: <NOARP,UP> mtu 1400 link/none xfrm if_id 0x42\n"
+                "24: way_too_long_interface_name_invalid@eth0: <NOARP> mtu 1400\n"
+            )
+            fake_proc = MagicMock(returncode=0, stdout=ip_output)
+            with patch("core.firewall.sys.platform", "linux"), \
+                 patch("core.firewall._find_system_bin", return_value="/sbin/ip"), \
+                 patch("core.firewall.subprocess.run", return_value=fake_proc):
+                detected = _detect_xfrm_ifaces({"eth0", "esp6"}, proc_net_conf_dir="/proc/sys/net/ipv4/conf")
+            self.assertIn("esp6", detected)
+            self.assertIn("tun_ipsec", detected)
+            self.assertNotIn("way_too_long_interface_name_invalid", detected)
+            self.assertNotIn("eth0", detected)
+
+            # Subprocess failure / timeout falls back cleanly to prefix detection
+            with patch("core.firewall.sys.platform", "linux"), \
+                 patch("core.firewall._find_system_bin", return_value="/sbin/ip"), \
+                 patch("core.firewall.subprocess.run", side_effect=OSError("boom")):
+                detected_fallback = _detect_xfrm_ifaces({"xfrm9", "eth0"}, proc_net_conf_dir="/proc/sys/net/ipv4/conf")
+            self.assertEqual(detected_fallback, {"xfrm9"})
+
+            # Windows platform guard: no sysctl drop-in written
+            win_conf = os.path.join(tmp, "win.conf")
+            with patch("core.firewall.sys.platform", "win32"):
+                ensure_dsr_sysctl({"esp6"}, sysctl_conf_path=win_conf, proc_net_conf_dir=v4_conf)
+            self.assertFalse(os.path.isfile(win_conf))
 
     def test_detect_dsr_mss_uses_iface_hint_and_ip_family(self):
         with tempfile.TemporaryDirectory() as tmp:

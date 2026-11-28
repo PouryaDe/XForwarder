@@ -26,3 +26,4 @@ Records of architectural decisions, critical invariants, and lessons learned dur
 | `020` | [O1 NFTables Maps VMaps and Kernel Qdisc Tuning](020-o1-nftables-maps-vmaps-and-kernel-qdisc-tuning.md) | `Performance & Networking` | 2026-11-24 |
 | `021` | [DSR Direct Kernel Route Self-Healing and ESP Tunnel Stability](021-dsr-direct-kernel-route-self-healing-and-esp-tunnel-stability.md) | `Networking` | 2026-11-27 |
 | `022` | [Heterogeneous Multi-Port Bulk Edit and Dry-Run Preflight](022-heterogeneous-multi-port-bulk-edit.md) | `Architecture & UI` | 2026-11-28 |
+| `023` | [XFRM Tunnel disable_policy for Forwarded DSR DNAT](023-xfrm-tunnel-disable-policy-for-forwarded-dsr-dnat.md) | `Networking` | 2026-11-28 |

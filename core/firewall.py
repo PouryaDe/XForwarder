@@ -785,14 +785,48 @@ def cleanup_dsr_sysctl(sysctl_conf_path: str = DSR_SYSCTL_CONF_PATH) -> None:
         pass
 
 
+def _detect_xfrm_ifaces(
+    target_ifaces: Set[str],
+    proc_net_conf_dir: str = "/proc/sys/net/ipv4/conf"
+) -> Set[str]:
+    """Identifies XFRM/ESP tunnel interfaces requiring disable_policy=1 for forwarded DSR DNAT."""
+    xfrm_ifaces: Set[str] = {
+        iface for iface in target_ifaces
+        if iface.startswith(("esp", "xfrm"))
+    }
+    norm_conf_dir = os.path.normpath(proc_net_conf_dir or "/proc/sys/net/ipv4/conf")
+    if sys.platform != "win32" and norm_conf_dir == os.path.normpath("/proc/sys/net/ipv4/conf"):
+        ip_bin = _find_system_bin("ip", ("/sbin", "/usr/sbin", "/bin", "/usr/bin"))
+        if ip_bin:
+            try:
+                res = subprocess.run(
+                    [ip_bin, "-o", "link", "show", "type", "xfrm"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=2.0,
+                    check=False
+                )
+                if res.returncode == 0 and res.stdout:
+                    for line in res.stdout.splitlines():
+                        m = re.match(r"^\d+:\s+([^:@\s]+)", line.strip())
+                        if m:
+                            cand = m.group(1).strip()
+                            if IFACE_NAME_REGEX.match(cand):
+                                xfrm_ifaces.add(cand)
+            except Exception:
+                pass
+    return xfrm_ifaces
+
+
 def ensure_dsr_sysctl(
     ifaces: Optional[Set[str]] = None,
     sysctl_conf_path: str = DSR_SYSCTL_CONF_PATH,
     proc_net_conf_dir: str = "/proc/sys/net/ipv4/conf"
 ) -> None:
     """
-    Ensures Linux kernel IP forwarding and rp_filter=0 are configured and persisted for asymmetric DSR routing.
-    Required so packets arriving on tunnel interfaces with un-NATted client IPs are not dropped on reboot or tune.
+    Ensures Linux kernel IP forwarding, rp_filter=0, and XFRM tunnel disable_policy=1
+    are configured and persisted for asymmetric DSR routing (including UDP/TCP DNAT over XFRM).
     """
     if sys.platform == "win32":
         return
@@ -814,6 +848,9 @@ def ensure_dsr_sysctl(
     except Exception:
         pass
 
+    xfrm_ifaces = _detect_xfrm_ifaces(target_ifaces, proc_net_conf_dir=proc_net_conf_dir)
+    net_sys_root = os.path.dirname(os.path.dirname(os.path.normpath(proc_net_conf_dir))) if proc_net_conf_dir else ""
+
     settings = [
         "net.ipv4.ip_forward=1",
         "net.ipv4.conf.all.rp_filter=0",
@@ -821,6 +858,13 @@ def ensure_dsr_sysctl(
     ]
     for clean_if in sorted(target_ifaces):
         settings.append(f"net.ipv4.conf.{clean_if}.rp_filter=0")
+    for clean_if in sorted(xfrm_ifaces):
+        # XFRM interfaces (esp*/xfrm*) drop forwarded DNAT traffic (XfrmInNoPols) when daddr changes away from local_ts
+        settings.append(f"net.ipv4.conf.{clean_if}.disable_policy=1")
+        if net_sys_root:
+            v6_policy_path = os.path.join(net_sys_root, "ipv6", "conf", clean_if, "disable_policy")
+            if os.path.isfile(v6_policy_path):
+                settings.append(f"net.ipv6.conf.{clean_if}.disable_policy=1")
 
     # Atomically persist drop-in so sysctl --system or reboots never re-enable rp_filter=1
     try:
