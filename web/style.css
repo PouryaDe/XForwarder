@@ -228,6 +228,21 @@ textarea {
     font-family: inherit;
 }
 
+button:focus,
+a:focus,
+[role="button"]:focus,
+[tabindex]:focus {
+    outline: none;
+}
+
+button:focus-visible,
+a:focus-visible,
+[role="button"]:focus-visible,
+[tabindex]:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    outline-offset: 2px;
+}
+
 body {
     background-color: var(--ground);
     color: var(--ink);

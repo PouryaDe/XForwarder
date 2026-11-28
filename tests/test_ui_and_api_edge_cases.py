@@ -2204,11 +2204,13 @@ stream {
         with open(sh_path, "r", encoding="utf-8") as f:
             sh_code = f.read()
 
-        # 1. Version 1.12.2 alignment across stack
-        self.assertIn('APP_VERSION = "1.12.2"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.12.2"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.12.2</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.12.2</span>', html)
+        # 1. Version 1.12.3 alignment across stack
+        self.assertIn('APP_VERSION = "1.12.3"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.12.3"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.12.3</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.12.3</span>', html)
+        self.assertIn(":focus-visible", style_css)
+        self.assertIn("outline: none;", style_css)
 
         # 2. Topbar manual refresh button completely removed
         self.assertNotIn('id="btnManualRefresh"', html)

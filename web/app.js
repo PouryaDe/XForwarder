@@ -481,6 +481,19 @@ async function initApp() {
     }
 }
 
+function blurStaleControlFocus() {
+    const el = document.activeElement;
+    if (!el || el === document.body) return;
+    if (el.matches('button, a, [role="button"], [tabindex]') && !el.matches("input, textarea, select, [contenteditable]")) {
+        el.blur();
+    }
+}
+
+window.addEventListener("blur", blurStaleControlFocus);
+document.addEventListener("visibilitychange", () => {
+    if (document.hidden) blurStaleControlFocus();
+});
+
 if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", initApp);
 } else {
