@@ -6710,3 +6710,199 @@
 
 
 
+
+/* ── Bulk Selection Bar & Card Selection States ── */
+.btn-bulk-toggle.active {
+    background: var(--accent-wash);
+    border-color: var(--accent);
+    color: var(--accent-text);
+}
+
+.bulk-selection-bar {
+    margin-top: 12px;
+    padding: 12px 14px;
+    border-radius: 14px;
+    background: var(--bg-card);
+    border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border-color));
+    box-shadow: var(--panel-shadow);
+    backdrop-filter: blur(18px);
+}
+
+.bulk-bar-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.bulk-bar-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    flex: 1 1 320px;
+}
+
+.bulk-selected-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 11px;
+    border-radius: 999px;
+    background: var(--accent-wash);
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+    color: var(--accent-text);
+    font-size: 0.78rem;
+    font-weight: 700;
+    line-height: 1.1;
+    white-space: nowrap;
+}
+
+.bulk-quick-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex: 1 1 240px;
+}
+
+.bulk-quick-select {
+    height: 34px !important;
+    min-height: 34px !important;
+    font-size: 0.8rem !important;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+    min-width: 170px;
+    max-width: 240px;
+}
+
+.bulk-bar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.bulk-ip-chips {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+}
+
+.bulk-chips-label {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    font-weight: 600;
+    margin-inline-end: 4px;
+}
+
+.bulk-ip-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--raise-2);
+    border: 1px solid var(--line-strong);
+    color: var(--text-secondary);
+    font-size: 0.74rem;
+    cursor: pointer;
+    transition: border-color var(--fast) var(--ease), background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.bulk-ip-chip:hover,
+.bulk-ip-chip.is-active {
+    background: var(--accent-wash);
+    border-color: var(--accent);
+    color: var(--accent-text);
+}
+
+.bulk-chip-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--raise);
+    font-size: 0.68rem;
+    font-weight: 700;
+}
+
+.rule-select-check {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.rule-select-check input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+}
+
+.rule-select-box {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 18px;
+    height: 18px;
+    border-radius: 6px;
+    border: 1.5px solid var(--line-strong);
+    background: var(--raise-2);
+    transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+
+.rule-select-check input:checked + .rule-select-box {
+    background: var(--accent);
+    border-color: var(--accent);
+}
+
+.rule-select-check input:checked + .rule-select-box::after {
+    content: "";
+    width: 5px;
+    height: 9px;
+    border: solid var(--accent-ink, #001a0f);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg) translate(-1px, -1px);
+}
+
+.rule-card.is-bulk-selectable,
+.rule-list-row.is-bulk-selectable {
+    cursor: pointer;
+}
+
+.rule-card.is-bulk-selected,
+.rule-list-row.is-bulk-selected {
+    border-color: var(--accent) !important;
+    box-shadow: 0 0 0 2px var(--accent-wash), var(--panel-shadow) !important;
+}
+
+.btn-bulk-ip {
+    color: var(--accent-text);
+    opacity: 0.78;
+}
+
+.btn-bulk-ip:hover {
+    opacity: 1;
+}
+
+@media (max-width: 768px) {
+    .bulk-quick-select {
+        max-width: 100%;
+        flex: 1 1 140px;
+    }
+}

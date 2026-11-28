@@ -282,7 +282,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.11.1</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.12.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -609,6 +609,45 @@
                                 <span data-i18n="rules.view_list">List</span>
                             </button>
                         </div>
+
+                        <!-- Bulk Edit Mode Toggle -->
+                        <button type="button" class="btn btn-secondary btn-bulk-toggle" id="btnBulkModeToggle" title="Select multiple ports or group by target IP to bulk edit">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <polyline points="9 11 12 14 22 4"></polyline>
+                                <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+                            </svg>
+                            <span data-i18n="bulk.mode_btn">Bulk Edit</span>
+                        </button>
+                    </div>
+
+                    <!-- Bulk Selection Action Bar (Displayed when Bulk Mode is active) -->
+                    <div id="bulkSelectionBar" class="bulk-selection-bar" style="display:none;">
+                        <div class="bulk-bar-row">
+                            <div class="bulk-bar-left">
+                                <span class="bulk-selected-pill" id="bulkSelectedCount">0 selected</span>
+                                <div class="bulk-quick-group">
+                                    <select id="bulkQuickIpSelect" class="form-control bulk-quick-select" title="Select all ports forwarding to a specific IP">
+                                        <option value="" data-i18n="bulk.select_by_ip">Select by Target IP...</option>
+                                    </select>
+                                    <select id="bulkQuickCatSelect" class="form-control bulk-quick-select" title="Select all ports in a category">
+                                        <option value="" data-i18n="bulk.select_by_cat">Select by Category...</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="bulk-bar-actions">
+                                <button type="button" class="btn btn-secondary btn-sm" id="btnBulkSelectAll" data-i18n="bulk.select_all">Select All</button>
+                                <button type="button" class="btn btn-secondary btn-sm" id="btnBulkClearSelection" data-i18n="bulk.clear">Clear</button>
+                                <button type="button" class="btn btn-primary btn-sm" id="btnOpenBulkEditModal" disabled>
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <path d="M12 20h9"></path>
+                                        <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+                                    </svg>
+                                    <span id="btnOpenBulkEditLabel" data-i18n="bulk.edit_selected">Edit Selected</span>
+                                </button>
+                                <button type="button" class="btn btn-secondary btn-sm" id="btnExitBulkMode" title="Exit Bulk Selection">&times;</button>
+                            </div>
+                        </div>
+                        <div class="bulk-ip-chips" id="bulkIpChips"></div>
                     </div>
                 </div>
 
@@ -1843,7 +1882,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.11.1</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.12.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -2768,6 +2807,280 @@
             </div>
             <div class="modal-footer" style="display:flex; justify-content:flex-end;">
                 <button type="button" class="btn btn-secondary" id="btnCloseApiDocsModalFooter" data-i18n="traffic_modal.close">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Smart Multi-Port Bulk Edit Modal -->
+    <div class="modal-backdrop" id="bulkEditModal">
+        <div class="modal-card bulk-modal-card">
+            <div class="modal-header">
+                <div class="modal-title-wrap">
+                    <h3 id="bulkModalTitle" data-i18n="bulk.modal_title">Bulk Edit Forwarding Rules</h3>
+                    <p class="modal-subtitle" id="bulkModalSubtitle" data-i18n="bulk.modal_sub">Only checked fields are updated; per-port types and untouched settings remain preserved.</p>
+                </div>
+                <button type="button" class="modal-close" id="btnCloseBulkModal" title="Close">&times;</button>
+            </div>
+
+            <div class="modal-body-scroll bulk-modal-body">
+                <!-- Selected Rules & Destination Types Breakdown -->
+                <div class="bulk-summary-strip">
+                    <span class="bulk-selected-pill" id="bulkModalCountPill">0 ports</span>
+                    <div class="bulk-type-badges" id="bulkTypeSummaryBadges"></div>
+                </div>
+
+                <!-- Bulk Editor Mode Tabs -->
+                <div class="metrics-range-tabs bulk-mode-tabs" id="bulkModalTabs">
+                    <button type="button" class="btn-range-tab active" data-bulk-tab="paths" data-i18n="bulk.tab_paths">Paths &amp; Target IP</button>
+                    <button type="button" class="btn-range-tab" data-bulk-tab="rule" data-i18n="bulk.tab_rule">Rule &amp; Failover</button>
+                </div>
+
+                <!-- TAB 1: Paths & Target IP -->
+                <div id="bulkTabPaths" class="bulk-tab-pane active">
+                    <div class="bulk-scope-box">
+                        <div class="form-row">
+                            <div class="form-group flex-1">
+                                <label for="bulkDestAction" data-i18n="bulk.dest_action">Path Action</label>
+                                <select id="bulkDestAction" class="form-control">
+                                    <option value="update" data-i18n="bulk.action_update">Update Matching Paths</option>
+                                    <option value="add_priority" data-i18n="bulk.action_add">Add New Failover Priority</option>
+                                    <option value="remove_matching" data-i18n="bulk.action_remove">Remove Matching Paths</option>
+                                </select>
+                            </div>
+                            <div class="form-group flex-1" id="bulkMatchModeGroup">
+                                <label for="bulkMatchMode" data-i18n="bulk.match_scope">Match Which Paths</label>
+                                <select id="bulkMatchMode" class="form-control">
+                                    <option value="by_ip" data-i18n="bulk.match_by_ip">Paths Forwarding to IP</option>
+                                    <option value="by_priority" data-i18n="bulk.match_by_prio">Specific Priority #</option>
+                                    <option value="all_paths" data-i18n="bulk.match_all">All Paths on Selected Ports</option>
+                                </select>
+                            </div>
+                            <div class="form-group flex-1" id="bulkMatchIpGroup">
+                                <label for="bulkMatchIpSelect" data-i18n="bulk.target_ip_match">Target IP to Match</label>
+                                <select id="bulkMatchIpSelect" class="form-control font-mono ltr-mono"></select>
+                            </div>
+                            <div class="form-group flex-1" id="bulkMatchPrioGroup" style="display:none;">
+                                <label for="bulkMatchPriority" data-i18n="bulk.priority_num">Priority #</label>
+                                <input type="number" id="bulkMatchPriority" class="form-control font-mono" min="1" max="20" value="1">
+                            </div>
+                            <div class="form-group flex-1" id="bulkInsertPosGroup" style="display:none;">
+                                <label for="bulkInsertPos" data-i18n="bulk.insert_pos">Insert Position</label>
+                                <select id="bulkInsertPos" class="form-control">
+                                    <option value="append" data-i18n="bulk.insert_append">Append (Backup)</option>
+                                    <option value="primary" data-i18n="bulk.insert_primary">Insert as Priority #1</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="bulkDestFieldsGrid" class="bulk-patch-grid">
+                        <!-- Target IP/Host -->
+                        <div class="bulk-field-row" data-field="target">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkFieldTargetToggle">
+                                <span data-i18n="bulk.field_target">Target IP / Host</span>
+                            </label>
+                            <input type="text" id="bulkFieldTarget" class="form-control font-mono ltr-mono bulk-opt-input" placeholder="2001:db8::2 or 10.250.50.2" disabled>
+                        </div>
+
+                        <!-- Destination Type -->
+                        <div class="bulk-field-row" data-field="type">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkFieldTypeToggle">
+                                <span data-i18n="bulk.field_type">Forwarding Method</span>
+                            </label>
+                            <select id="bulkFieldType" class="form-control bulk-opt-input" disabled>
+                                <option value="haproxy">HAProxy (IPv6)</option>
+                                <option value="nginx">Nginx (Stream)</option>
+                                <option value="nftables">NFTables (Kernel DNAT)</option>
+                                <option value="nftables_dsr">NFTables DSR (UP)</option>
+                                <option value="nftables_dsr_relay">NFTables DSR (Spoof)</option>
+                                <option value="nftables_dsr_synack">NFTables DSR (SYN-ACK · Iran)</option>
+                                <option value="nftables_dsr_direct">NFTables DSR (Direct · Outside)</option>
+                            </select>
+                        </div>
+
+                        <!-- Destination Port -->
+                        <div class="bulk-field-row" data-field="port">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkFieldPortToggle">
+                                <span data-i18n="bulk.field_port">Destination Port</span>
+                            </label>
+                            <div class="bulk-port-combo">
+                                <select id="bulkFieldPortMode" class="form-control bulk-opt-input" disabled>
+                                    <option value="match_inbound" data-i18n="bulk.port_match_inbound">Match Inbound Port</option>
+                                    <option value="explicit" data-i18n="bulk.port_custom">Custom Port</option>
+                                </select>
+                                <input type="text" id="bulkFieldPort" class="form-control font-mono ltr-mono" placeholder="443" style="display:none;" disabled>
+                            </div>
+                        </div>
+
+                        <!-- Outbound Tunnel Interface -->
+                        <div class="bulk-field-row" data-field="tunnel_iface">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkFieldTunnelIfaceToggle">
+                                <span data-i18n="modal.tunnel_iface">Outbound Interface</span>
+                            </label>
+                            <select id="bulkFieldTunnelIface" class="form-control font-mono ltr-mono bulk-opt-input" disabled>
+                                <option value="" data-i18n="modal.tunnel_iface_auto">Auto (Kernel Route)</option>
+                            </select>
+                        </div>
+
+                        <!-- Inbound Tunnel Interface -->
+                        <div class="bulk-field-row" data-field="ingress_iface">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkFieldIngressIfaceToggle">
+                                <span data-i18n="modal.ingress_iface">Inbound Tunnel Interface</span>
+                            </label>
+                            <select id="bulkFieldIngressIface" class="form-control font-mono ltr-mono bulk-opt-input" disabled>
+                                <option value="" data-i18n="modal.ingress_iface_auto">Auto (All Non-WAN)</option>
+                            </select>
+                        </div>
+
+                        <!-- Spoof / Iran IP -->
+                        <div class="bulk-field-row" data-field="spoof_ip">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkFieldSpoofIpToggle">
+                                <span data-i18n="modal.spoof_ip">Iran / Spoof IP</span>
+                            </label>
+                            <input type="text" id="bulkFieldSpoofIp" class="form-control font-mono ltr-mono bulk-opt-input" placeholder="198.51.100.25 (or empty to clear)" disabled>
+                        </div>
+
+                        <!-- Relay SNAT IP -->
+                        <div class="bulk-field-row" data-field="snat_ip">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkFieldSnatIpToggle">
+                                <span data-i18n="modal.snat_ip">Relay SNAT IP</span>
+                            </label>
+                            <input type="text" id="bulkFieldSnatIp" class="form-control font-mono ltr-mono bulk-opt-input" placeholder="Auto (or IP)" disabled>
+                        </div>
+
+                        <!-- 3rd-Hop Exit Server -->
+                        <div class="bulk-field-row" data-field="exit_target">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkFieldExitTargetToggle">
+                                <span data-i18n="modal.exit_target">3rd-Hop Exit IP</span>
+                            </label>
+                            <div class="bulk-port-combo">
+                                <input type="text" id="bulkFieldExitTarget" class="form-control font-mono ltr-mono bulk-opt-input" placeholder="203.0.113.50 (empty clears)" disabled>
+                                <input type="text" id="bulkFieldExitPort" class="form-control font-mono ltr-mono bulk-opt-input" placeholder="Port" style="max-width:95px;" disabled>
+                            </div>
+                        </div>
+
+                        <!-- Path Enable / Disable -->
+                        <div class="bulk-field-row" data-field="enabled">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkFieldEnabledToggle">
+                                <span data-i18n="bulk.field_enabled">Path State (On/Off)</span>
+                            </label>
+                            <select id="bulkFieldEnabled" class="form-control bulk-opt-input" disabled>
+                                <option value="true" data-i18n="bulk.state_on">Enabled (ON)</option>
+                                <option value="false" data-i18n="bulk.state_off">Disabled (OFF)</option>
+                            </select>
+                        </div>
+
+                        <!-- PROXY Protocol v2 -->
+                        <div class="bulk-field-row" data-field="proxy_protocol">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkFieldProxyProtoToggle">
+                                <span data-i18n="modal.send_proxy_v2">PROXY v2</span>
+                            </label>
+                            <select id="bulkFieldProxyProto" class="form-control bulk-opt-input" disabled>
+                                <option value="true" data-i18n="bulk.state_on">Enabled (ON)</option>
+                                <option value="false" data-i18n="bulk.state_off">Disabled (OFF)</option>
+                            </select>
+                        </div>
+
+                        <!-- Mid Server (is_relay) -->
+                        <div class="bulk-field-row" data-field="is_relay">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkFieldIsRelayToggle">
+                                <span data-i18n="modal.mid_server">Mid Server</span>
+                            </label>
+                            <select id="bulkFieldIsRelay" class="form-control bulk-opt-input" disabled>
+                                <option value="true" data-i18n="bulk.state_on">Enabled (ON)</option>
+                                <option value="false" data-i18n="bulk.state_off">Disabled (OFF)</option>
+                            </select>
+                        </div>
+
+                        <!-- Path Label / Comment -->
+                        <div class="bulk-field-row" data-field="comment">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkFieldCommentToggle">
+                                <span data-i18n="modal.comment_label">Label</span>
+                            </label>
+                            <input type="text" id="bulkFieldComment" class="form-control bulk-opt-input" placeholder="e.g. Germany Exit 2" maxlength="64" disabled>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- TAB 2: Rule & Failover Settings -->
+                <div id="bulkTabRule" class="bulk-tab-pane" style="display:none;">
+                    <div class="bulk-patch-grid">
+                        <div class="bulk-field-row" data-field="protocol">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkRuleProtoToggle">
+                                <span data-i18n="modal.proto">Protocol</span>
+                            </label>
+                            <select id="bulkRuleProto" class="form-control bulk-opt-input" disabled>
+                                <option value="both" data-i18n="modal.proto_both">TCP + UDP</option>
+                                <option value="tcp" data-i18n="modal.proto_tcp">TCP Only</option>
+                                <option value="udp" data-i18n="modal.proto_udp">UDP Only</option>
+                            </select>
+                        </div>
+
+                        <div class="bulk-field-row" data-field="category">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkRuleCatToggle">
+                                <span data-i18n="modal.category">Category</span>
+                            </label>
+                            <input type="text" id="bulkRuleCategory" class="form-control bulk-opt-input" list="categoryDatalist" placeholder="Category (empty clears)" maxlength="48" disabled>
+                        </div>
+
+                        <div class="bulk-field-row" data-field="force_override">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkRuleOverrideToggle">
+                                <span data-i18n="bulk.field_override">Failover Mode</span>
+                            </label>
+                            <select id="bulkRuleOverride" class="form-control bulk-opt-input" disabled>
+                                <option value="0" data-i18n="rules.auto_failover">Auto Failover</option>
+                                <option value="1">Force Priority #1</option>
+                                <option value="2">Force Priority #2</option>
+                                <option value="3">Force Priority #3</option>
+                            </select>
+                        </div>
+
+                        <div class="bulk-field-row" data-field="max_primary_latency_ms">
+                            <label class="bulk-field-check">
+                                <input type="checkbox" class="bulk-opt-toggle" id="bulkRuleMaxLatToggle">
+                                <span data-i18n="bulk.field_max_lat">Max Primary Latency (ms)</span>
+                            </label>
+                            <input type="number" id="bulkRuleMaxLat" class="form-control font-mono ltr-mono bulk-opt-input" min="50" max="1000" placeholder="150 (empty resets)" disabled>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Live Preflight Compatibility & Diff Preview -->
+                <div class="bulk-preview-panel" id="bulkPreviewPanel">
+                    <div class="bulk-preview-header">
+                        <span class="bulk-preview-title" data-i18n="bulk.preview_title">Live Compatibility &amp; Diff Preview</span>
+                        <div class="bulk-preview-stats" id="bulkPreviewStats"></div>
+                    </div>
+                    <div class="bulk-preview-list" id="bulkPreviewList">
+                        <div class="bulk-preview-empty" data-i18n="bulk.preview_empty">Check one or more fields above to preview exact per-port changes.</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="modal-footer bulk-modal-footer">
+                <label class="bulk-skip-check">
+                    <input type="checkbox" id="bulkSkipIncompatible">
+                    <span data-i18n="bulk.skip_incompatible">Skip incompatible ports and apply to valid ones</span>
+                </label>
+                <div class="bulk-footer-btns">
+                    <button type="button" class="btn btn-secondary" id="btnCancelBulkEdit" data-i18n="modal.cancel">Cancel</button>
+                    <button type="button" class="btn btn-primary" id="btnApplyBulkEdit" disabled data-i18n="bulk.apply_btn">Apply Bulk Changes</button>
+                </div>
             </div>
         </div>
     </div>

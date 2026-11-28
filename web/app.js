@@ -48,11 +48,19 @@ import {
     deleteRule,
     toggleCategoryVisibility,
     deleteCategoryRules,
+    toggleRuleSelection,
     initRulesViewControls,
     openSwitchLogsModal,
     closeSwitchLogsModal,
     copySwitchLogsToClipboard
 } from "./js/modules/rules.js";
+import {
+    initBulkEdit,
+    openBulkEditModal,
+    closeBulkEditModal,
+    enterBulkModeForIp,
+    refreshBulkSelectionBar
+} from "./js/modules/bulk_edit.js";
 import {
     openAddRuleModal,
     openEditRuleModal,
@@ -138,6 +146,11 @@ window.copyRuleJson = copyRuleJson;
 window.copyCategoryJson = copyCategoryJson;
 window.toggleCategoryVisibility = toggleCategoryVisibility;
 window.deleteCategoryRules = (catKey) => deleteCategoryRules(catKey, fetchStatus);
+window.toggleRuleSelection = toggleRuleSelection;
+window.openBulkEditModal = openBulkEditModal;
+window.closeBulkEditModal = closeBulkEditModal;
+window.enterBulkModeForIp = enterBulkModeForIp;
+window.refreshBulkSelectionBar = refreshBulkSelectionBar;
 window.openImportModal = openImportModal;
 window.closeImportModal = closeImportModal;
 window.openTrafficModal = openTrafficModal;
@@ -394,6 +407,7 @@ async function initApp() {
     });
     initNavigation();
     initRulesViewControls(fetchStatus);
+    initBulkEdit(fetchStatus);
     initRuleModal(fetchStatus);
     initImportExport(fetchStatus);
     initTrafficAnalytics();

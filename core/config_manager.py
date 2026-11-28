@@ -13,7 +13,8 @@ import re
 import ipaddress
 import socket
 import subprocess
-from urllib.parse import urlparse
+import threading
+from urllib.parse import urlparse, unquote
 from typing import Dict, Any, Tuple, Optional, List, Set
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1922,3 +1923,745 @@ def import_config_data(imported_raw: Any, mode: str = "merge") -> Tuple[bool, st
             "backup": os.path.basename(bak_path)
         }
     return False, "Failed to save configuration", {}
+
+
+_BULK_TUNNEL_IFACE_TYPES = ("nftables", "nftables_dsr", "nftables_dsr_synack")
+_BULK_INGRESS_IFACE_TYPES = ("nftables_dsr_relay", "nftables_dsr_direct")
+_BULK_SPOOF_IP_TYPES = ("nftables_dsr", "nftables_dsr_relay", "nftables_dsr_synack", "nftables_dsr_direct")
+_CONFIG_MUTATION_LOCK = threading.RLock()
+
+
+def get_rule_effective_id(rule: dict) -> str:
+    """Returns canonical rule ID, deriving a deterministic fallback when id is missing."""
+    if not isinstance(rule, dict):
+        return ""
+    raw_id = str(rule.get("id") or "").strip()
+    if raw_id:
+        return raw_id
+    excl = rule.get("excluded_ports")
+    if isinstance(excl, list) and excl:
+        return f"rule-excl-{'-'.join(str(p) for p in excl[:5])}"
+    label = str(rule.get("port_range") or rule.get("port") or "").strip()
+    return f"rule-{label}" if label else ""
+
+
+def get_rule_all_ids(rule: dict) -> List[str]:
+    """Collects explicit and derived rule IDs for matching and runtime state cleanup."""
+    if not isinstance(rule, dict):
+        return []
+    ids: List[str] = []
+    raw_id = str(rule.get("id") or "").strip()
+    if raw_id:
+        ids.append(raw_id)
+    excl = rule.get("excluded_ports")
+    prange = str(rule.get("port_range") or "").strip()
+    port = rule.get("port")
+    if isinstance(excl, list) and excl:
+        ids.append(f"rule-excl-{'-'.join(str(p) for p in excl[:5])}")
+        ids.append(f"rule-!={','.join(str(p) for p in excl[:4])}")
+    if prange:
+        ids.append(f"rule-{prange}")
+    if port is not None and str(port).strip():
+        ids.append(f"rule-{port}")
+    return [i for i in dict.fromkeys(ids) if i]
+
+
+def rule_matches_target_id(rule: dict, target_id: str) -> bool:
+    """Matches a rule by explicit ID or, when explicit ID is missing/empty, by fallback IDs."""
+    if not isinstance(rule, dict):
+        return False
+    target = unquote(str(target_id or "")).strip()
+    if not target:
+        return False
+    raw_id = str(rule.get("id") or "").strip()
+    if raw_id:
+        return raw_id == target
+    candidates = set(get_rule_all_ids(rule))
+    prange = str(rule.get("port_range") or "").strip()
+    port = rule.get("port")
+    if prange:
+        candidates.add(prange)
+    if port is not None and str(port).strip():
+        candidates.add(str(port).strip())
+    return target in candidates
+
+
+def find_rule_index(rules: List[dict], target_id: str) -> Optional[int]:
+    """Finds a rule index by exact ID first, then derived ID, then port/range fallback."""
+    target = unquote(str(target_id or "")).strip()
+    if not target or not isinstance(rules, list):
+        return None
+    for idx, r in enumerate(rules):
+        if isinstance(r, dict) and str(r.get("id") or "").strip() == target:
+            return idx
+    for idx, r in enumerate(rules):
+        if isinstance(r, dict) and rule_matches_target_id(r, target):
+            return idx
+    for idx, r in enumerate(rules):
+        if not isinstance(r, dict):
+            continue
+        if str(r.get("port") or "").strip() == target or str(r.get("port_range") or "").strip() == target:
+            return idx
+    return None
+
+
+def _bulk_active_dest_sig(rule: dict) -> Tuple[Any, ...]:
+    """Captures active forwarding signature of a rule to decide if conntrack flush is required."""
+    ap = int(rule.get("active_priority", 1) or 1)
+    dests = rule.get("destinations") or []
+    active_d = next((d for d in dests if int(d.get("priority", 1) or 1) == ap and d.get("enabled", True)), None)
+    if not active_d:
+        active_d = next((d for d in dests if d.get("enabled", True)), None)
+    if not active_d:
+        return (str(rule.get("protocol", "both")), ap, int(rule.get("force_override", 0) or 0), None)
+    lb_sig = tuple(
+        (str(m.get("target") or ""), m.get("port_range") or m.get("port"), bool(m.get("enabled", True)))
+        for m in (active_d.get("lb_targets") or [])
+        if isinstance(m, dict)
+    ) if active_d.get("lb_enabled") else ()
+    return (
+        str(rule.get("protocol", "both")),
+        ap,
+        int(rule.get("force_override", 0) or 0),
+        str(active_d.get("type") or ""),
+        str(active_d.get("target") or ""),
+        active_d.get("port_range") or active_d.get("port"),
+        str(active_d.get("spoof_ip") or ""),
+        str(active_d.get("tunnel_iface") or ""),
+        str(active_d.get("ingress_iface") or ""),
+        str(active_d.get("exit_target") or ""),
+        active_d.get("exit_port"),
+        bool(active_d.get("proxy_protocol", False)),
+        bool(active_d.get("enabled", True)),
+        lb_sig,
+    )
+
+
+def _bulk_strip_incompatible_fields(dest: dict, new_type: str) -> None:
+    """Strips destination fields that are structurally invalid for `new_type`."""
+    if new_type not in _BULK_TUNNEL_IFACE_TYPES:
+        dest.pop("tunnel_iface", None)
+    if new_type not in _BULK_SPOOF_IP_TYPES:
+        dest.pop("spoof_ip", None)
+    if new_type not in _BULK_INGRESS_IFACE_TYPES:
+        dest.pop("ingress_iface", None)
+    if new_type != "nftables_dsr_relay":
+        dest.pop("snat_ip", None)
+    if new_type != "nftables_dsr_direct":
+        dest.pop("exit_target", None)
+        dest.pop("exit_port", None)
+
+
+def _bulk_dest_matches(dest: dict, match_mode: str, match_ip: str, match_prio: Optional[int]) -> bool:
+    """Determines whether a destination entry matches the bulk selector."""
+    if match_mode == "all_paths":
+        return True
+    if match_mode == "by_priority":
+        return match_prio is not None and int(dest.get("priority", 1) or 1) == match_prio
+    if match_mode == "by_ip":
+        if not match_ip:
+            return False
+        if _clean_dsr_target(dest.get("target")) == match_ip:
+            return True
+        if dest.get("lb_enabled") and isinstance(dest.get("lb_targets"), list):
+            return any(_clean_dsr_target(m.get("target")) == match_ip for m in dest["lb_targets"] if isinstance(m, dict))
+        return False
+    return False
+
+
+def _bulk_apply_dest_patch(
+    dest: dict,
+    rule: dict,
+    dest_patch: Dict[str, Any],
+    match_mode: str,
+    match_ip: str,
+) -> Tuple[bool, Optional[str], List[str]]:
+    """Applies opt-in `dest_patch` fields onto a single destination dict. Returns (ok, err, notes)."""
+    notes: List[str] = []
+    old_type = str(dest.get("type") or "haproxy").lower().strip()
+    type_changed = False
+    eff_type = old_type
+
+    if "type" in dest_patch and dest_patch["type"] is not None:
+        req_type = str(dest_patch["type"]).lower().strip()
+        if req_type not in VALID_DEST_TYPES:
+            return False, f"Invalid destination type '{req_type}'", notes
+        if req_type != old_type:
+            if _coerce_bool(dest.get("lb_enabled"), False) and req_type not in LB_SUPPORTED_TYPES:
+                return False, f"Cannot convert Load-Balanced pool to '{req_type}' (LB supports nftables and nginx only)", notes
+            dest["type"] = req_type
+            eff_type = req_type
+            type_changed = True
+            _bulk_strip_incompatible_fields(dest, eff_type)
+
+    is_lb = _coerce_bool(dest.get("lb_enabled"), False) and eff_type in LB_SUPPORTED_TYPES
+    matched_lb_indices: List[int] = []
+    if is_lb and match_mode == "by_ip" and match_ip:
+        matched_lb_indices = [
+            mi for mi, m in enumerate(dest.get("lb_targets") or [])
+            if isinstance(m, dict) and _clean_dsr_target(m.get("target")) == match_ip
+        ]
+
+    if "target" in dest_patch and dest_patch["target"] is not None:
+        new_target = str(dest_patch["target"]).strip()
+        if not new_target:
+            return False, "Destination target cannot be empty", notes
+        if is_lb:
+            if match_mode == "by_ip" and match_ip:
+                replaced_any = False
+                for mi in matched_lb_indices:
+                    dest["lb_targets"][mi]["target"] = new_target.strip("[]")
+                    replaced_any = True
+                if replaced_any:
+                    primary_m = next((m for m in dest["lb_targets"] if isinstance(m, dict) and m.get("enabled", True)), dest["lb_targets"][0])
+                    dest["target"] = str(primary_m.get("target") or new_target).strip("[]")
+                    notes.append(f"LB member {match_ip} -> {new_target}")
+            else:
+                return False, "Destination uses Load Balancing; match by specific IP to replace a backend IP", notes
+        else:
+            dest["target"] = new_target
+
+    port_mode = str(dest_patch.get("port_mode") or "").lower().strip()
+    if not port_mode and ("port" in dest_patch or "port_range" in dest_patch):
+        port_mode = "explicit"
+
+    rule_sp, _, rule_prange = get_rule_port_bounds(rule)
+    if port_mode == "match_inbound":
+        dest["port"] = rule_sp
+        if rule_prange:
+            dest["port_range"] = rule_prange
+        else:
+            dest.pop("port_range", None)
+    elif port_mode == "explicit":
+        raw_p = dest_patch.get("port_range") if dest_patch.get("port_range") else dest_patch.get("port")
+        if raw_p is None or str(raw_p).strip() == "":
+            dest["port"] = rule_sp
+            if rule_prange:
+                dest["port_range"] = rule_prange
+            else:
+                dest.pop("port_range", None)
+        else:
+            p_sp, _, p_range = parse_port_spec(raw_p)
+            if p_sp is None:
+                return False, f"Invalid destination port '{raw_p}'", notes
+            dest["port"] = p_sp
+            if p_range:
+                dest["port_range"] = p_range
+            else:
+                dest.pop("port_range", None)
+
+    if "tunnel_iface" in dest_patch:
+        raw_if = str(dest_patch.get("tunnel_iface") or "").strip()
+        if eff_type in _BULK_TUNNEL_IFACE_TYPES:
+            if is_lb and eff_type == "nftables" and match_mode == "by_ip" and matched_lb_indices:
+                for mi in matched_lb_indices:
+                    m = dest["lb_targets"][mi]
+                    if raw_if:
+                        m["tunnel_iface"] = raw_if
+                    else:
+                        m.pop("tunnel_iface", None)
+            if raw_if:
+                dest["tunnel_iface"] = raw_if
+            else:
+                dest.pop("tunnel_iface", None)
+        elif not type_changed:
+            notes.append(f"tunnel_iface skipped (not used by {eff_type})")
+
+    if "ingress_iface" in dest_patch:
+        raw_in_if = str(dest_patch.get("ingress_iface") or "").strip()
+        if eff_type in _BULK_INGRESS_IFACE_TYPES:
+            if raw_in_if:
+                dest["ingress_iface"] = raw_in_if
+            else:
+                dest.pop("ingress_iface", None)
+        elif not type_changed:
+            notes.append(f"ingress_iface skipped (not used by {eff_type})")
+
+    if "spoof_ip" in dest_patch:
+        raw_sp_ip = str(dest_patch.get("spoof_ip") or "").strip()
+        if eff_type in _BULK_SPOOF_IP_TYPES:
+            if raw_sp_ip:
+                dest["spoof_ip"] = raw_sp_ip
+            else:
+                dest.pop("spoof_ip", None)
+        elif not type_changed:
+            notes.append(f"spoof_ip skipped (not used by {eff_type})")
+
+    if "snat_ip" in dest_patch:
+        raw_sn_ip = str(dest_patch.get("snat_ip") or "").strip()
+        if eff_type == "nftables_dsr_relay":
+            if raw_sn_ip:
+                dest["snat_ip"] = raw_sn_ip
+            else:
+                dest.pop("snat_ip", None)
+        elif not type_changed:
+            notes.append(f"snat_ip skipped (not used by {eff_type})")
+
+    if "exit_target" in dest_patch or "exit_port" in dest_patch:
+        if eff_type == "nftables_dsr_direct":
+            if "exit_target" in dest_patch:
+                raw_et = str(dest_patch.get("exit_target") or "").strip()
+                if raw_et:
+                    dest["exit_target"] = raw_et
+                else:
+                    dest.pop("exit_target", None)
+                    dest.pop("exit_port", None)
+            if "exit_port" in dest_patch and dest.get("exit_target"):
+                raw_ep = dest_patch.get("exit_port")
+                if raw_ep is None or str(raw_ep).strip() == "":
+                    dest["exit_port"] = rule_sp
+                else:
+                    dest["exit_port"] = raw_ep
+        elif not type_changed:
+            notes.append(f"exit_target skipped (not used by {eff_type})")
+
+    if "enabled" in dest_patch and dest_patch["enabled"] is not None:
+        dest["enabled"] = _coerce_bool(dest_patch["enabled"], True)
+
+    if "proxy_protocol" in dest_patch and dest_patch["proxy_protocol"] is not None:
+        dest["proxy_protocol"] = _coerce_bool(dest_patch["proxy_protocol"], False)
+
+    if "is_relay" in dest_patch and dest_patch["is_relay"] is not None:
+        dest["is_relay"] = _coerce_bool(dest_patch["is_relay"], False)
+
+    if "comment" in dest_patch and dest_patch["comment"] is not None:
+        dest["comment"] = sanitize_comment(dest_patch["comment"])
+
+    return True, None, notes
+
+
+def apply_bulk_rules_patch(cfg: Dict[str, Any], payload: Any, dry_run: bool = False) -> Tuple[bool, int, Dict[str, Any]]:
+    """
+    Validates and applies heterogeneous bulk rule/destination edits across selected rules.
+    Supports live preflight dry-run preview, atomic strict mode, and skip_incompatible mode.
+    Returns (ok, http_status, result_dict).
+    """
+    if not isinstance(cfg, dict):
+        return False, 500, {"ok": False, "error": "Invalid configuration state"}
+    if not isinstance(payload, dict):
+        return False, 400, {"ok": False, "error": "Invalid JSON body"}
+
+    raw_ids = payload.get("rule_ids")
+    if not isinstance(raw_ids, list) or len(raw_ids) == 0:
+        return False, 400, {"ok": False, "error": "rule_ids list is required"}
+    if len(raw_ids) > 5000:
+        return False, 400, {"ok": False, "error": "Too many rule_ids in single batch (max 5000)"}
+
+    conflict_policy = str(payload.get("conflict_policy") or "strict").strip().lower()
+    if conflict_policy not in ("strict", "skip_incompatible"):
+        return False, 400, {"ok": False, "error": "conflict_policy must be 'strict' or 'skip_incompatible'"}
+
+    dest_action = str(payload.get("dest_action") or "update").strip().lower()
+    if dest_action not in ("update", "add_priority", "remove_matching"):
+        return False, 400, {"ok": False, "error": "dest_action must be 'update', 'add_priority', or 'remove_matching'"}
+
+    match_cfg = payload.get("match") if isinstance(payload.get("match"), dict) else {}
+    match_mode = str(match_cfg.get("mode") or "by_ip").strip().lower()
+    if match_mode not in ("by_ip", "by_priority", "all_paths", "rule_only"):
+        return False, 400, {"ok": False, "error": "match.mode must be 'by_ip', 'by_priority', 'all_paths', or 'rule_only'"}
+
+    dest_patch = payload.get("dest_patch") if isinstance(payload.get("dest_patch"), dict) else {}
+    rule_patch = payload.get("rule_patch") if isinstance(payload.get("rule_patch"), dict) else {}
+
+    match_ip = _clean_dsr_target(match_cfg.get("target_ip"))
+    match_prio: Optional[int] = None
+    if match_mode == "by_priority":
+        try:
+            match_prio = int(match_cfg.get("priority", 1))
+            if match_prio < 1:
+                raise ValueError()
+        except (ValueError, TypeError):
+            return False, 400, {"ok": False, "error": "match.priority must be a positive integer"}
+    elif match_mode == "by_ip" and (dest_action == "remove_matching" or (dest_action == "update" and bool(dest_patch))) and not match_ip:
+        return False, 400, {"ok": False, "error": "match.target_ip is required when match.mode is 'by_ip'"}
+
+    insert_pos = str(payload.get("insert_position") or "append").strip().lower()
+    if insert_pos not in ("append", "primary"):
+        insert_pos = "append"
+
+    orig_rules = cfg.get("rules", [])
+    if not isinstance(orig_rules, list):
+        orig_rules = []
+
+    working_rules = json.loads(json.dumps(orig_rules))
+    selected_indices: List[int] = []
+    seen_idx: Set[int] = set()
+    missing_ids: List[str] = []
+
+    for rid in raw_ids:
+        rid_str = str(rid or "").strip()
+        if not rid_str:
+            continue
+        idx = find_rule_index(working_rules, rid_str)
+        if idx is None:
+            missing_ids.append(rid_str)
+        elif idx not in seen_idx:
+            seen_idx.add(idx)
+            selected_indices.append(idx)
+
+    if not selected_indices:
+        return False, 404, {"ok": False, "error": "No matching rules found for rule_ids", "missing_ids": missing_ids}
+
+    results: List[Dict[str, Any]] = []
+    for mid in missing_ids:
+        results.append({
+            "rule_id": mid,
+            "port": mid,
+            "status": "skipped" if conflict_policy == "skip_incompatible" else "error",
+            "error": f"Rule '{mid}' not found",
+            "notes": [],
+        })
+
+    candidate_by_idx: Dict[int, dict] = {}
+    meta_by_idx: Dict[int, Dict[str, Any]] = {}
+
+    for idx in selected_indices:
+        orig_rule = orig_rules[idx]
+        cand = json.loads(json.dumps(orig_rule))
+        rid = get_rule_effective_id(cand) or str(cand.get("port") or idx)
+        port_lbl = (
+            f"!={','.join(str(p) for p in cand['excluded_ports'][:4])}"
+            if cand.get("excluded_ports")
+            else str(cand.get("port_range") or cand.get("port") or rid)
+        )
+
+        notes: List[str] = []
+        rule_err: Optional[str] = None
+        mutated = False
+
+        # 1. Apply rule-level patches (protocol, category, max_primary_latency_ms)
+        if "protocol" in rule_patch and rule_patch["protocol"] is not None:
+            new_proto = str(rule_patch["protocol"]).strip().lower()
+            if str(cand.get("protocol", "both")).lower() != new_proto:
+                cand["protocol"] = new_proto
+                mutated = True
+                notes.append(f"protocol={new_proto}")
+
+        if "category" in rule_patch and rule_patch["category"] is not None:
+            new_cat = str(rule_patch["category"]).strip()
+            if str(cand.get("category") or "") != new_cat:
+                cand["category"] = new_cat
+                mutated = True
+                notes.append(f"category='{new_cat}'" if new_cat else "category cleared")
+
+        if "max_primary_latency_ms" in rule_patch:
+            raw_mpl = rule_patch["max_primary_latency_ms"]
+            if raw_mpl is None or str(raw_mpl).strip() == "":
+                if "max_primary_latency_ms" in cand:
+                    cand.pop("max_primary_latency_ms", None)
+                    mutated = True
+                    notes.append("max_primary_latency_ms reset")
+            else:
+                if cand.get("max_primary_latency_ms") != raw_mpl:
+                    cand["max_primary_latency_ms"] = raw_mpl
+                    mutated = True
+                    notes.append(f"max_primary_latency_ms={raw_mpl}")
+
+        # 2. Apply destination mutations
+        dests = cand.get("destinations")
+        if not isinstance(dests, list):
+            dests = []
+            cand["destinations"] = dests
+
+        if dest_action == "add_priority":
+            if not dest_patch.get("target"):
+                rule_err = "Target IP/host is required when adding a new priority path"
+            else:
+                r_sp, _, r_prange = get_rule_port_bounds(cand)
+                new_d: Dict[str, Any] = {
+                    "priority": 1,
+                    "type": str(dest_patch.get("type") or ("nftables" if r_prange else "haproxy")).lower().strip(),
+                    "target": str(dest_patch.get("target") or "").strip(),
+                    "port": r_sp,
+                    "comment": sanitize_comment(dest_patch.get("comment", "")),
+                    "proxy_protocol": _coerce_bool(dest_patch.get("proxy_protocol"), False),
+                    "is_relay": _coerce_bool(dest_patch.get("is_relay"), False),
+                    "enabled": _coerce_bool(dest_patch.get("enabled"), True),
+                }
+                if r_prange:
+                    new_d["port_range"] = r_prange
+                patch_copy = dict(dest_patch)
+                if "port_mode" not in patch_copy and "port" not in patch_copy and "port_range" not in patch_copy:
+                    patch_copy["port_mode"] = "match_inbound"
+                ok_d, err_d, d_notes = _bulk_apply_dest_patch(new_d, cand, patch_copy, "all_paths", "")
+                notes.extend(d_notes)
+                if not ok_d:
+                    rule_err = err_d
+                else:
+                    if insert_pos == "primary":
+                        dests.insert(0, new_d)
+                        # Shift active_priority/force_override so live sessions stay on the existing path until probed.
+                        if int(cand.get("active_priority", 1) or 1) >= 1:
+                            cand["active_priority"] = int(cand.get("active_priority", 1) or 1) + 1
+                        if int(cand.get("force_override", 0) or 0) > 0:
+                            cand["force_override"] = int(cand.get("force_override", 0) or 0) + 1
+                    else:
+                        dests.append(new_d)
+                    for di, dd in enumerate(dests, start=1):
+                        dd["priority"] = di
+                    mutated = True
+                    notes.append(f"added priority #{1 if insert_pos == 'primary' else len(dests)}")
+
+        elif dest_action == "remove_matching":
+            if match_mode == "rule_only":
+                notes.append("No destination matched (rule_only)")
+            else:
+                kept: List[dict] = []
+                removed_prios: Set[int] = set()
+                for dd in sorted(dests, key=lambda x: int(x.get("priority", 1) or 1)):
+                    p_num = int(dd.get("priority", 1) or 1)
+                    if _bulk_dest_matches(dd, match_mode, match_ip, match_prio):
+                        removed_prios.add(p_num)
+                    else:
+                        kept.append(dd)
+                if removed_prios:
+                    if len(kept) == 0:
+                        rule_err = f"Cannot remove all destinations from port :{port_lbl} (at least 1 required)"
+                    else:
+                        old_ap = int(cand.get("active_priority", 1) or 1)
+                        old_fo = int(cand.get("force_override", 0) or 0)
+                        prio_remap: Dict[int, int] = {}
+                        for new_p, dd in enumerate(kept, start=1):
+                            prio_remap[int(dd.get("priority", 1) or 1)] = new_p
+                            dd["priority"] = new_p
+                        cand["destinations"] = kept
+                        if old_fo > 0:
+                            cand["force_override"] = prio_remap.get(old_fo, 0)
+                        if old_ap in prio_remap:
+                            cand["active_priority"] = prio_remap[old_ap]
+                        else:
+                            first_en = next((d for d in kept if d.get("enabled", True)), kept[0])
+                            cand["active_priority"] = int(first_en.get("priority", 1) or 1)
+                        mutated = True
+                        notes.append(f"removed {len(removed_prios)} path(s)")
+                else:
+                    notes.append("No matching path on rule")
+
+        else:  # "update"
+            if match_mode != "rule_only" and dest_patch:
+                matched_count = 0
+                for dd in dests:
+                    if _bulk_dest_matches(dd, match_mode, match_ip, match_prio):
+                        matched_count += 1
+                        ok_d, err_d, d_notes = _bulk_apply_dest_patch(dd, cand, dest_patch, match_mode, match_ip)
+                        for dn in d_notes:
+                            if dn not in notes:
+                                notes.append(dn)
+                        if not ok_d:
+                            rule_err = err_d
+                            break
+                        mutated = True
+                if matched_count == 0:
+                    notes.append("No matching path on rule")
+
+        # 3. Apply force_override & ensure active_priority / force_override integrity
+        if not rule_err and "force_override" in rule_patch and rule_patch["force_override"] is not None:
+            try:
+                fv = int(rule_patch["force_override"])
+                if fv < 0:
+                    raise ValueError()
+            except (ValueError, TypeError):
+                rule_err = "force_override must be a non-negative integer"
+            else:
+                if fv > 0:
+                    target_d = next((d for d in dests if int(d.get("priority", 1) or 1) == fv), None)
+                    if not target_d:
+                        rule_err = f"Cannot force Priority #{fv} on :{port_lbl} (priority does not exist)"
+                    elif not _coerce_bool(target_d.get("enabled"), True):
+                        rule_err = f"Cannot force Priority #{fv} on :{port_lbl} (priority is disabled)"
+                    else:
+                        if cand.get("force_override") != fv or cand.get("active_priority") != fv:
+                            cand["force_override"] = fv
+                            cand["active_priority"] = fv
+                            mutated = True
+                            notes.append(f"forced P#{fv}")
+                else:
+                    if int(cand.get("force_override", 0) or 0) != 0:
+                        cand["force_override"] = 0
+                        mutated = True
+                        notes.append("auto failover")
+
+        if not rule_err:
+            # Guard against active_priority or force_override pointing to a disabled destination
+            fo_now = int(cand.get("force_override", 0) or 0)
+            if fo_now > 0:
+                fo_dest = next((d for d in dests if int(d.get("priority", 1) or 1) == fo_now), None)
+                if not fo_dest or not _coerce_bool(fo_dest.get("enabled"), True):
+                    cand["force_override"] = 0
+                    mutated = True
+                    notes.append("cleared force_override on disabled path")
+
+            ap_now = int(cand.get("active_priority", 1) or 1)
+            ap_dest = next((d for d in dests if int(d.get("priority", 1) or 1) == ap_now), None)
+            if not ap_dest or not _coerce_bool(ap_dest.get("enabled"), True):
+                enabled_dest = next((d for d in sorted(dests, key=lambda x: int(x.get("priority", 1) or 1)) if _coerce_bool(d.get("enabled"), True)), None)
+                if enabled_dest:
+                    cand["active_priority"] = int(enabled_dest.get("priority", 1) or 1)
+                    mutated = True
+                    notes.append(f"fallback to P#{cand['active_priority']}")
+                else:
+                    notes.append("all paths disabled (traffic paused)")
+
+        # 4. Run authoritative per-rule validator
+        if not rule_err:
+            is_valid, val_err = validate_rule(cand)
+            if not is_valid:
+                rule_err = val_err
+
+        if rule_err:
+            meta_by_idx[idx] = {
+                "rule_id": rid,
+                "port": port_lbl,
+                "status": "error",
+                "error": rule_err,
+                "notes": notes,
+            }
+        elif cand == orig_rule or not mutated:
+            meta_by_idx[idx] = {
+                "rule_id": rid,
+                "port": port_lbl,
+                "status": "unchanged",
+                "error": None,
+                "notes": notes or ["No changes needed"],
+            }
+        else:
+            candidate_by_idx[idx] = cand
+            meta_by_idx[idx] = {
+                "rule_id": rid,
+                "port": port_lbl,
+                "status": "ready",
+                "error": None,
+                "notes": notes,
+            }
+
+    # 5. Cross-rule DSR backend port collision check across the entire post-edit ruleset
+    final_rules = json.loads(json.dumps(working_rules))
+    for idx, cand in candidate_by_idx.items():
+        final_rules[idx] = cand
+
+    for idx in list(candidate_by_idx.keys()):
+        cand = final_rules[idx]
+        other_rules = [r for j, r in enumerate(final_rules) if j != idx and isinstance(r, dict)]
+        dsr_err = find_dsr_backend_conflict(cand, other_rules)
+        if dsr_err:
+            meta_by_idx[idx]["status"] = "error"
+            meta_by_idx[idx]["error"] = dsr_err
+            if conflict_policy == "skip_incompatible":
+                # Revert this colliding rule in final_rules so earlier accepted rules stay conflict-free
+                final_rules[idx] = json.loads(json.dumps(orig_rules[idx]))
+                candidate_by_idx.pop(idx, None)
+
+    for idx in selected_indices:
+        info = dict(meta_by_idx[idx])
+        if conflict_policy == "skip_incompatible" and info["status"] == "error":
+            info["status"] = "skipped"
+        results.append(info)
+
+    ready_count = sum(1 for r in results if r["status"] == "ready")
+    unchanged_count = sum(1 for r in results if r["status"] == "unchanged")
+    error_count = sum(1 for r in results if r["status"] in ("error", "skipped"))
+
+    if dry_run:
+        # Preflight always returns HTTP 200 for structurally valid requests so UI renders per-port errors cleanly.
+        first_err = next((r["error"] for r in results if r.get("error")), None)
+        return True, 200, {
+            "ok": True,
+            "dry_run": True,
+            "conflict_policy": conflict_policy,
+            "has_conflicts": error_count > 0,
+            "can_apply": (error_count == 0 or conflict_policy == "skip_incompatible"),
+            "first_error": first_err,
+            "summary": {
+                "total_selected": len(selected_indices) + len(missing_ids),
+                "ready_count": ready_count,
+                "unchanged_count": unchanged_count,
+                "error_count": sum(1 for r in results if r["status"] == "error"),
+                "skipped_count": sum(1 for r in results if r["status"] == "skipped"),
+                "updated_count": ready_count,
+            },
+            "results": results,
+        }
+
+    if conflict_policy == "strict" and error_count > 0:
+        first_err = next((r["error"] for r in results if r.get("error")), "Bulk validation failed")
+        summary = {
+            "total_selected": len(selected_indices) + len(missing_ids),
+            "ready_count": ready_count,
+            "unchanged_count": unchanged_count,
+            "error_count": error_count,
+            "skipped_count": 0,
+            "updated_count": 0,
+        }
+        return False, 409, {
+            "ok": False,
+            "error": first_err,
+            "dry_run": False,
+            "conflict_policy": conflict_policy,
+            "summary": summary,
+            "results": results,
+        }
+
+    # Track state updates & conntrack flushes for accepted mutations
+    state_updates: Dict[str, dict] = {}
+    conntrack_flush_ports: List[Any] = []
+    for idx, cand in candidate_by_idx.items():
+        orig_r = orig_rules[idx]
+        rid = get_rule_effective_id(cand)
+        if (
+            cand.get("active_priority") != orig_r.get("active_priority")
+            or cand.get("force_override") != orig_r.get("force_override")
+        ):
+            state_updates[rid] = {
+                "active_priority": cand.get("active_priority", 1),
+                "force_override": cand.get("force_override", 0),
+                "last_switch_time": 0,
+                "cooldown_remaining": 0,
+            }
+        if _bulk_active_dest_sig(cand) != _bulk_active_dest_sig(orig_r):
+            p_spec = cand.get("port_range") or cand.get("port")
+            if p_spec is not None:
+                conntrack_flush_ports.append(p_spec)
+
+    if ready_count == 0:
+        return True, 200, {
+            "ok": True,
+            "dry_run": False,
+            "conflict_policy": conflict_policy,
+            "updated_count": 0,
+            "unchanged_count": unchanged_count,
+            "skipped_count": sum(1 for r in results if r["status"] == "skipped"),
+            "results": results,
+            "state_updates": {},
+            "conntrack_flush_ports": [],
+        }
+
+    # Atomic pre-bulk-edit backup before persisting changes
+    cfg_path = get_config_path()
+    bak_path = f"{cfg_path}.bak.{int(time.time())}"
+    try:
+        bak_dir = os.path.dirname(bak_path)
+        if bak_dir:
+            os.makedirs(bak_dir, exist_ok=True)
+        bak_tmp = f"{bak_path}.tmp.{os.getpid()}"
+        with open(bak_tmp, "w", encoding="utf-8") as bf:
+            json.dump(cfg, bf, indent=2, ensure_ascii=False)
+        os.replace(bak_tmp, bak_path)
+    except Exception as e:
+        print(f"[WARN] Failed to write pre-bulk-edit backup {bak_path}: {e}", file=sys.stderr)
+
+    cfg["rules"] = final_rules
+    if not save_config(cfg):
+        return False, 500, {"ok": False, "error": "Failed to save configuration"}
+
+    return True, 200, {
+        "ok": True,
+        "dry_run": False,
+        "conflict_policy": conflict_policy,
+        "updated_count": ready_count,
+        "unchanged_count": unchanged_count,
+        "skipped_count": sum(1 for r in results if r["status"] == "skipped"),
+        "backup": os.path.basename(bak_path),
+        "results": results,
+        "state_updates": state_updates,
+        "conntrack_flush_ports": conntrack_flush_ports,
+    }

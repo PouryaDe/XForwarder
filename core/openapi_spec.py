@@ -376,6 +376,20 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
                     "responses": {"200": {"description": "Rule deleted"}},
                 },
             },
+            "/api/rules/bulk-edit/preview": {
+                "post": {
+                    "tags": ["Rules"],
+                    "summary": "Dry-run preview for heterogeneous bulk edits across selected rules (write scope)",
+                    "responses": {"200": {"description": "Preflight validation & diff preview"}, "400": {"description": "Invalid payload"}},
+                }
+            },
+            "/api/rules/bulk-edit": {
+                "post": {
+                    "tags": ["Rules"],
+                    "summary": "Atomically apply heterogeneous bulk edits across selected rules (write scope)",
+                    "responses": {"200": {"description": "Bulk changes saved and synchronized"}, "409": {"description": "Strict validation conflict"}},
+                }
+            },
             "/api/rules/bulk-delete": {
                 "post": {
                     "tags": ["Rules"],

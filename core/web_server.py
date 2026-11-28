@@ -33,7 +33,9 @@ from core.config_manager import (
     load_config, save_config, load_state, update_state_rules, remove_state_rules,
     get_config_path, get_state_file_path, validate_rule,
     get_rule_port_bounds, ports_overlap, rules_ports_overlap,
-    find_dsr_backend_conflict,
+    find_dsr_backend_conflict, apply_bulk_rules_patch,
+    get_rule_effective_id, get_rule_all_ids, rule_matches_target_id, find_rule_index,
+    _CONFIG_MUTATION_LOCK,
     export_config_data, import_config_data, is_valid_target,
     is_port_in_use_by_external_service, migrate_and_normalize_config,
     validate_update_transport_config, sanitize_config_for_api,
@@ -199,51 +201,17 @@ def _safe_flush_port_conntrack(port: Any) -> None:
 
 def _get_rule_effective_id(rule: Dict[str, Any]) -> str:
     """Returns canonical rule ID, deriving a deterministic fallback for range/exclusion/port rules."""
-    raw_id = str(rule.get("id") or "").strip()
-    if raw_id:
-        return raw_id
-    excl = rule.get("excluded_ports")
-    if isinstance(excl, list) and excl:
-        return f"rule-excl-{'-'.join(str(p) for p in excl[:5])}"
-    label = str(rule.get("port_range") or rule.get("port") or "").strip()
-    return f"rule-{label}" if label else ""
+    return get_rule_effective_id(rule)
 
 
 def _get_rule_all_ids(rule: Dict[str, Any]) -> List[str]:
     """Collects explicit and derived rule IDs for matching and runtime state cleanup."""
-    ids: List[str] = []
-    raw_id = str(rule.get("id") or "").strip()
-    if raw_id:
-        ids.append(raw_id)
-    excl = rule.get("excluded_ports")
-    prange = str(rule.get("port_range") or "").strip()
-    port = rule.get("port")
-    if isinstance(excl, list) and excl:
-        ids.append(f"rule-excl-{'-'.join(str(p) for p in excl[:5])}")
-        ids.append(f"rule-!={','.join(str(p) for p in excl[:4])}")
-    if prange:
-        ids.append(f"rule-{prange}")
-    if port is not None and str(port).strip():
-        ids.append(f"rule-{port}")
-    return [i for i in dict.fromkeys(ids) if i]
+    return get_rule_all_ids(rule)
 
 
 def _rule_matches_target_id(rule: Dict[str, Any], target_id: str) -> bool:
     """Matches a rule by explicit ID or, when explicit ID is missing/empty, by fallback IDs."""
-    target = unquote(str(target_id or "")).strip()
-    if not target:
-        return False
-    raw_id = str(rule.get("id") or "").strip()
-    if raw_id:
-        return raw_id == target
-    candidates = set(_get_rule_all_ids(rule))
-    prange = str(rule.get("port_range") or "").strip()
-    port = rule.get("port")
-    if prange:
-        candidates.add(prange)
-    if port is not None and str(port).strip():
-        candidates.add(str(port).strip())
-    return target in candidates
+    return rule_matches_target_id(rule, target_id)
 
 
 # Backward compatibility aliases for engine imports
@@ -1042,21 +1010,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
 
     def _find_rule_index(self, rules: List[Dict[str, Any]], target_id: str) -> Optional[int]:
         """Finds a rule index by exact ID first, then derived ID, then port/range fallback."""
-        target = unquote(str(target_id or "")).strip()
-        if not target:
-            return None
-        for idx, r in enumerate(rules):
-            if isinstance(r, dict) and str(r.get("id") or "").strip() == target:
-                return idx
-        for idx, r in enumerate(rules):
-            if isinstance(r, dict) and _rule_matches_target_id(r, target):
-                return idx
-        for idx, r in enumerate(rules):
-            if not isinstance(r, dict):
-                continue
-            if str(r.get("port") or "").strip() == target or str(r.get("port_range") or "").strip() == target:
-                return idx
-        return None
+        return find_rule_index(rules, target_id)
 
     def _save_rule_payload(
         self,
@@ -1883,6 +1837,41 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 "sync_ok": sync_ok,
                 "sync_errors": sync_errors
             })
+
+        elif subpath == "/api/rules/bulk-edit/preview":
+            if not _require_scope(self, "write"):
+                return
+            cfg = load_config()
+            _, status_code, res = apply_bulk_rules_patch(cfg, body, dry_run=True)
+            self.send_json(res, status_code)
+            return
+
+        elif subpath == "/api/rules/bulk-edit":
+            if not _require_scope(self, "write"):
+                return
+            with _CONFIG_MUTATION_LOCK:
+                cfg = load_config()
+                ok_bulk, status_code, res = apply_bulk_rules_patch(cfg, body, dry_run=False)
+                if not ok_bulk:
+                    self.send_json(res, status_code)
+                    return
+                state_updates = res.pop("state_updates", {}) or {}
+                flush_ports = res.pop("conntrack_flush_ports", []) or []
+                if state_updates:
+                    update_state_rules(state_updates)
+            if res.get("updated_count", 0) > 0:
+                sync_ok, sync_errors = sync_rules_and_notify(max_retries=2)
+                for fp in flush_ports:
+                    try:
+                        flush_conntrack(fp)
+                    except Exception:
+                        pass
+            else:
+                sync_ok, sync_errors = True, []
+            res["sync_ok"] = sync_ok
+            res["sync_errors"] = sync_errors
+            self.send_json(res, status_code)
+            return
 
         elif subpath == "/api/rules/bulk-delete":
             if not _require_scope(self, "write"):

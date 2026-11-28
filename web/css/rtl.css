@@ -1006,3 +1006,27 @@
     font-family: var(--font-sans) !important;
 }
 
+
+/* 18. Bulk Edit RTL & BiDi Preservation */
+[dir="rtl"] .bulk-ip-chip,
+[dir="rtl"] .bulk-preview-port,
+[dir="rtl"] #bulkMatchIpSelect,
+[dir="rtl"] #bulkFieldTunnelIface,
+[dir="rtl"] #bulkFieldIngressIface {
+    direction: ltr !important;
+    unicode-bidi: embed !important;
+}
+
+[dir="rtl"] .bulk-field-row,
+[dir="rtl"] .bulk-preview-header,
+[dir="rtl"] .bulk-preview-item {
+    text-align: right !important;
+}
+
+[dir="rtl"] .bulk-preview-item {
+    direction: rtl;
+}
+
+[dir="rtl"] .bulk-preview-port {
+    text-align: left !important;
+}

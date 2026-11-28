@@ -19,6 +19,80 @@ const pendingDestToggles = new Map();
 const pendingReorders = new Map();
 const expandedLbPools = new Set();
 let collapsedCategories = new Set();
+let bulkModeActive = false;
+const selectedRuleIds = new Set();
+
+export function isBulkModeActive() {
+    return bulkModeActive;
+}
+
+export function setBulkModeActive(val) {
+    bulkModeActive = Boolean(val);
+}
+
+export function getSelectedRuleIds() {
+    return Array.from(selectedRuleIds);
+}
+
+export function setSelectedRuleIds(ids) {
+    selectedRuleIds.clear();
+    if (Array.isArray(ids)) {
+        ids.forEach(id => {
+            if (id) selectedRuleIds.add(String(id));
+        });
+    }
+}
+
+export function clearSelectedRuleIds() {
+    selectedRuleIds.clear();
+}
+
+export function toggleRuleSelection(ruleId, event = null) {
+    if (event) {
+        event.stopPropagation();
+    }
+    const id = String(ruleId || "");
+    if (!id) return;
+    if (selectedRuleIds.has(id)) {
+        selectedRuleIds.delete(id);
+    } else {
+        selectedRuleIds.add(id);
+    }
+    const isSel = selectedRuleIds.has(id);
+    const cardEl = document.getElementById(`rule-card-${encodeInlineParam(id)}`);
+    if (cardEl) {
+        cardEl.classList.toggle("is-bulk-selected", isSel);
+        const chk = cardEl.querySelector(".rule-select-check input[type='checkbox']");
+        if (chk) chk.checked = isSel;
+    }
+    if (typeof window !== "undefined" && typeof window.refreshBulkSelectionBar === "function") {
+        window.refreshBulkSelectionBar();
+    }
+}
+
+function getTargetIpRuleCountMap(rulesList) {
+    const counts = new Map();
+    (Array.isArray(rulesList) ? rulesList : []).forEach(r => {
+        const seen = new Set();
+        (Array.isArray(r.destinations) ? r.destinations : []).forEach(d => {
+            const t = String(d.target || "").trim().replace(/^\[|\]$/g, "").toLowerCase();
+            if (t && !seen.has(t)) {
+                seen.add(t);
+                counts.set(t, (counts.get(t) || 0) + 1);
+            }
+            if (d.lb_enabled && Array.isArray(d.lb_targets)) {
+                d.lb_targets.forEach(m => {
+                    const mt = String((m && m.target) || "").trim().replace(/^\[|\]$/g, "").toLowerCase();
+                    if (mt && !seen.has(mt)) {
+                        seen.add(mt);
+                        counts.set(mt, (counts.get(mt) || 0) + 1);
+                    }
+                });
+            }
+        });
+    });
+    return counts;
+}
 
 if (typeof window !== "undefined") {
     window.toggleLbPoolExpand = function (poolKey) {
@@ -432,19 +506,22 @@ export async function handlePathDrop(e, ruleId, toIndex) {
     }
 }
 
-export function renderRuleCard(rule, rulesState) {
+export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
     const ruleId = getRuleId(rule);
     const encodedId = encodeInlineParam(ruleId);
     const rState = (rulesState && rulesState[ruleId]) ? rulesState[ruleId] : {};
     const destStats = rState.dest_stats || {};
     const activePriority = rule.active_priority || 1;
     const forceOverride = rule.force_override || 0;
+    const isBulkSelected = selectedRuleIds.has(ruleId);
+    const countsMap = ipCountsMap || getTargetIpRuleCountMap(currentRules);
 
     const sortedDests = (rule.destinations && rule.destinations.length > 0)
         ? [...rule.destinations].sort((a, b) => (a.priority || 1) - (b.priority || 1))
         : [{ priority: 1, type: 'haproxy', target: 'Not configured', port: rule.port }];
 
     const copyPortSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+    const bulkIpSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/><path d="M9 14l2 2 4-4"/></svg>`;
 
     const pathsHtml = sortedDests.map((dest, destIndex) => {
         const prio = dest.priority || (destIndex + 1);
@@ -628,11 +705,16 @@ export function renderRuleCard(rule, rulesState) {
                 ? `<span class="dest-hop-arrow" title="HAProxy exit relay">→</span><span class="path-dest-addr"><span class="dest-ip-host">${exitTargetDisplay}</span><span class="dest-colon">:</span><span class="dest-port ${isActive && isEnabled ? 'is-active' : ''}">${exitPortText}</span></span>`
                 : '';
             const copyIpVal = rawExitTarget || rawTarget;
+            const sharedIpCount = countsMap.get(cleanTarget) || 0;
+            const bulkIpBtnHtml = sharedIpCount >= 2
+                ? `<button type="button" class="btn-copy btn-bulk-ip" onclick="enterBulkModeForIp(decodeURIComponent('${encodeURIComponent(cleanTarget)}'))" title="${escapeHtml(t("bulk.edit_same_ip_tip", { ip: rawTarget, count: sharedIpCount }, `Bulk edit all ${sharedIpCount} ports forwarding to ${rawTarget}`))}">${bulkIpSvg}</button>`
+                : '';
             destBodyHtml = `
                 <div class="path-dest">
                     <span class="path-dest-addr"><span class="dest-ip-host">${targetDisplay}</span><span class="dest-colon">:</span><span class="dest-port ${isActive && isEnabled ? 'is-active' : ''}">${destPortText}</span></span>${exitHopHtml}
                     ${extraTags}
                     <button class="btn-copy" onclick="copyText(decodeURIComponent('${encodeURIComponent(copyIpVal)}'), this)" title="${escapeHtml(t("rules.copy_dest_ip", {}, "Copy Destination IP"))}">${copyPortSvg}</button>
+                    ${bulkIpBtnHtml}
                 </div>
             `;
         }
@@ -700,10 +782,15 @@ export function renderRuleCard(rule, rulesState) {
             : `<span class="mode-chip is-auto" title="${escapeHtml(t("rules.auto_failover", {}, "Auto Failover"))}">Auto</span>`)
         : '';
 
+    const bulkCheckHtml = bulkModeActive
+        ? `<label class="rule-select-check" onclick="event.stopPropagation()" title="${escapeHtml(t("bulk.select_port", {}, "Select port for bulk edit"))}"><input type="checkbox" ${isBulkSelected ? "checked" : ""} onchange="toggleRuleSelection(decodeURIComponent('${encodedId}'), event)"><span class="rule-select-box"></span></label>`
+        : '';
+
     return `
-        <div class="rule-card" id="rule-card-${encodedId}">
+        <div class="rule-card${bulkModeActive ? " is-bulk-selectable" : ""}${isBulkSelected ? " is-bulk-selected" : ""}" id="rule-card-${encodedId}">
             <div class="rule-top">
                 <div class="port-badge">
+                    ${bulkCheckHtml}
                     <div class="port-capsule">
                         <span class="port-capsule-label">PORT</span>
                         <span class="port-num"${exclTitleAttr}>${escapeHtml(displayPort)}</span>
@@ -833,9 +920,14 @@ export function renderRuleListRow(rule, rulesState) {
     const exclTitleAttr = exclList.length > 0
         ? ` title="${escapeHtml(`${rule.port_range || "1-65535"} except: ${exclList.join(", ")} (+ auto-protected SSH & panel port)`)}"`
         : "";
+    const isBulkSelected = selectedRuleIds.has(ruleId);
+    const bulkCheckHtml = bulkModeActive
+        ? `<label class="rule-select-check" onclick="event.stopPropagation()" title="${escapeHtml(t("bulk.select_port", {}, "Select port for bulk edit"))}"><input type="checkbox" ${isBulkSelected ? "checked" : ""} onchange="toggleRuleSelection(decodeURIComponent('${encodedId}'), event)"><span class="rule-select-box"></span></label>`
+        : '';
     return `
-        <div class="rule-list-row" id="rule-card-${encodedId}">
+        <div class="rule-list-row${bulkModeActive ? " is-bulk-selectable" : ""}${isBulkSelected ? " is-bulk-selected" : ""}" id="rule-card-${encodedId}">
             <div class="rule-list-left">
+                ${bulkCheckHtml}
                 <span class="rule-list-port"${exclTitleAttr}>:${escapeHtml(displayPort)}</span>
                 <button class="btn-copy" onclick="copyText(decodeURIComponent('${encodeURIComponent(copyValue)}'))" title="${escapeHtml(t("rules.copy_port_num", {}, "Copy Port"))}">${copyPortSvg}</button>
                 ${rState.switch_pending_seconds > 0 ? `<span class="badge-pending-switch" style="font-size:0.68rem; padding:2px 6px;" title="${escapeHtml(t("rules.switch_pending_tooltip", { prio: rState.candidate_priority || '' }, `Switching to P${rState.candidate_priority || ''} in ${rState.switch_pending_seconds}s`))}">${escapeHtml(t("rules.switch_in", { sec: rState.switch_pending_seconds }, `Switch in ${rState.switch_pending_seconds}s`))}</span>` : ''}
@@ -992,9 +1084,10 @@ export function renderRules(rules, runtime) {
 
     const sorted = sortRulesList(filtered, currentSort, rulesState);
     const hasAnyCategory = sorted.some(r => Boolean((r.category || "").trim()));
+    const ipCountsMap = getTargetIpRuleCountMap(rules);
 
     if (!hasAnyCategory) {
-        const itemsHtml = sorted.map(rule => currentViewMode === "list" ? renderRuleListRow(rule, rulesState) : renderRuleCard(rule, rulesState)).join("");
+        const itemsHtml = sorted.map(rule => currentViewMode === "list" ? renderRuleListRow(rule, rulesState) : renderRuleCard(rule, rulesState, ipCountsMap)).join("");
         rulesContainer.className = currentViewMode === "list" ? "rules-list-container" : "rules-container";
         rulesContainer.innerHTML = itemsHtml;
     } else {
@@ -1024,7 +1117,7 @@ export function renderRules(rules, runtime) {
             const copyTip = t("rules.copy_category_json_tooltip", { cat: catTitle }, `Copies all '${catTitle}' ports as JSON`);
             const deleteTip = t("rules.delete_category_tooltip", { cat: catTitle }, `Delete all ports in '${catTitle}'`);
             const encodedCat = encodeURIComponent(catKey);
-            const itemsHtml = groupRules.map(r => currentViewMode === "list" ? renderRuleListRow(r, rulesState) : renderRuleCard(r, rulesState)).join("");
+            const itemsHtml = groupRules.map(r => currentViewMode === "list" ? renderRuleListRow(r, rulesState) : renderRuleCard(r, rulesState, ipCountsMap)).join("");
 
             return `
                 <div class="rule-category-section${isCollapsed ? " is-collapsed" : ""}" data-cat="${escapeHtml(catKey)}">
@@ -1070,6 +1163,9 @@ export function renderRules(rules, runtime) {
     }
 
     requestAnimationFrame(() => syncModeSliderThumbs(rulesContainer, false));
+    if (bulkModeActive && typeof window !== "undefined" && typeof window.refreshBulkSelectionBar === "function") {
+        window.refreshBulkSelectionBar();
+    }
 }
 
 function syncModeSliderThumbs(root = document, animate = false) {

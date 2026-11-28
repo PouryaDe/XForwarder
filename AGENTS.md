@@ -28,7 +28,7 @@ XForwarder/
 │   ├── style.css          # Ovira Mint glassmorphism aesthetic, cursor spotlight & dual-theme responsive layout
 │   ├── app.js             # Vanilla JS state manager & orchestrator (Native ES module entry point)
 │   ├── css/               # Modular CSS stylesheets (tokens, base, layout, components, modals, rtl, style)
-│   └── js/modules/        # Clean Vanilla ES modules (api, api_keys, state, theme, navigation, auth, effects, stats, rules, etc.)
+│   └── js/modules/        # Clean Vanilla ES modules (api, api_keys, bulk_edit, state, theme, navigation, auth, effects, stats, rules, etc.)
 ├── docs/
 │   ├── API.md             # Complete Persian REST API documentation (fictional RFC IPs & curl/Python examples)
 │   └── API.en.md          # Complete English REST API documentation (fictional RFC IPs)
@@ -51,7 +51,8 @@ XForwarder/
 │   ├── test_i18n_and_rtl.py   # Native Python unittest suite (i18n dictionaries, Vazirmatn font, RTL BiDi & DOM)
 │   ├── test_traffic_aware_failover.py # Dual-feedback L4 TCP probing, HAProxy DOWN & traffic blackhole tests
 │   ├── test_load_balancing.py         # NFTables/Nginx LB pools, pruning, targeted conntrack & edge cases
-│   └── test_api_keys_and_rest_api.py  # Scoped API keys, RESTful CRUD (PUT/PATCH/DELETE/OPTIONS), OpenAPI & docs IP hygiene
+│   ├── test_api_keys_and_rest_api.py  # Scoped API keys, RESTful CRUD (PUT/PATCH/DELETE/OPTIONS), OpenAPI & docs IP hygiene
+│   └── test_bulk_edit.py              # Smart multi-port bulk edit (heterogeneous models, DSR conflicts, LB sync & scopes)
 ├── .agents/               # Antigravity agent configuration (constitution, rules, workflows, skills, scripts)
 │   ├── AGENTS.md          # Master architecture constitution
 │   ├── hooks.json         # Antigravity lifecycle hooks (pre-invocation and stop syntax checks)
@@ -202,6 +203,10 @@ XForwarder/
 24. **DSR Direct Policy Route Self-Healing (`nftables_dsr_direct`) (Mandatory)**:
     - Active `nftables_dsr_direct` slot metadata is persisted atomically in `/run/xforwarder/dsr_direct_routes.json` (`DSR_DIRECT_STATE_PATH`) and range-validated via `_parse_dsr_direct_ids()` within reserved table (`42600+`), rule priority (`12600+`), and fwmark (`0x42600001+`) bounds.
     - `apply_nftables()` must never rely solely on `_DSR_DIRECT_POLICY_APPLIED` if `DSR_DIRECT_STATE_PATH` is absent on disk, and `XForwarderEngine.run_loop()` must continuously run `reconcile_dsr_direct_kernel_routes()` (or rebuild via `ensure_dsr_direct_policy_routing(self._last_dsr_direct_routes)` when state disappears) so tunnel interface flaps or deletions (`esp*`, `tcptun*`) never leave policy routing tables without `default dev <iface>`, `throw` routes, `ip rule` entries, or `rp_filter=0`.
+
+25. **Smart Multi-Port Bulk Edit & Heterogeneous Compatibility Guards (Mandatory)**:
+    - Batch mutations (`apply_bulk_rules_patch` via `POST /api/rules/bulk-edit/preview` and `POST /api/rules/bulk-edit`, protected by `_CONFIG_MUTATION_LOCK` and `write` scope) apply opt-in field patches across selected rules (`by_ip`, `by_priority`, `all_paths`, `rule_only`) while keeping untouched fields preserved per rule.
+    - Every modified rule MUST pass `validate_rule()` and cross-ruleset `find_dsr_backend_conflict()` checks (preventing HAProxy IPv6/range violations, DSR TCP-only/unique backend port collisions, and LB IP-family mixing), supporting atomic `strict` rollback or `skip_incompatible` selective application, pre-edit `.bak.<timestamp>` backup, single `sync_rules_and_notify()`, and targeted `flush_conntrack()` only for changed active ports.
 
 ---
 
