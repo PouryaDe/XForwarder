@@ -83,7 +83,7 @@ export function classifyWorkspaceTunnel(tun, nodeMap) {
     return { visible, isRegisteredPair, irReg, khReg, irNode, khNode };
 }
 
-function buildCanvasTopology(nodes, tunnels) {
+export function buildCanvasTopology(nodes, tunnels) {
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
     const incomingIds = new Set();
     const outgoingIds = new Set();
@@ -152,14 +152,20 @@ function buildCanvasTopology(nodes, tunnels) {
     const sourceIds = new Set();
     const exitIds = new Set();
     nodes.forEach(n => {
-        if (outgoingIds.has(n.id) || n.role_hint === "iran") {
-            sourceIds.add(n.id);
-        } else if (incomingIds.has(n.id) || n.role_hint === "kharej") {
-            exitIds.add(n.id);
-        } else if (n.is_primary) {
-            sourceIds.add(n.id);
-        } else {
-            exitIds.add(n.id);
+        const hasOut = outgoingIds.has(n.id);
+        const hasIn = incomingIds.has(n.id);
+        if (hasOut) sourceIds.add(n.id);
+        if (hasIn) exitIds.add(n.id);
+        if (!hasOut && !hasIn) {
+            if (n.role_hint === "iran") {
+                sourceIds.add(n.id);
+            } else if (n.role_hint === "kharej") {
+                exitIds.add(n.id);
+            } else if (n.is_primary) {
+                sourceIds.add(n.id);
+            } else {
+                exitIds.add(n.id);
+            }
         }
     });
 
@@ -203,8 +209,8 @@ function renderServerCanvasNode(node, columnKind, layout) {
     const roleTag = node.is_primary
         ? t("nodes.badge_local", {}, "LOCAL HOST")
         : (node.key_enrolled ? t("nodes.badge_key", {}, "SSH Key") : t("nodes.badge_pwd", {}, "Password"));
-    const showInPort = columnKind === "exit" || Boolean(layout?.incomingIds?.has(node.id));
-    const showOutPort = columnKind === "source" || Boolean(layout?.outgoingIds?.has(node.id));
+    const showInPort = columnKind === "exit";
+    const showOutPort = columnKind === "source";
 
     return `
     <div class="n8n-node n8n-node-server ${node.is_primary ? "is-trigger" : "is-exit"} ${isSel ? "is-selected" : ""} ${isOnline ? "is-online" : "is-offline"}"
@@ -353,6 +359,9 @@ function renderInspector(layout) {
         const caps = prof.capabilities || {};
         const ramText = prof.ram_mb ? (prof.ram_mb >= 1024 ? `${(prof.ram_mb / 1024).toFixed(1)} GB` : `${prof.ram_mb} MB`) : "--";
         const errMsg = lastState.nodeErrors[node.id] || node.last_error || "";
+        const isInSources = layout.sources.some(n => n.id === node.id);
+        const isInExits = layout.exits.some(n => n.id === node.id);
+        const defaultConnectRole = (!isInSources && isInExits) ? "kharej" : (isInSources ? "iran" : (node.is_primary ? "iran" : "kharej"));
 
         bar.innerHTML = `
         <div class="n8n-insp-info">
@@ -374,7 +383,7 @@ function renderInspector(layout) {
             ${errMsg ? `<div class="node-err-banner">${escapeHtml(errMsg)}</div>` : ""}
         </div>
         <div class="n8n-insp-actions">
-            <button type="button" class="btn btn-primary btn-xs" data-act="connect-node" data-node-id="${escapeHtml(node.id)}" data-is-primary="${node.is_primary ? "1" : "0"}">${PLUS_ICON_SM}<span>${escapeHtml(t("tunnels.connect_from_btn", {}, "Connect Tunnel"))}</span></button>
+            <button type="button" class="btn btn-primary btn-xs" data-act="connect-node" data-node-id="${escapeHtml(node.id)}" data-is-primary="${node.is_primary ? "1" : "0"}" data-default-role="${defaultConnectRole}">${PLUS_ICON_SM}<span>${escapeHtml(t("tunnels.connect_from_btn", {}, "Connect Tunnel"))}</span></button>
             <button type="button" class="btn btn-secondary btn-xs" data-act="refresh-node" data-node-id="${escapeHtml(node.id)}"><span>${escapeHtml(t("nodes.refresh", {}, "Refresh"))}</span></button>
             ${!node.is_primary ? `<button type="button" class="btn btn-ghost-subtle btn-xs" data-act="edit-node" data-node-id="${escapeHtml(node.id)}"><span>${escapeHtml(t("nodes.edit", {}, "Edit"))}</span></button>` : ""}
             ${!node.is_primary ? `<button type="button" class="btn btn-danger-soft btn-xs" data-act="delete-node" data-node-id="${escapeHtml(node.id)}"><span>${escapeHtml(t("nodes.remove", {}, "Remove"))}</span></button>` : ""}
@@ -657,8 +666,8 @@ export function initTunnelsCanvas(handlers) {
         if (act === "edit-node" && nodeId) actionHandlers.onEditNode?.(nodeId);
         if (act === "delete-node" && nodeId) actionHandlers.onDeleteNode?.(nodeId);
         if (act === "connect-node" && nodeId) {
-            const isPrim = btn.getAttribute("data-is-primary") === "1";
-            actionHandlers.onCreateTunnel?.(isPrim ? { iranNodeId: nodeId } : { kharejNodeId: nodeId });
+            const defRole = btn.getAttribute("data-default-role") || (btn.getAttribute("data-is-primary") === "1" ? "iran" : "kharej");
+            actionHandlers.onCreateTunnel?.(defRole === "kharej" ? { kharejNodeId: nodeId } : { iranNodeId: nodeId });
         }
         if (act === "enroll-unreg") {
             actionHandlers.onAddNode?.({

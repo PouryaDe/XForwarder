@@ -544,6 +544,52 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
             code, body = self._req("DELETE", "/api/v1/nodes/primary", self.admin_key)
         self.assertEqual(code, 400)
 
+    def test_canvas_topology_kharej_primary_placement(self):
+        import shutil
+        import subprocess
+        from pathlib import Path
+
+        canvas_path = Path(__file__).resolve().parent.parent / "web" / "js" / "modules" / "tunnels_canvas.js"
+        content = canvas_path.read_text(encoding="utf-8")
+        self.assertIn("export function buildCanvasTopology", content)
+        self.assertIn("const showInPort = columnKind === \"exit\";", content)
+        self.assertIn("const showOutPort = columnKind === \"source\";", content)
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js not available for ES module execution test")
+
+        js_script = (
+            "globalThis.window = { addEventListener: () => {}, location: { search: '' } };"
+            "globalThis.document = { addEventListener: () => {}, documentElement: { setAttribute: () => {} }, getElementById: () => null, querySelectorAll: () => [] };"
+            "globalThis.localStorage = { getItem: () => null, setItem: () => {} };"
+            f"import({json.dumps(canvas_path.as_uri())}).then(m => {{"
+            "  const khOnly = m.buildCanvasTopology("
+            "    [{ id: 'primary', is_primary: true, role_hint: 'iran', host: '191.40.4.93' }],"
+            "    [{ pair_id: 'esp_direct:primary:7', protocol: 'esp_direct', status: 'up', iran: null, kharej: { node_id: 'primary', remote_real: '109.122.251.101', remote_tun: '10.87.7.1' } }]"
+            "  );"
+            "  const bothRoles = m.buildCanvasTopology("
+            "    [{ id: 'primary', is_primary: true, role_hint: 'iran', host: '191.40.4.93' }, { id: 'n2', is_primary: false, role_hint: 'auto', host: '203.0.113.5' }],"
+            "    ["
+            "      { pair_id: 'esp_direct:primary:7', protocol: 'esp_direct', status: 'up', iran: null, kharej: { node_id: 'primary', remote_real: '109.122.251.101', remote_tun: '10.87.7.1' } },"
+            "      { pair_id: 'ipip_fou:primary:1->n2:1', protocol: 'ipip_fou', status: 'up', iran: { node_id: 'primary' }, kharej: { node_id: 'n2' } }"
+            "    ]"
+            "  );"
+            "  console.log(JSON.stringify({"
+            "    khOnly: { sources: khOnly.sources.map(n=>n.id), exits: khOnly.exits.map(n=>n.id), unregSources: khOnly.unregSources.map(u=>u.host), dst: khOnly.edges[0]?.dstDomId },"
+            "    bothRoles: { sources: bothRoles.sources.map(n=>n.id), exits: bothRoles.exits.map(n=>n.id) }"
+            "  }));"
+            "});"
+        )
+        proc = subprocess.run([node_bin, "--input-type=module", "-e", js_script], capture_output=True, text=True, check=True)
+        out = json.loads(proc.stdout.strip())
+        self.assertEqual(out["khOnly"]["sources"], [])
+        self.assertEqual(out["khOnly"]["exits"], ["primary"])
+        self.assertEqual(out["khOnly"]["unregSources"], ["109.122.251.101"])
+        self.assertEqual(out["khOnly"]["dst"], "node:primary")
+        self.assertEqual(out["bothRoles"]["sources"], ["primary"])
+        self.assertEqual(out["bothRoles"]["exits"], ["primary", "n2"])
+
 
 if __name__ == "__main__":
     unittest.main()

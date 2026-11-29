@@ -574,10 +574,20 @@ export function openCreateTunnelModal(opts = {}) {
     const optsHtml = cachedNodes.map(n =>
         `<option value="${escapeHtml(n.id)}">${escapeHtml(n.label)} (${escapeHtml(n.host)})</option>`
     ).join("");
-    const preferredIr = (opts && typeof opts.iranNodeId === "string" && getNodeById(opts.iranNodeId)) ? opts.iranNodeId : cachedNodes[0].id;
-    const preferredKh = (opts && typeof opts.kharejNodeId === "string" && getNodeById(opts.kharejNodeId))
-        ? opts.kharejNodeId
-        : ((cachedNodes.find(n => !n.is_primary && n.id !== preferredIr) || cachedNodes.find(n => n.id !== preferredIr) || cachedNodes[1]).id);
+    const explicitKh = (opts && typeof opts.kharejNodeId === "string" && getNodeById(opts.kharejNodeId)) ? opts.kharejNodeId : "";
+    const explicitIr = (opts && typeof opts.iranNodeId === "string" && getNodeById(opts.iranNodeId)) ? opts.iranNodeId : "";
+    const preferredIr = explicitIr || (
+        explicitKh
+            ? (cachedNodes.find(n => n.id !== explicitKh && n.role_hint === "iran")
+                || cachedNodes.find(n => n.id !== explicitKh)
+                || cachedNodes[0]).id
+            : cachedNodes[0].id
+    );
+    const preferredKh = explicitKh || (
+        cachedNodes.find(n => !n.is_primary && n.id !== preferredIr)
+        || cachedNodes.find(n => n.id !== preferredIr)
+        || cachedNodes[1]
+    ).id;
     if (selIr) {
         selIr.innerHTML = optsHtml;
         selIr.value = preferredIr;
