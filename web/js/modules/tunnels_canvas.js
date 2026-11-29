@@ -78,22 +78,17 @@ export function classifyWorkspaceTunnel(tun, nodeMap) {
     const irReg = Boolean(irNode);
     const khReg = Boolean(khNode);
     const isRegisteredPair = irReg && khReg && irId !== khId;
-    const irIsSourceHost = Boolean(irNode && (irNode.is_primary || irNode.role_hint === "iran"));
-    const visible = isRegisteredPair || (irReg && irIsSourceHost);
+    const touchesPrimary = Boolean(irNode?.is_primary || khNode?.is_primary);
+    const visible = isRegisteredPair || touchesPrimary;
     return { visible, isRegisteredPair, irReg, khReg, irNode, khNode };
 }
 
 function buildCanvasTopology(nodes, tunnels) {
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
-    const sourceIds = new Set();
-    const exitIds = new Set();
+    const incomingIds = new Set();
+    const outgoingIds = new Set();
+    const unregSources = new Map();
     const unregExits = new Map();
-
-    nodes.forEach(n => {
-        if (n.is_primary || n.role_hint === "iran") {
-            sourceIds.add(n.id);
-        }
-    });
 
     const tunnelItems = [];
     const edgeSpecs = [];
@@ -106,12 +101,26 @@ function buildCanvasTopology(nodes, tunnels) {
         const kh = tun.kharej;
         const tunKey = getTunnelKey(tun, idx);
 
-        sourceIds.add(ir.node_id);
-        const srcDomId = `node:${ir.node_id}`;
+        let srcDomId = "";
+        if (cls.irReg) {
+            outgoingIds.add(ir.node_id);
+            srcDomId = `node:${ir.node_id}`;
+        } else {
+            const peerIp = (kh?.remote_real || kh?.remote_tun || "").trim() || `peer-${idx}`;
+            srcDomId = `unreg:src:${peerIp}`;
+            if (!unregSources.has(srcDomId)) {
+                unregSources.set(srcDomId, {
+                    id: srcDomId,
+                    host: (kh?.remote_real || "").trim(),
+                    tunIp: (kh?.remote_tun || "").trim(),
+                    roleHint: "iran",
+                });
+            }
+        }
 
         let dstDomId = "";
         if (cls.khReg) {
-            if (!cls.khNode.is_primary) exitIds.add(kh.node_id);
+            incomingIds.add(kh.node_id);
             dstDomId = `node:${kh.node_id}`;
         } else {
             const peerIp = (ir?.remote_real || ir?.remote_tun || "").trim() || `peer-${idx}`;
@@ -140,16 +149,28 @@ function buildCanvasTopology(nodes, tunnels) {
 
     tunnelItems.sort((a, b) => Number(b.isRegistered) - Number(a.isRegistered));
 
+    const sourceIds = new Set();
+    const exitIds = new Set();
     nodes.forEach(n => {
-        if (!sourceIds.has(n.id)) exitIds.add(n.id);
+        if (outgoingIds.has(n.id) || n.role_hint === "iran") {
+            sourceIds.add(n.id);
+        } else if (incomingIds.has(n.id) || n.role_hint === "kharej") {
+            exitIds.add(n.id);
+        } else if (n.is_primary) {
+            sourceIds.add(n.id);
+        } else {
+            exitIds.add(n.id);
+        }
     });
 
     return {
         sources: nodes.filter(n => sourceIds.has(n.id)),
         exits: nodes.filter(n => exitIds.has(n.id)),
-        unregSources: [],
+        incomingIds,
+        outgoingIds,
+        unregSources: Array.from(unregSources.values()),
         unregExits: Array.from(unregExits.values()),
-        unregAll: Array.from(unregExits.values()),
+        unregAll: [...unregSources.values(), ...unregExits.values()],
         tunnelItems,
         edges: edgeSpecs,
     };
@@ -173,7 +194,7 @@ function ensureValidSelection(layout) {
     }
 }
 
-function renderServerCanvasNode(node, columnKind) {
+function renderServerCanvasNode(node, columnKind, layout) {
     const prof = node.profile || {};
     const isOnline = node.status === "online";
     const isSel = selectedItem?.kind === "node" && selectedItem.id === node.id;
@@ -182,11 +203,13 @@ function renderServerCanvasNode(node, columnKind) {
     const roleTag = node.is_primary
         ? t("nodes.badge_local", {}, "LOCAL HOST")
         : (node.key_enrolled ? t("nodes.badge_key", {}, "SSH Key") : t("nodes.badge_pwd", {}, "Password"));
+    const showInPort = columnKind === "exit" || Boolean(layout?.incomingIds?.has(node.id));
+    const showOutPort = columnKind === "source" || Boolean(layout?.outgoingIds?.has(node.id));
 
     return `
     <div class="n8n-node n8n-node-server ${node.is_primary ? "is-trigger" : "is-exit"} ${isSel ? "is-selected" : ""} ${isOnline ? "is-online" : "is-offline"}"
          data-entity-kind="node" data-entity-id="${escapeHtml(node.id)}" data-wire-node="node:${escapeHtml(node.id)}" tabindex="0">
-        ${columnKind === "exit" ? `<span class="n8n-port n8n-port-in" data-port-in="node:${escapeHtml(node.id)}" aria-hidden="true"></span>` : ""}
+        ${showInPort ? `<span class="n8n-port n8n-port-in" data-port-in="node:${escapeHtml(node.id)}" aria-hidden="true"></span>` : ""}
         <div class="n8n-node-icon ${node.is_primary ? "tone-emerald" : "tone-cyan"}">
             ${SERVER_ICON}
             <span class="n8n-node-dot ${isOnline ? "dot-up" : "dot-down"}"></span>
@@ -199,9 +222,9 @@ function renderServerCanvasNode(node, columnKind) {
             <div class="n8n-node-sub font-mono ltr-mono">${escapeHtml(node.username || "root")}@${escapeHtml(node.host)}:${node.port || 22}</div>
             <div class="n8n-node-meta font-mono ltr-mono">${escapeHtml(hwSummary)}</div>
         </div>
-        ${columnKind === "source" ? `
+        ${showOutPort ? `
         <span class="n8n-port n8n-port-out" data-port-out="node:${escapeHtml(node.id)}">
-            <button type="button" class="n8n-port-add-btn" data-add-from-node="${escapeHtml(node.id)}" title="${escapeHtml(t("tunnels.connect_from_btn", {}, "+ Connect Tunnel"))}" aria-label="${escapeHtml(t("tunnels.connect_from_btn", {}, "+ Connect Tunnel"))}">${PLUS_ICON_SM}</button>
+            ${columnKind === "source" ? `<button type="button" class="n8n-port-add-btn" data-add-from-node="${escapeHtml(node.id)}" title="${escapeHtml(t("tunnels.connect_from_btn", {}, "Connect Tunnel"))}" aria-label="${escapeHtml(t("tunnels.connect_from_btn", {}, "Connect Tunnel"))}">${PLUS_ICON_SM}</button>` : ""}
         </span>` : ""}
     </div>`;
 }
@@ -288,6 +311,13 @@ function renderInspector(layout) {
         const irLabel = ir ? (ir.node_label || "Relay") : (kh?.remote_real || t("tunnels.unreg_badge", {}, "Unregistered"));
         const khLabel = kh ? (kh.node_label || "Exit") : (ir?.remote_real || t("tunnels.unreg_badge", {}, "Unregistered"));
         const missingHost = (!kh && ir?.remote_real) ? ir.remote_real : ((!ir && kh?.remote_real) ? kh.remote_real : "");
+        const missingRole = (!ir && kh) ? "iran" : "kharej";
+        const irEndpointMeta = ir
+            ? `${ir.ifname || "--"} · ${ir.local_tun || "--"}`
+            : `${kh?.remote_tun || "--"}`;
+        const khEndpointMeta = kh
+            ? `${kh.ifname || "--"} · ${kh.local_tun || "--"}`
+            : `${ir?.remote_tun || "--"}`;
 
         bar.innerHTML = `
         <div class="n8n-insp-info">
@@ -298,15 +328,15 @@ function renderInspector(layout) {
                 <span class="tunnel-source-tag ${tun.source === "discovered" ? "src-discovered" : "src-managed"}">${escapeHtml(tun.source === "discovered" ? t("tunnels.src_discovered", {}, "Discovered") : t("tunnels.src_panel", {}, "Panel"))}</span>
             </div>
             <div class="n8n-insp-route font-mono ltr-mono">
-                <span>${escapeHtml(irLabel)} (${escapeHtml(ir?.ifname || "--")} · ${escapeHtml(ir?.local_tun || "--")})</span>
+                <span>${escapeHtml(irLabel)} (${escapeHtml(irEndpointMeta)})</span>
                 <span class="n8n-insp-sep">&rarr;</span>
-                <span>${escapeHtml(khLabel)} (${escapeHtml(kh?.ifname || "--")} · ${escapeHtml(kh?.local_tun || ir?.remote_tun || "--")})</span>
+                <span>${escapeHtml(khLabel)} (${escapeHtml(khEndpointMeta)})</span>
                 <span class="n8n-insp-pill">MTU ${escapeHtml(String(tun.mtu || "--"))}</span>
                 ${tun.port ? `<span class="n8n-insp-pill">Port ${escapeHtml(String(tun.port))}</span>` : ""}
             </div>
         </div>
         <div class="n8n-insp-actions">
-            ${!isRegistered && missingHost ? `<button type="button" class="btn btn-secondary btn-xs" data-act="enroll-unreg" data-host="${escapeHtml(missingHost)}" data-role="kharej">${PLUS_ICON_SM}<span>${escapeHtml(t("tunnels.enroll_ssh", {}, "Register Server (SSH)"))}</span></button>` : ""}
+            ${!isRegistered && missingHost ? `<button type="button" class="btn btn-secondary btn-xs" data-act="enroll-unreg" data-host="${escapeHtml(missingHost)}" data-role="${missingRole}">${PLUS_ICON_SM}<span>${escapeHtml(t("tunnels.enroll_ssh", {}, "Register Server (SSH)"))}</span></button>` : ""}
             <button type="button" class="btn btn-primary btn-xs" data-act="test-tunnel" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_test", {}, "Test Tunnel"))}</span></button>
             ${ir ? `<button type="button" class="btn btn-secondary btn-xs" data-act="use-rule" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_use_rule", {}, "Use in Port Rule"))}</span></button>` : ""}
             <button type="button" class="btn btn-ghost-subtle btn-xs" data-act="tunnel-op" data-op="restart" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_restart", {}, "Restart"))}</span></button>
@@ -533,16 +563,16 @@ export function renderTunnelsCanvas(nodes, tunnels, nodeErrors, protoMeta) {
     const layout = buildCanvasTopology(lastState.nodes, lastState.tunnels);
     ensureValidSelection(layout);
 
-    const sourcesHtml = layout.sources.map(n => renderServerCanvasNode(n, "source")).join("")
+    const sourcesHtml = layout.sources.map(n => renderServerCanvasNode(n, "source", layout)).join("")
         + layout.unregSources.map(u => renderUnregisteredPeerNode(u, "source")).join("");
     colSources.innerHTML = sourcesHtml
-        || `<button type="button" class="n8n-ghost-node" data-ghost-action="add-node">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("nodes.add_btn", {}, "+ Add Server Node")))}</span></button>`;
+        || `<button type="button" class="n8n-ghost-node" data-ghost-action="add-node">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("nodes.add_btn", {}, "Add Server Node")))}</span></button>`;
 
     colTunnels.innerHTML = layout.tunnelItems.length > 0
         ? layout.tunnelItems.map(item => renderTunnelCanvasNode(item)).join("")
         : `<button type="button" class="n8n-ghost-node" data-ghost-action="create-tunnel">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("tunnels.ghost_add_tunnel", {}, "Deploy First Tunnel")))}</span></button>`;
 
-    const exitsHtml = layout.exits.map(n => renderServerCanvasNode(n, "exit")).join("")
+    const exitsHtml = layout.exits.map(n => renderServerCanvasNode(n, "exit", layout)).join("")
         + layout.unregExits.map(u => renderUnregisteredPeerNode(u, "exit")).join("");
     colExits.innerHTML = `
         ${exitsHtml}
