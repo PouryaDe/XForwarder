@@ -520,8 +520,8 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         ? [...rule.destinations].sort((a, b) => (a.priority || 1) - (b.priority || 1))
         : [{ priority: 1, type: 'haproxy', target: 'Not configured', port: rule.port }];
 
-    const copyPortSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
-    const bulkIpSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>`;
+    const copyPortSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2.5" ry="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+    const bulkIpSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
 
     const pathsHtml = sortedDests.map((dest, destIndex) => {
         const prio = dest.priority || (destIndex + 1);
@@ -616,12 +616,15 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         const rawExitTarget = (String(dest.type || '').toLowerCase() === 'nftables_dsr_direct' && dest.exit_target) ? String(dest.exit_target).trim() : '';
         const exitTargetDisplay = rawExitTarget ? (rawExitTarget.includes(':') ? `[${escapeHtml(rawExitTarget)}]` : escapeHtml(rawExitTarget)) : '';
         const exitPortText = rawExitTarget ? escapeHtml(dest.exit_port || rule.port) : '';
-        const extraTags = [
-            dest.tunnel_iface ? `<span class="mono-tag">${escapeHtml(dest.tunnel_iface)}</span>` : '',
-            dest.ingress_iface ? `<span class="mono-tag">in:${escapeHtml(dest.ingress_iface)}</span>` : '',
-            dest.spoof_ip ? `<span class="mono-tag">spoof ${escapeHtml(dest.spoof_ip)}</span>` : '',
-            rawExitTarget ? `<span class="mono-tag is-accent">3rd-hop exit</span>` : ''
-        ].filter(Boolean).join('');
+        const metaKvItems = [
+            dest.tunnel_iface ? `<span class="path-kv-item"><span class="path-kv-k">iface:</span> <span class="path-kv-v">${escapeHtml(dest.tunnel_iface)}</span></span>` : '',
+            dest.ingress_iface ? `<span class="path-kv-item"><span class="path-kv-k">in:</span> <span class="path-kv-v">${escapeHtml(dest.ingress_iface)}</span></span>` : '',
+            dest.spoof_ip ? `<span class="path-kv-item"><span class="path-kv-k">spoof:</span> <span class="path-kv-v">${escapeHtml(dest.spoof_ip)}</span></span>` : '',
+            dest.proxy_protocol ? `<span class="path-kv-item"><span class="path-kv-k">proto:</span> <span class="path-kv-v">proxy-v2</span></span>` : ''
+        ].filter(Boolean);
+        const metaKvHtml = metaKvItems.length > 0
+            ? `<div class="path-kv-list">${metaKvItems.join('<span class="path-kv-sep">·</span>')}</div>`
+            : '';
 
         const isLbPool = Boolean(dest.lb_enabled && Array.isArray(dest.lb_targets) && dest.lb_targets.length > 0);
         const algoLabel = isLbPool ? formatLbAlgoShort(dest.lb_mode) : '';
@@ -706,20 +709,30 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
                 </div>
             `;
         } else {
+            const hop1Role = rawExitTarget
+                ? 'TUNNEL HOP'
+                : (dest.is_relay ? 'RELAY NODE' : (prio === 1 ? 'PRIMARY TARGET' : `BACKUP #${prio}`));
             const exitHopHtml = rawExitTarget
-                ? `<span class="dest-hop-arrow" title="HAProxy exit relay">→</span><span class="path-dest-addr"><span class="dest-ip-host">${exitTargetDisplay}</span><span class="dest-colon">:</span><span class="dest-port ${isActive && isEnabled ? 'is-active' : ''}">${exitPortText}</span></span>`
+                ? `<span class="dest-hop-arrow" title="HAProxy exit relay">→</span><div class="path-hop is-exit"><div class="path-hop-role is-accent">3RD-HOP EXIT</div><span class="path-dest-addr"><span class="dest-ip-host">${exitTargetDisplay}</span><span class="dest-colon">:</span><span class="dest-port ${isActive && isEnabled ? 'is-active' : ''}">${exitPortText}</span></span></div>`
                 : '';
             const copyIpVal = rawExitTarget || rawTarget;
             const sharedIpCount = countsMap.get(cleanTarget) || 0;
             const bulkIpBtnHtml = sharedIpCount >= 2
-                ? `<button type="button" class="btn-copy btn-bulk-ip" onclick="enterBulkModeForIp(decodeURIComponent('${encodeURIComponent(cleanTarget)}'))" title="${escapeHtml(t("bulk.edit_same_ip_tip", { ip: rawTarget, count: sharedIpCount }, `Bulk edit all ${sharedIpCount} ports forwarding to ${rawTarget}`))}">${bulkIpSvg}</button>`
+                ? `<button type="button" class="btn-copy btn-bulk-ip path-act-btn" onclick="enterBulkModeForIp(decodeURIComponent('${encodeURIComponent(cleanTarget)}'))" title="${escapeHtml(t("bulk.edit_same_ip_tip", { ip: rawTarget, count: sharedIpCount }, `Bulk edit all ${sharedIpCount} ports forwarding to ${rawTarget}`))}">${bulkIpSvg}</button>`
                 : '';
             destBodyHtml = `
                 <div class="path-dest">
-                    <span class="path-dest-addr"><span class="dest-ip-host">${targetDisplay}</span><span class="dest-colon">:</span><span class="dest-port ${isActive && isEnabled ? 'is-active' : ''}">${destPortText}</span></span>${exitHopHtml}
-                    ${extraTags}
-                    <button class="btn-copy" onclick="copyText(decodeURIComponent('${encodeURIComponent(copyIpVal)}'), this)" title="${escapeHtml(t("rules.copy_dest_ip", {}, "Copy Destination IP"))}">${copyPortSvg}</button>
-                    ${bulkIpBtnHtml}
+                    <div class="path-route-flow">
+                        <div class="path-hop">
+                            <div class="path-hop-role">${escapeHtml(hop1Role)}</div>
+                            <span class="path-dest-addr"><span class="dest-ip-host">${targetDisplay}</span><span class="dest-colon">:</span><span class="dest-port ${isActive && isEnabled ? 'is-active' : ''}">${destPortText}</span></span>
+                        </div>
+                        ${exitHopHtml}
+                    </div>
+                    <div class="path-dest-actions">
+                        <button type="button" class="btn-copy path-act-btn" onclick="copyText(decodeURIComponent('${encodeURIComponent(copyIpVal)}'), this)" title="${escapeHtml(t("rules.copy_dest_ip", {}, "Copy Destination IP"))}">${copyPortSvg}</button>
+                        ${bulkIpBtnHtml}
+                    </div>
                 </div>
             `;
         }
@@ -739,9 +752,10 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
                         <span class="drag-handle" title="${escapeHtml(t("modal.drag_hint", {}, "Drag to reorder priority"))}">
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="18" r="1.5"/></svg>
                         </span>
-                        <span class="mono-tag ${isActive && isEnabled ? 'is-accent' : ''}">${escapeHtml(formatDestTypeLabel(dest.type))}</span>
+                        <span class="path-type-label ${isActive && isEnabled ? 'is-accent' : ''}">${escapeHtml(formatDestTypeLabel(dest.type))}</span>
+                        ${rawExitTarget ? `<span class="path-hop-tag">3-HOP</span>` : ''}
                         ${isLbPool ? `<span class="lb-algo-pill" title="${escapeHtml(lbPoolTip)}">${escapeHtml(t("rules.lb_badge", {}, "LB"))} · ${escapeHtml(algoLabel)}</span><span class="lb-health-pill ${lbHealthCls}" title="${escapeHtml(lbPoolTip)}">${escapeHtml(t("rules.lb_pool_up", { healthy: lbHealthyCount, total: lbTotalEnabled }, `${lbHealthyCount}/${lbTotalEnabled} UP`))}</span>` : ''}
-                        ${dest.is_relay ? `<span class="mono-tag" title="${escapeHtml(t("rules.relay_tooltip", {}, "Mid Server: The engine anchors on Priority 1 and only fails over here on outage, packet loss, or latency > 150ms."))}">${escapeHtml(t("rules.relay", {}, "RELAY"))}</span>` : ''}
+                        ${dest.is_relay ? `<span class="path-hop-tag" title="${escapeHtml(t("rules.relay_tooltip", {}, "Mid Server: The engine anchors on Priority 1 and only fails over here on outage, packet loss, or latency > 150ms."))}">${escapeHtml(t("rules.relay", {}, "RELAY"))}</span>` : ''}
                     </div>
                     <div class="path-header-right">
                         <span class="status-chip ${statusClass}" title="${escapeHtml(stat.reason || statusLabel)}">
@@ -759,7 +773,10 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
                 </div>
                 ${destBodyHtml}
                 <div class="path-meta">
-                    <span class="path-meta-comment">${metaText}</span>
+                    <div class="path-meta-left">
+                        ${metaKvHtml}
+                        ${metaText ? `<span class="path-meta-comment">${metaText}</span>` : ''}
+                    </div>
                     <div class="path-meta-badges">
                         <div class="telemetry-capsule">
                             ${latencyBadge}

@@ -2204,11 +2204,11 @@ stream {
         with open(sh_path, "r", encoding="utf-8") as f:
             sh_code = f.read()
 
-        # 1. Version 1.13.0 alignment across stack
-        self.assertIn('APP_VERSION = "1.13.0"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.13.0"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.13.0</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.13.0</span>', html)
+        # 1. Version 1.13.1 alignment across stack
+        self.assertIn('APP_VERSION = "1.13.1"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.13.1"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.13.1</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.13.1</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
 
@@ -2249,6 +2249,15 @@ stream {
         self.assertIn('class="tunnel-telemetry-pills"', stats_js)
         self.assertIn('.tunnel-telemetry-pills', style_css)
         self.assertIn('.tunnel-telemetry-pills', components_css)
+
+        # 7. Path card Model 1B flat single-column responsive layout & uniform 22px trailing actions
+        self.assertIn('class="path-route-flow"', rules_js)
+        self.assertIn('class="path-dest-actions"', rules_js)
+        self.assertIn('class="path-kv-list"', rules_js)
+        self.assertIn('container-type: inline-size;', components_css)
+        self.assertIn('container-type: inline-size;', style_css)
+        self.assertIn('.btn-copy.path-act-btn {', components_css)
+        self.assertIn('.btn-copy.path-act-btn {', style_css)
 
     def test_overview_telemetry_gauges_and_daily_traffic_chart(self):
         """Verifies Overview graphical telemetry dashboard, 24h daily traffic chart, and edge case resilience."""

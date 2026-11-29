@@ -578,7 +578,7 @@
 [dir="rtl"] .rule-card .path-dest {
     display: flex !important;
     flex-direction: row !important;
-    align-items: center !important;
+    align-items: center;
     justify-content: space-between !important;
     text-align: left !important;
     direction: ltr !important;
