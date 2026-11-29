@@ -10194,6 +10194,104 @@ input:-webkit-autofill:active {
     }
 }
 
+.n8n-port-add-btn {
+    z-index: 5;
+}
+
+.n8n-wire.is-skeleton {
+    stroke: var(--line);
+    stroke-dasharray: 5 5;
+    opacity: 0.7;
+}
+
+.n8n-node-skeleton {
+    cursor: default;
+    pointer-events: none;
+}
+
+.n8n-skel-icon,
+.n8n-skel-line,
+.n8n-skel-pill,
+.n8n-skel-btn {
+    position: relative;
+    overflow: hidden;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+}
+
+.n8n-skel-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+    flex-shrink: 0;
+}
+
+.n8n-skel-line {
+    height: 12px;
+    border-radius: 6px;
+}
+
+.n8n-skel-line.is-sm {
+    height: 9px;
+}
+
+.n8n-skel-line.is-xs {
+    height: 8px;
+}
+
+.n8n-skel-line.is-w45 { width: 45%; }
+.n8n-skel-line.is-w65 { width: 65%; }
+.n8n-skel-line.is-w85 { width: 85%; }
+.n8n-skel-line.is-w180 { width: 180px; height: 14px; }
+.n8n-skel-line.is-w260 { width: 260px; max-width: 100%; }
+
+.n8n-skel-pill {
+    width: 72px;
+    height: 22px;
+    border-radius: 999px;
+}
+
+.n8n-skel-btn {
+    width: 96px;
+    height: 28px;
+    border-radius: 9px;
+}
+
+.n8n-skel-btn.is-sm {
+    width: 72px;
+}
+
+.n8n-skel-hint {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+}
+
+.n8n-skel-icon::after,
+.n8n-skel-line::after,
+.n8n-skel-pill::after,
+.n8n-skel-btn::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink) 8%, transparent), transparent);
+    animation: xfwdSkelShimmer 1.35s ease-in-out infinite;
+}
+
+@keyframes xfwdSkelShimmer {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(100%); }
+}
+
+.n8n-canvas-err-box {
+    padding: 16px 20px;
+    border-radius: 12px;
+    background: var(--bad-wash);
+    border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent);
+    color: var(--bad);
+    font-size: 0.85rem;
+    text-align: center;
+}
+
 /* ==========================================================================
    XForwarder Modals, Forms & Notification Toast Styles
    ========================================================================== */

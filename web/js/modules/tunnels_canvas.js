@@ -8,6 +8,7 @@ import { t, onLanguageChanged } from "./i18n.js";
 const VIEW_STORAGE_KEY = "xfwd_tunnels_view";
 
 let currentView = "canvas";
+let isCanvasLoading = false;
 let selectedItem = null; // { kind: "tunnel" | "node" | "unreg", id: string }
 let hoveredItem = null;
 let lastState = { nodes: [], tunnels: [], nodeErrors: {}, protoMeta: {} };
@@ -69,11 +70,23 @@ function stripBtnLeadingPlus(label) {
     return String(label || "").replace(/^\+\s*/, "").trim();
 }
 
+export function classifyWorkspaceTunnel(tun, nodeMap) {
+    const irId = tun?.iran?.node_id;
+    const khId = tun?.kharej?.node_id;
+    const irNode = irId ? nodeMap.get(irId) : null;
+    const khNode = khId ? nodeMap.get(khId) : null;
+    const irReg = Boolean(irNode);
+    const khReg = Boolean(khNode);
+    const isRegisteredPair = irReg && khReg && irId !== khId;
+    const irIsSourceHost = Boolean(irNode && (irNode.is_primary || irNode.role_hint === "iran"));
+    const visible = isRegisteredPair || (irReg && irIsSourceHost);
+    return { visible, isRegisteredPair, irReg, khReg, irNode, khNode };
+}
+
 function buildCanvasTopology(nodes, tunnels) {
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
     const sourceIds = new Set();
     const exitIds = new Set();
-    const unregSources = new Map();
     const unregExits = new Map();
 
     nodes.forEach(n => {
@@ -86,35 +99,19 @@ function buildCanvasTopology(nodes, tunnels) {
     const edgeSpecs = [];
 
     tunnels.forEach((tun, idx) => {
-        const ir = tun?.iran;
-        const kh = tun?.kharej;
-        const irReg = Boolean(ir?.node_id && nodeMap.has(ir.node_id));
-        const khReg = Boolean(kh?.node_id && nodeMap.has(kh.node_id));
-        if (!irReg && !khReg) return;
+        const cls = classifyWorkspaceTunnel(tun, nodeMap);
+        if (!cls.visible) return;
 
-        const isRegistered = irReg && khReg && ir.node_id !== kh.node_id;
+        const ir = tun.iran;
+        const kh = tun.kharej;
         const tunKey = getTunnelKey(tun, idx);
 
-        let srcDomId = "";
-        if (irReg) {
-            sourceIds.add(ir.node_id);
-            srcDomId = `node:${ir.node_id}`;
-        } else {
-            const peerIp = (kh?.remote_real || kh?.remote_tun || "").trim() || `peer-${idx}`;
-            srcDomId = `unreg:src:${peerIp}`;
-            if (!unregSources.has(srcDomId)) {
-                unregSources.set(srcDomId, {
-                    id: srcDomId,
-                    host: (kh?.remote_real || "").trim(),
-                    tunIp: (kh?.remote_tun || "").trim(),
-                    roleHint: "iran",
-                });
-            }
-        }
+        sourceIds.add(ir.node_id);
+        const srcDomId = `node:${ir.node_id}`;
 
         let dstDomId = "";
-        if (khReg) {
-            if (!nodeMap.get(kh.node_id).is_primary) exitIds.add(kh.node_id);
+        if (cls.khReg) {
+            if (!cls.khNode.is_primary) exitIds.add(kh.node_id);
             dstDomId = `node:${kh.node_id}`;
         } else {
             const peerIp = (ir?.remote_real || ir?.remote_tun || "").trim() || `peer-${idx}`;
@@ -129,11 +126,11 @@ function buildCanvasTopology(nodes, tunnels) {
             }
         }
 
-        tunnelItems.push({ tun, idx, key: tunKey, isRegistered });
+        tunnelItems.push({ tun, idx, key: tunKey, isRegistered: cls.isRegisteredPair });
         edgeSpecs.push({
             tunKey,
             idx,
-            isRegistered,
+            isRegistered: cls.isRegisteredPair,
             status: tun.status || "down",
             srcDomId,
             tunDomId: `tun:${tunKey}`,
@@ -150,9 +147,9 @@ function buildCanvasTopology(nodes, tunnels) {
     return {
         sources: nodes.filter(n => sourceIds.has(n.id)),
         exits: nodes.filter(n => exitIds.has(n.id)),
-        unregSources: Array.from(unregSources.values()),
+        unregSources: [],
         unregExits: Array.from(unregExits.values()),
-        unregAll: [...unregSources.values(), ...unregExits.values()],
+        unregAll: Array.from(unregExits.values()),
         tunnelItems,
         edges: edgeSpecs,
     };
@@ -386,6 +383,31 @@ export function drawCanvasWires() {
     svg.setAttribute("width", String(stageRect.width));
     svg.setAttribute("height", String(stageRect.height));
 
+    const connectBezier = (fromEl, toEl, cls, wireAttr = "", showFlow = false) => {
+        if (!fromEl || !toEl) return "";
+        const r1 = fromEl.getBoundingClientRect();
+        const r2 = toEl.getBoundingClientRect();
+        const x1 = r1.left + r1.width / 2 - stageRect.left;
+        const y1 = r1.top + r1.height / 2 - stageRect.top;
+        const x2 = r2.left + r2.width / 2 - stageRect.left;
+        const y2 = r2.top + r2.height / 2 - stageRect.top;
+        const dx = Math.max(40, Math.abs(x2 - x1) * 0.48);
+        const dir = x2 >= x1 ? 1 : -1;
+        const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx * dir).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx * dir).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+        return `${wireAttr ? `<path class="n8n-wire-hit" ${wireAttr} d="${d}"/>` : ""}<path class="n8n-wire ${cls}" d="${d}"/>${showFlow ? `<path class="n8n-wire-flow ${cls.includes("is-active") ? "is-active" : ""}" d="${d}"/>` : ""}`;
+    };
+
+    if (isCanvasLoading) {
+        const skelPaths = [
+            connectBezier(stage.querySelector('[data-port-out="skel:src"]'), stage.querySelector('[data-port-in="skel:tun1"]'), "is-skeleton"),
+            connectBezier(stage.querySelector('[data-port-out="skel:tun1"]'), stage.querySelector('[data-port-in="skel:dst1"]'), "is-skeleton"),
+            connectBezier(stage.querySelector('[data-port-out="skel:src"]'), stage.querySelector('[data-port-in="skel:tun2"]'), "is-skeleton"),
+            connectBezier(stage.querySelector('[data-port-out="skel:tun2"]'), stage.querySelector('[data-port-in="skel:dst2"]'), "is-skeleton"),
+        ];
+        svg.innerHTML = skelPaths.join("");
+        return;
+    }
+
     const layout = buildCanvasTopology(lastState.nodes, lastState.tunnels);
     const activeTunKey = selectedItem?.kind === "tunnel"
         ? selectedItem.id
@@ -400,32 +422,90 @@ export function drawCanvasWires() {
         const stCls = !edge.isRegistered
             ? "is-unregistered"
             : (edge.status === "up" ? "is-up" : (edge.status === "degraded" ? "is-warn" : "is-down"));
+        const wireCls = `${stCls} ${isHighlighted ? "is-active" : ""}`.trim();
+        const showFlow = edge.isRegistered && edge.status === "up";
+        const wireAttr = `data-wire-tun="${escapeHtml(edge.tunKey)}"`;
 
-        const pairs = [
-            [stage.querySelector(`[data-port-out="${CSS.escape(edge.srcDomId)}"]`), stage.querySelector(`[data-port-in="${CSS.escape(edge.tunDomId)}"]`)],
-            [stage.querySelector(`[data-port-out="${CSS.escape(edge.tunDomId)}"]`), stage.querySelector(`[data-port-in="${CSS.escape(edge.dstDomId)}"]`)],
-        ];
-
-        pairs.forEach(([fromEl, toEl]) => {
-            if (!fromEl || !toEl) return;
-            const r1 = fromEl.getBoundingClientRect();
-            const r2 = toEl.getBoundingClientRect();
-            const x1 = r1.left + r1.width / 2 - stageRect.left;
-            const y1 = r1.top + r1.height / 2 - stageRect.top;
-            const x2 = r2.left + r2.width / 2 - stageRect.left;
-            const y2 = r2.top + r2.height / 2 - stageRect.top;
-            const dx = Math.max(40, Math.abs(x2 - x1) * 0.48);
-            const dir = x2 >= x1 ? 1 : -1;
-            const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx * dir).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx * dir).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
-            paths.push(`<path class="n8n-wire-hit" data-wire-tun="${escapeHtml(edge.tunKey)}" d="${d}"/>`);
-            paths.push(`<path class="n8n-wire ${stCls} ${isHighlighted ? "is-active" : ""}" d="${d}"/>`);
-            if (edge.isRegistered && edge.status === "up") {
-                paths.push(`<path class="n8n-wire-flow ${isHighlighted ? "is-active" : ""}" d="${d}"/>`);
-            }
-        });
+        paths.push(connectBezier(
+            stage.querySelector(`[data-port-out="${CSS.escape(edge.srcDomId)}"]`),
+            stage.querySelector(`[data-port-in="${CSS.escape(edge.tunDomId)}"]`),
+            wireCls, wireAttr, showFlow
+        ));
+        paths.push(connectBezier(
+            stage.querySelector(`[data-port-out="${CSS.escape(edge.tunDomId)}"]`),
+            stage.querySelector(`[data-port-in="${CSS.escape(edge.dstDomId)}"]`),
+            wireCls, wireAttr, showFlow
+        ));
     });
 
     svg.innerHTML = paths.join("");
+}
+
+export function renderTunnelsCanvasSkeleton() {
+    isCanvasLoading = true;
+    const colSources = document.getElementById("n8nColSources");
+    const colTunnels = document.getElementById("n8nColTunnels");
+    const colExits = document.getElementById("n8nColExits");
+    const bar = document.getElementById("n8nInspectorBar");
+    if (!colSources || !colTunnels || !colExits) return;
+
+    const skelCard = (portIn, portOut) => `
+    <div class="n8n-node n8n-node-skeleton" aria-hidden="true">
+        ${portIn ? `<span class="n8n-port n8n-port-in" data-port-in="${portIn}"></span>` : ""}
+        <div class="n8n-skel-icon"></div>
+        <div class="n8n-node-body">
+            <div class="n8n-skel-line is-w65"></div>
+            <div class="n8n-skel-line is-w85 is-sm"></div>
+            <div class="n8n-skel-line is-w45 is-xs"></div>
+        </div>
+        ${portOut ? `<span class="n8n-port n8n-port-out" data-port-out="${portOut}"></span>` : ""}
+    </div>`;
+
+    colSources.innerHTML = skelCard(null, "skel:src");
+    colTunnels.innerHTML = skelCard("skel:tun1", "skel:tun1") + skelCard("skel:tun2", "skel:tun2");
+    colExits.innerHTML = skelCard("skel:dst1", null) + skelCard("skel:dst2", null);
+
+    if (bar) {
+        bar.innerHTML = `
+        <div class="n8n-insp-info is-skel">
+            <div class="n8n-insp-head">
+                <span class="n8n-skel-pill"></span>
+                <span class="n8n-skel-line is-w180"></span>
+                <span class="n8n-skel-hint">${escapeHtml(t("tunnels.loading", {}, "Scanning servers and tunnels..."))}</span>
+            </div>
+            <div class="n8n-insp-route">
+                <span class="n8n-skel-line is-w260 is-sm"></span>
+            </div>
+        </div>
+        <div class="n8n-insp-actions">
+            <span class="n8n-skel-btn"></span>
+            <span class="n8n-skel-btn is-sm"></span>
+            <span class="n8n-skel-btn is-sm"></span>
+        </div>`;
+    }
+    scheduleRedrawCanvasWires();
+}
+
+export function renderTunnelsCanvasError(msg) {
+    isCanvasLoading = false;
+    const svg = document.getElementById("n8nWiresSvg");
+    const colSources = document.getElementById("n8nColSources");
+    const colTunnels = document.getElementById("n8nColTunnels");
+    const colExits = document.getElementById("n8nColExits");
+    const bar = document.getElementById("n8nInspectorBar");
+    if (svg) svg.innerHTML = "";
+    if (colSources) colSources.innerHTML = "";
+    if (colExits) colExits.innerHTML = "";
+    if (colTunnels) {
+        colTunnels.innerHTML = `<div class="n8n-canvas-err-box">${escapeHtml(msg || "Failed to load topology")}</div>`;
+    }
+    if (bar) {
+        bar.innerHTML = `
+        <div class="n8n-inspector-empty">${escapeHtml(msg || "Failed to load topology")}</div>
+        <div class="n8n-insp-actions">
+            <button type="button" class="btn btn-primary btn-xs" data-act="retry-load"><span>${escapeHtml(t("tunnels.scan_btn", {}, "Scan & Refresh"))}</span></button>
+        </div>`;
+    }
 }
 
 export function scheduleRedrawCanvasWires() {
@@ -437,6 +517,7 @@ export function scheduleRedrawCanvasWires() {
 }
 
 export function renderTunnelsCanvas(nodes, tunnels, nodeErrors, protoMeta) {
+    isCanvasLoading = false;
     lastState = {
         nodes: Array.isArray(nodes) ? nodes : [],
         tunnels: Array.isArray(tunnels) ? tunnels : [],
@@ -554,6 +635,9 @@ export function initTunnelsCanvas(handlers) {
                 host: btn.getAttribute("data-host") || "",
                 roleHint: btn.getAttribute("data-role") || "kharej",
             });
+        }
+        if (act === "retry-load") {
+            actionHandlers.onRetryLoad?.();
         }
     });
 

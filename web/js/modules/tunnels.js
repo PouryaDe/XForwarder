@@ -7,7 +7,13 @@ import { showToast, escapeHtml, askConfirm } from "./utils.js";
 import { t } from "./i18n.js";
 import { switchSection } from "./navigation.js";
 import { openAddRuleModal, prefillRuleModalFromTunnel } from "./rule_modal.js";
-import { initTunnelsCanvas, renderTunnelsCanvas } from "./tunnels_canvas.js";
+import {
+    initTunnelsCanvas,
+    renderTunnelsCanvas,
+    renderTunnelsCanvasSkeleton,
+    renderTunnelsCanvasError,
+    classifyWorkspaceTunnel,
+} from "./tunnels_canvas.js";
 
 let cachedNodes = [];
 let cachedTunnels = [];
@@ -85,12 +91,13 @@ function getNodeById(nodeId) {
 }
 
 function getTunnelEntriesSorted() {
-    const nodeIds = new Set(cachedNodes.map(n => n.id));
-    const entries = cachedTunnels.map((tun, idx) => {
-        const irId = tun?.iran?.node_id;
-        const khId = tun?.kharej?.node_id;
-        const isRegisteredPair = Boolean(irId && khId && irId !== khId && nodeIds.has(irId) && nodeIds.has(khId));
-        return { tun, idx, isRegisteredPair };
+    const nodeMap = new Map(cachedNodes.map(n => [n.id, n]));
+    const entries = [];
+    cachedTunnels.forEach((tun, idx) => {
+        const cls = classifyWorkspaceTunnel(tun, nodeMap);
+        if (cls.visible) {
+            entries.push({ tun, idx, isRegisteredPair: cls.isRegisteredPair });
+        }
     });
     entries.sort((a, b) => Number(b.isRegisteredPair) - Number(a.isRegisteredPair));
     return entries;
@@ -107,8 +114,14 @@ function getCapBadgeHtml(capStatus, label) {
 export async function loadTunnelsWorkspace(showFeedback = false) {
     const nodesGrid = document.getElementById("nodesGrid");
     const tunnelsGrid = document.getElementById("tunnelsGrid");
-    if (nodesGrid && cachedNodes.length === 0) {
-        nodesGrid.innerHTML = `<div class="tunnels-loading-state">${escapeHtml(t("tunnels.loading", {}, "Scanning servers and tunnels..."))}</div>`;
+    if (cachedNodes.length === 0) {
+        renderTunnelsCanvasSkeleton();
+        if (nodesGrid) {
+            nodesGrid.innerHTML = `<div class="tunnels-loading-state">${escapeHtml(t("tunnels.loading", {}, "Scanning servers and tunnels..."))}</div>`;
+        }
+        if (tunnelsGrid) {
+            tunnelsGrid.innerHTML = `<div class="tunnels-loading-state">${escapeHtml(t("tunnels.loading", {}, "Scanning servers and tunnels..."))}</div>`;
+        }
     }
     try {
         const res = await fetch(`${API_BASE}/tunnels`, { headers: { "Accept": "application/json" } });
@@ -129,6 +142,9 @@ export async function loadTunnelsWorkspace(showFeedback = false) {
             showToast(t("tunnels.refreshed", { count: tunnelEntries.length }, `Synced ${cachedNodes.length} server(s) & ${tunnelEntries.length} tunnel(s)`), "success");
         }
     } catch (e) {
+        if (cachedNodes.length === 0) {
+            renderTunnelsCanvasError(e.message);
+        }
         if (tunnelsGrid) {
             tunnelsGrid.innerHTML = `<div class="empty-state"><p>${escapeHtml(e.message)}</p></div>`;
         }
@@ -920,6 +936,7 @@ export function initTunnelsSection() {
         onTestTunnel: idx => runTunnelTest(idx),
         onUseTunnelRule: idx => useTunnelInPortRule(idx),
         onTunnelAction: (idx, op) => triggerTunnelAction(idx, op),
+        onRetryLoad: () => loadTunnelsWorkspace(true),
     });
 
     document.getElementById("btnCloseNodeModal")?.addEventListener("click", closeNodeModal);
