@@ -60,6 +60,15 @@ class TestStandaloneTunnelsSuite(unittest.TestCase):
             self.assertIn("--action", txt)
             self.assertIn("--json", txt)
             self.assertIn("main_menu", txt)
+            self.assertIn("systemctl reset-failed", txt)
+
+        with open(os.path.join(REPO_ROOT, "tunnels", "ESP-Direct", "esp-tunnel.sh"), "r", encoding="utf-8") as ef:
+            esp_txt = ef.read()
+        self.assertIn('ip link del dev "esp${id}"', esp_txt)
+        self.assertIn('nft delete table ip "esp_dsr_${id}"', esp_txt)
+        with open(os.path.join(REPO_ROOT, "tunnels", "TCP-TUN", "tcptun.sh"), "r", encoding="utf-8") as tf:
+            tcp_txt = tf.read()
+        self.assertIn("tcptun${TUN_ID}-up.sh", tcp_txt)
 
         with open(os.path.join(REPO_ROOT, "xforwarder.sh"), "r", encoding="utf-8") as xf:
             xf_txt = xf.read()

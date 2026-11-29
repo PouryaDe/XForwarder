@@ -1841,11 +1841,21 @@ cli_esp_install() {
 cli_esp_uninstall() {
     local id="$1"
     [[ "$id" =~ ^[0-9]+$ ]] || { msg_err "Invalid Tunnel ID: ${id}"; return 1; }
-    systemctl stop "esp-watchdog-${id}.timer" "esp-keepalive-${id}" "esp-tunnel-${id}" &>/dev/null || true
-    systemctl disable "esp-watchdog-${id}.timer" "esp-keepalive-${id}" "esp-tunnel-${id}" &>/dev/null || true
+    systemctl stop "esp-watchdog-${id}.timer" "esp-watchdog-${id}.service" "esp-keepalive-${id}" "esp-tunnel-${id}" &>/dev/null || true
+    systemctl disable "esp-watchdog-${id}.timer" "esp-watchdog-${id}.service" "esp-keepalive-${id}" "esp-tunnel-${id}" &>/dev/null || true
+    pkill -9 -f "esp${id}-watchdog\.sh([[:space:]]|$)" &>/dev/null || true
+    pkill -9 -f "ping.*-I esp${id}([[:space:]]|$)" &>/dev/null || true
     if [ -f "${SCRIPTS_DIR}/esp${id}-down.sh" ]; then
         bash "${SCRIPTS_DIR}/esp${id}-down.sh" &>/dev/null || true
     fi
+    # Failsafe kernel/SA/nftables cleanup if down script was missing or partial
+    if command -v swanctl &>/dev/null && systemctl is-active --quiet strongswan; then
+        swanctl --terminate --ike "esp-tun-${id}" --timeout 3 &>/dev/null || true
+        swanctl --unload-conn --name "esp-tun-${id}" &>/dev/null || true
+    fi
+    nft delete table ip "esp_dsr_${id}" &>/dev/null || true
+    ip link set dev "esp${id}" down &>/dev/null || true
+    ip link del dev "esp${id}" &>/dev/null || true
     rm -f "${SYSTEMD_DIR}/esp-tunnel-${id}.service" \
           "${SYSTEMD_DIR}/esp-keepalive-${id}.service" \
           "${SYSTEMD_DIR}/esp-watchdog-${id}.service" \
@@ -1861,6 +1871,7 @@ cli_esp_uninstall() {
     fi
     swanctl --load-all &>/dev/null || true
     systemctl daemon-reload
+    systemctl reset-failed &>/dev/null || true
     return 0
 }
 

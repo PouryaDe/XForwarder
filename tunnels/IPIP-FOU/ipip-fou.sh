@@ -3080,6 +3080,9 @@ cli_ipip_uninstall() {
     ip tunnel del "$tun_if" 2>/dev/null || true
     ip link del "$tun_if" 2>/dev/null || true
     nft delete table ip "fw_ipip_${tid}" 2>/dev/null || true
+    if nft list table ip "fw_${tid}" 2>/dev/null | grep -qE "\"?${tun_if}\"?|fwd_mss"; then
+        nft delete table ip "fw_${tid}" 2>/dev/null || true
+    fi
     if [ -n "$fou_port" ]; then
         local other_using=0 s
         for s in "${SCRIPTS_DIR}"/*-up.sh; do
@@ -3094,8 +3097,9 @@ cli_ipip_uninstall() {
     fi
     rm -f "${SYSTEMD_DIR}/${svc_name}.service" "${SYSTEMD_DIR}/ipip-keepalive-${tid}.service" \
           "${SYSTEMD_DIR}/ipip-watchdog-${tid}.service" "${SYSTEMD_DIR}/ipip-watchdog-${tid}.timer" \
-          "$up_script" "$down_script" "$wd_script" "${STATE_DIR}/${tun_if}."*
+          "$up_script" "$down_script" "$wd_script" "${STATE_DIR}/${tun_if}."* "/tmp/.wd_${tun_if}"
     systemctl daemon-reload
+    systemctl reset-failed 2>/dev/null || true
     return 0
 }
 

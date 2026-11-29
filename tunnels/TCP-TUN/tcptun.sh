@@ -579,17 +579,19 @@ EOF
 cli_tcptun_uninstall() {
     local TUN_ID="$1"
     [[ "$TUN_ID" =~ ^[0-9]+$ ]] || { msg_err "Invalid Tunnel ID: ${TUN_ID}"; return 1; }
-    systemctl disable --now "tcptun-watchdog-${TUN_ID}.timer" 2>/dev/null || true
-    systemctl disable --now "tcptun-keepalive-${TUN_ID}.service" 2>/dev/null || true
-    systemctl disable --now "tcptun-tunnel-${TUN_ID}.service" 2>/dev/null || true
+    systemctl stop "tcptun-watchdog-${TUN_ID}.timer" "tcptun-watchdog-${TUN_ID}.service" "tcptun-keepalive-${TUN_ID}.service" "tcptun-tunnel-${TUN_ID}.service" 2>/dev/null || true
+    systemctl disable "tcptun-watchdog-${TUN_ID}.timer" "tcptun-watchdog-${TUN_ID}.service" "tcptun-keepalive-${TUN_ID}.service" "tcptun-tunnel-${TUN_ID}.service" 2>/dev/null || true
     rm -f "${SYSTEMD_DIR}/tcptun-watchdog-${TUN_ID}.timer" \
           "${SYSTEMD_DIR}/tcptun-watchdog-${TUN_ID}.service" \
           "${SYSTEMD_DIR}/tcptun-keepalive-${TUN_ID}.service" \
           "${SYSTEMD_DIR}/tcptun-tunnel-${TUN_ID}.service" \
           "${SCRIPTS_DIR}/tcptun-up-${TUN_ID}.sh" \
+          "${SCRIPTS_DIR}/tcptun${TUN_ID}-up.sh" \
           "${CFG_DIR}/tcptun-${TUN_ID}.conf"
+    ip link set dev "tcptun${TUN_ID}" down 2>/dev/null || true
     ip link del "tcptun${TUN_ID}" 2>/dev/null || true
     systemctl daemon-reload
+    systemctl reset-failed 2>/dev/null || true
     return 0
 }
 
