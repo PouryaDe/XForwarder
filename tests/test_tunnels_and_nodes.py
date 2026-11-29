@@ -294,6 +294,75 @@ class TestTunnelManagerAndDiscovery(unittest.TestCase):
         self.assertEqual(p["iran"]["ifname"], "ipip3")
         self.assertEqual(p["kharej"]["ifname"], "ipip3")
 
+    def test_tcptun_discovery_without_conf_via_systemd_unit(self):
+        from core import tunnel_discovery
+        with tempfile.TemporaryDirectory() as tmpdir:
+            unit_dir = os.path.join(tmpdir, "systemd")
+            bin_dir = os.path.join(tmpdir, "bin")
+            os.makedirs(unit_dir, exist_ok=True)
+            os.makedirs(bin_dir, exist_ok=True)
+
+            esp_up = os.path.join(bin_dir, "esp10-up.sh")
+            with open(esp_up, "w", encoding="utf-8") as f:
+                f.write("ROLE=iran\nLOCAL_REAL=198.51.100.10\nREMOTE_REAL=203.0.113.20\nLOCAL_TUN=10.87.10.1/30\nTUN_MTU=1400\n")
+
+            tcp_unit = os.path.join(unit_dir, "tcptun-tunnel-10.service")
+            with open(tcp_unit, "w", encoding="utf-8") as f:
+                f.write(
+                    "[Service]\n"
+                    "ExecStart=/usr/local/bin/tcptun --mode client --ifname tcptun10 --port 4433 "
+                    "--streams 8 --race 2 --race-small 3 --psk sec --remote 203.0.113.99\n"
+                    "ExecStartPost=/bin/bash -c 'ip link set dev tcptun10 mtu 1380 up && ip addr replace 10.88.10.1/30 dev tcptun10'\n"
+                )
+
+            script = tunnel_discovery._NODE_DISCOVERY_SCRIPT
+            py_body = script.split("python3 - <<'PY' 2>/dev/null || true\n", 1)[1].rsplit("\nPY", 1)[0]
+            py_body = (
+                py_body
+                .replace("/usr/local/bin/esp*-up.sh", os.path.join(bin_dir, "esp*-up.sh").replace("\\", "/"))
+                .replace("/etc/systemd/system/tcptun-tunnel-*.service", os.path.join(unit_dir, "tcptun-tunnel-*.service").replace("\\", "/"))
+                .replace("/etc/tcptun/tcptun-*.conf", os.path.join(tmpdir, "none", "tcptun-*.conf").replace("\\", "/"))
+                .replace("/usr/local/bin/gre*-up.sh", os.path.join(tmpdir, "none", "gre*-up.sh").replace("\\", "/"))
+                .replace("/usr/local/bin/ipip*-up.sh", os.path.join(tmpdir, "none", "ipip*-up.sh").replace("\\", "/"))
+                .replace("/lib/systemd/system/tcptun-tunnel-*.service", os.path.join(tmpdir, "none", "a*.service").replace("\\", "/"))
+                .replace("/usr/lib/systemd/system/tcptun-tunnel-*.service", os.path.join(tmpdir, "none", "b*.service").replace("\\", "/"))
+                .replace("/etc/systemd/system/tcptun-*.service", os.path.join(tmpdir, "none", "c*.service").replace("\\", "/"))
+                .replace("/etc/systemd/system/tcptun[0-9]*.service", os.path.join(tmpdir, "none", "d*.service").replace("\\", "/"))
+                .replace("/sys/class/net/tcptun*", os.path.join(tmpdir, "none", "tcptun*").replace("\\", "/"))
+            )
+
+            def fake_subproc_run(args, capture_output=True, text=True, timeout=2):
+                cmd_s = " ".join(args)
+                if "is-active" in cmd_s:
+                    return SimpleNamespace(returncode=0, stdout="active\n", stderr="")
+                if "link" in cmd_s and "show" in cmd_s:
+                    return SimpleNamespace(returncode=0, stdout=json.dumps([{"flags": ["UP"], "operstate": "UNKNOWN", "mtu": 1380}]), stderr="")
+                if "addr" in cmd_s and "show" in cmd_s:
+                    return SimpleNamespace(returncode=0, stdout=json.dumps([{"addr_info": [{"family": "inet", "local": "10.88.10.1", "prefixlen": 30}]}]), stderr="")
+                if "route" in cmd_s and "1.1.1.1" in cmd_s:
+                    return SimpleNamespace(returncode=0, stdout="1.1.1.1 via 198.51.100.1 dev eth0 src 198.51.100.10\n", stderr="")
+                return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+            import io, contextlib
+            buf = io.StringIO()
+            with patch("subprocess.run", side_effect=fake_subproc_run), contextlib.redirect_stdout(buf):
+                exec(compile(py_body, "<discovery>", "exec"), {"__builtins__": __builtins__})
+            parsed = tunnel_discovery.parse_node_tunnels_output(buf.getvalue(), "primary", "Primary")
+            by_proto = {item["protocol"]: item for item in parsed}
+            self.assertIn("esp_direct", by_proto)
+            self.assertIn("tcp_tun", by_proto)
+            tcp_ep = by_proto["tcp_tun"]
+            self.assertEqual(tcp_ep["id"], 10)
+            self.assertEqual(tcp_ep["ifname"], "tcptun10")
+            self.assertEqual(tcp_ep["role"], "iran")
+            self.assertEqual(tcp_ep["local_real"], "198.51.100.10")
+            self.assertEqual(tcp_ep["remote_real"], "203.0.113.99")
+            self.assertEqual(tcp_ep["local_tun"], "10.88.10.1/30")
+            self.assertEqual(tcp_ep["remote_tun"], "10.88.10.2")
+            self.assertEqual(tcp_ep["port"], 4433)
+            self.assertEqual(tcp_ep["mtu"], 1380)
+            self.assertTrue(tcp_ep["link_up"])
+
     def test_deploy_rolls_back_kharej_on_iran_failure(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             nodes_path = os.path.join(tmpdir, "nodes.json")

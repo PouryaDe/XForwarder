@@ -84,7 +84,7 @@ TUNNEL_PROTOCOLS: Dict[str, Dict[str, Any]] = {
 _NODE_DISCOVERY_SCRIPT = r"""
 set +e
 python3 - <<'PY' 2>/dev/null || true
-import glob, json, re, subprocess
+import glob, json, os, re, shlex, subprocess
 
 def extract_vars(path):
     vals = {}
@@ -117,6 +117,74 @@ def link_info(ifname):
         pass
     return False, 0
 
+def live_ipv4_cidr(ifname):
+    try:
+        r = subprocess.run(["ip", "-j", "-4", "addr", "show", "dev", ifname], capture_output=True, text=True, timeout=2)
+        if r.returncode == 0 and r.stdout.strip():
+            arr = json.loads(r.stdout)
+            if arr:
+                for ai in arr[0].get("addr_info", []):
+                    if ai.get("family") == "inet" and ai.get("local"):
+                        return f"{ai['local']}/{ai.get('prefixlen', 30)}"
+    except Exception:
+        pass
+    return ""
+
+def default_wan_ip():
+    try:
+        r = subprocess.run(["ip", "-4", "route", "get", "1.1.1.1"], capture_output=True, text=True, timeout=2)
+        m = re.search(r"\bsrc\s+([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)", r.stdout or "")
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return ""
+
+def parse_tcptun_tokens(tokens):
+    parsed = {}
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("--mode", "--ifname", "--remote", "--port", "--streams", "--race", "--race-small") and i + 1 < len(tokens):
+            parsed[tok] = tokens[i + 1]
+            i += 2
+            continue
+        i += 1
+    return parsed
+
+def extract_tcptun_up_info(paths, extra_text=""):
+    ltun = ""
+    mtu = 0
+    texts = [extra_text] if extra_text else []
+    for p in paths:
+        if p and os.path.isfile(p):
+            v = extract_vars(p)
+            if v.get("LOCAL_TUN") and not ltun:
+                ltun = v["LOCAL_TUN"]
+            if v.get("MTU") and not mtu:
+                try:
+                    mtu = int(v["MTU"])
+                except Exception:
+                    pass
+            try:
+                with open(p, "r", encoding="utf-8", errors="replace") as f:
+                    texts.append(f.read())
+            except Exception:
+                pass
+    for txt in texts:
+        if not ltun:
+            m_ip = re.search(r"\bip\s+addr\s+(?:replace|add)\s+([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+)", txt)
+            if m_ip:
+                ltun = m_ip.group(1)
+        if not mtu:
+            m_mtu = re.search(r"\bmtu\s+([0-9]+)\b", txt)
+            if m_mtu:
+                try:
+                    mtu = int(m_mtu.group(1))
+                except Exception:
+                    pass
+    return ltun, mtu
+
 def derive_remote(ltun):
     parts = ltun.split("/")[0].strip().split(".")
     if len(parts) == 4 and parts[3].isdigit():
@@ -130,7 +198,7 @@ def derive_remote(ltun):
 results = []
 
 for up in sorted(glob.glob("/usr/local/bin/esp*-up.sh")):
-    m = re.search(r"/esp(\d+)-up\.sh$", up)
+    m = re.search(r"/esp(\d+)-up\.sh$", up.replace("\\", "/"))
     if not m:
         continue
     tid = int(m.group(1))
@@ -150,7 +218,7 @@ for up in sorted(glob.glob("/usr/local/bin/esp*-up.sh")):
 
 for proto, prefix, default_mtu in (("gre_fou", "gre", 1392), ("ipip_fou", "ipip", 1400)):
     for up in sorted(glob.glob(f"/usr/local/bin/{prefix}*-up.sh")):
-        m = re.search(rf"/{prefix}(\d+)-up\.sh$", up)
+        m = re.search(rf"/{prefix}(\d+)-up\.sh$", up.replace("\\", "/"))
         if not m:
             continue
         tid = int(m.group(1))
@@ -171,24 +239,143 @@ for proto, prefix, default_mtu in (("gre_fou", "gre", 1392), ("ipip_fou", "ipip"
             item["gre_key"] = int(v.get("GRE_KEY") or tid)
         results.append(item)
 
+seen_tcptun_ids = set()
+seen_tcptun_ifaces = set()
+wan_ip_cached = None
+def get_wan_ip():
+    global wan_ip_cached
+    if wan_ip_cached is None:
+        wan_ip_cached = default_wan_ip()
+    return wan_ip_cached
+
 for cfg in sorted(glob.glob("/etc/tcptun/tcptun-*.conf")):
-    m = re.search(r"/tcptun-(\d+)\.conf$", cfg)
+    m = re.search(r"/tcptun-(\d+)\.conf$", cfg.replace("\\", "/"))
     if not m:
         continue
     tid = int(m.group(1))
     v = extract_vars(cfg)
     ifn = v.get("IFNAME") or f"tcptun{tid}"
     up_ok, live_mtu = link_info(ifn)
-    ltun = v.get("LOCAL_TUN", "")
+    ltun = v.get("LOCAL_TUN", "") or live_ipv4_cidr(ifn)
     mode = v.get("MODE", "client")
+    seen_tcptun_ids.add(tid)
+    seen_tcptun_ifaces.add(ifn)
     results.append({
         "id": tid, "protocol": "tcp_tun", "ifname": ifn,
         "role": "kharej" if mode == "server" else "iran", "mode": mode,
-        "local_real": v.get("LOCAL_REAL", ""), "remote_real": v.get("REMOTE_REAL", ""),
+        "local_real": v.get("LOCAL_REAL", "") or get_wan_ip(), "remote_real": v.get("REMOTE_REAL", ""),
         "local_tun": ltun, "remote_tun": v.get("REMOTE_TUN") or derive_remote(ltun),
         "mtu": int(v.get("MTU") or live_mtu or 1400), "port": int(v.get("PORT") or 4433),
         "streams": int(v.get("STREAMS") or 8), "race": int(v.get("RACE_DATA") or 2), "race_small": int(v.get("RACE_SMALL") or 3),
         "service": f"tcptun-tunnel-{tid}.service", "status": svc_active(f"tcptun-tunnel-{tid}.service"), "link_up": up_ok,
+    })
+
+proc_tcptun = {}
+for cmdline_path in glob.glob("/proc/[0-9]*/cmdline"):
+    try:
+        with open(cmdline_path, "rb") as f:
+            raw_args = [x.decode("utf-8", "replace") for x in f.read().split(b"\x00") if x]
+        if raw_args and os.path.basename(raw_args[0]) == "tcptun":
+            p_args = parse_tcptun_tokens(raw_args[1:])
+            p_ifn = p_args.get("--ifname") or "tcptun1"
+            proc_tcptun[p_ifn] = p_args
+    except Exception:
+        pass
+
+unit_patterns = (
+    "/etc/systemd/system/tcptun-tunnel-*.service",
+    "/lib/systemd/system/tcptun-tunnel-*.service",
+    "/usr/lib/systemd/system/tcptun-tunnel-*.service",
+    "/etc/systemd/system/tcptun-*.service",
+    "/etc/systemd/system/tcptun[0-9]*.service",
+)
+unit_files = []
+for pat in unit_patterns:
+    unit_files.extend(glob.glob(pat))
+
+for unit in sorted(set(unit_files)):
+    unit_norm = unit.replace("\\", "/")
+    m = re.search(r"/tcptun(?:-tunnel-|-)?(\d+)\.service$", unit_norm)
+    if not m:
+        continue
+    tid = int(m.group(1))
+    if tid in seen_tcptun_ids:
+        continue
+    exec_start = ""
+    exec_post = ""
+    try:
+        with open(unit, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                ls = line.strip()
+                if ls.startswith("ExecStart="):
+                    exec_start = ls.split("=", 1)[1].lstrip("-@")
+                elif ls.startswith("ExecStartPost="):
+                    exec_post += " " + ls.split("=", 1)[1].lstrip("-@")
+    except Exception:
+        continue
+    try:
+        args = parse_tcptun_tokens(shlex.split(exec_start))
+    except Exception:
+        args = {}
+    ifn = args.get("--ifname") or f"tcptun{tid}"
+    for k, val in proc_tcptun.get(ifn, {}).items():
+        args.setdefault(k, val)
+    if ifn in seen_tcptun_ifaces:
+        continue
+    up_candidates = [f"/usr/local/bin/tcptun-up-{tid}.sh", f"/usr/local/bin/tcptun{tid}-up.sh", f"/usr/local/bin/{ifn}-up.sh"]
+    m_up = re.search(r"(/[^\s'\"]+up[^\s'\"]*\.sh)", exec_post)
+    if m_up:
+        up_candidates.insert(0, m_up.group(1))
+    up_ok, live_mtu = link_info(ifn)
+    ltun, script_mtu = extract_tcptun_up_info(up_candidates, exec_post)
+    if not ltun:
+        ltun = live_ipv4_cidr(ifn)
+    mode = args.get("--mode") or ("server" if ltun.split("/")[0].endswith(".2") else "client")
+    role = "kharej" if (mode == "server" or ltun.split("/")[0].endswith(".2")) else "iran"
+    svc_name = os.path.basename(unit_norm)
+    seen_tcptun_ids.add(tid)
+    seen_tcptun_ifaces.add(ifn)
+    results.append({
+        "id": tid, "protocol": "tcp_tun", "ifname": ifn,
+        "role": role, "mode": mode,
+        "local_real": get_wan_ip(), "remote_real": args.get("--remote", ""),
+        "local_tun": ltun, "remote_tun": derive_remote(ltun),
+        "mtu": int(live_mtu or script_mtu or 1400),
+        "port": int(args.get("--port") or 4433),
+        "streams": int(args.get("--streams") or 8),
+        "race": int(args.get("--race") or 2),
+        "race_small": int(args.get("--race-small") or 3),
+        "service": svc_name, "status": svc_active(svc_name), "link_up": up_ok,
+    })
+
+for net_path in sorted(glob.glob("/sys/class/net/tcptun*")):
+    ifn = os.path.basename(net_path)
+    m = re.match(r"^tcptun(\d+)$", ifn)
+    if not m:
+        continue
+    tid = int(m.group(1))
+    if tid in seen_tcptun_ids or ifn in seen_tcptun_ifaces:
+        continue
+    args = proc_tcptun.get(ifn, {})
+    up_ok, live_mtu = link_info(ifn)
+    ltun = live_ipv4_cidr(ifn)
+    mode = args.get("--mode") or ("server" if ltun.split("/")[0].endswith(".2") else "client")
+    role = "kharej" if (mode == "server" or ltun.split("/")[0].endswith(".2")) else "iran"
+    seen_tcptun_ids.add(tid)
+    seen_tcptun_ifaces.add(ifn)
+    results.append({
+        "id": tid, "protocol": "tcp_tun", "ifname": ifn,
+        "role": role, "mode": mode,
+        "local_real": get_wan_ip(), "remote_real": args.get("--remote", ""),
+        "local_tun": ltun, "remote_tun": derive_remote(ltun),
+        "mtu": int(live_mtu or 1400),
+        "port": int(args.get("--port") or 4433),
+        "streams": int(args.get("--streams") or 8),
+        "race": int(args.get("--race") or 2),
+        "race_small": int(args.get("--race-small") or 3),
+        "service": f"tcptun-tunnel-{tid}.service",
+        "status": svc_active(f"tcptun-tunnel-{tid}.service"),
+        "link_up": up_ok,
     })
 
 print(json.dumps(results))
