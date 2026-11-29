@@ -282,7 +282,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.12.3</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.13.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -325,6 +325,15 @@
                         <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
                     </svg>
                     <span class="nav-label" data-i18n="nav.traffic">Network</span>
+                </button>
+
+                <button class="nav-item" data-section="tunnels" id="navItemTunnels">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                    </svg>
+                    <span class="nav-label" data-i18n="nav.tunnels">Tunnels</span>
+                    <span class="nav-badge" id="navTunnelsCount">0</span>
                 </button>
 
                 <button class="nav-item" data-section="services" id="navItemServices">
@@ -1376,6 +1385,66 @@
                 </div>
             </section>
 
+            <!-- SECTION 2B: Multi-Node SSH & Tunnel Orchestration -->
+            <section class="dashboard-section" id="sectionTunnels" style="display:none;">
+                <div class="page-header">
+                    <div class="page-header-text">
+                        <h1 class="page-title" data-i18n="tunnels.title">Nodes &amp; Tunnels</h1>
+                        <p class="section-desc" data-i18n="tunnels.subtitle">Connect servers over SSH, auto-tune kernel/TCP tunnels for each server's hardware, and test links end-to-end.</p>
+                    </div>
+                    <div class="page-header-actions">
+                        <button type="button" class="btn btn-secondary" id="btnScanTunnels">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M23 4v6h-6" />
+                                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                            </svg>
+                            <span data-i18n="tunnels.scan_btn">Scan &amp; Refresh</span>
+                        </button>
+                        <button type="button" class="btn btn-secondary" id="btnAddNode">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <rect x="2" y="2" width="20" height="8" rx="2" />
+                                <rect x="2" y="14" width="20" height="8" rx="2" />
+                                <line x1="12" y1="18" x2="12" y2="18" />
+                            </svg>
+                            <span data-i18n="nodes.add_btn">+ Add Server Node</span>
+                        </button>
+                        <button type="button" class="btn btn-primary" id="btnCreateTunnel">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <line x1="12" y1="5" x2="12" y2="19" />
+                                <line x1="5" y1="12" x2="19" y2="12" />
+                            </svg>
+                            <span data-i18n="tunnels.create_btn">+ Create Tunnel</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Summary Strip -->
+                <div class="tunnels-summary-strip">
+                    <div class="tunnels-stat-pill">
+                        <span class="tunnels-stat-label" data-i18n="nodes.stat_count">Connected Nodes</span>
+                        <strong class="font-mono ltr-mono" id="tunnelsNodesCount">1</strong>
+                    </div>
+                    <div class="tunnels-stat-pill">
+                        <span class="tunnels-stat-label" data-i18n="tunnels.stat_active">Active / Total Tunnels</span>
+                        <strong class="font-mono ltr-mono" id="tunnelsActiveCount">0/0</strong>
+                    </div>
+                </div>
+
+                <!-- Server Nodes Section -->
+                <div class="tunnels-block-header">
+                    <h2 data-i18n="nodes.section_title">Server Nodes (SSH)</h2>
+                    <span class="overview-card-sub" data-i18n="nodes.section_sub">Primary host + remote servers connected via automatic Ed25519 SSH key enrollment</span>
+                </div>
+                <div class="nodes-grid" id="nodesGrid"></div>
+
+                <!-- Active & Discovered Tunnels Board -->
+                <div class="tunnels-block-header" style="margin-top:26px;">
+                    <h2 data-i18n="tunnels.board_title">Active &amp; Discovered Tunnels</h2>
+                    <span class="overview-card-sub" data-i18n="tunnels.board_sub">Automatically pairs panel-created tunnels and pre-existing CLI tunnels (tunnels/)</span>
+                </div>
+                <div class="tunnels-board-grid" id="tunnelsGrid"></div>
+            </section>
+
             <!-- SECTION 3: Relay Services -->
             <section class="dashboard-section" id="sectionServices" style="display:none;">
                 <div class="page-header">
@@ -1882,7 +1951,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.12.3</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.13.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3072,6 +3141,257 @@
                     <button type="button" class="btn btn-secondary" id="btnCancelBulkEdit" data-i18n="modal.cancel">Cancel</button>
                     <button type="button" class="btn btn-primary" id="btnApplyBulkEdit" disabled data-i18n="bulk.apply_btn">Apply Bulk Changes</button>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Add / Edit SSH Server Node Modal -->
+    <div class="modal-backdrop" id="nodeModal">
+        <div class="modal-card" style="max-width: 560px;">
+            <div class="modal-header">
+                <div>
+                    <h3 id="nodeModalTitle" data-i18n="nodes.modal_add_title">Add Remote Server (SSH)</h3>
+                    <p class="modal-subtitle" data-i18n="nodes.modal_sub">Authenticates via SSH, profiles hardware/kernel readiness, and enrolls a dedicated Ed25519 key.</p>
+                </div>
+                <button type="button" class="modal-close" id="btnCloseNodeModal">&times;</button>
+            </div>
+            <form id="nodeForm">
+                <div class="form-row-2">
+                    <div class="form-group">
+                        <label for="nodeLabel" data-i18n="nodes.field_label">Server Name / Label <span class="required">*</span></label>
+                        <input type="text" id="nodeLabel" class="form-control" placeholder="e.g. Germany Exit #1" maxlength="64" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="nodeRoleHint" data-i18n="nodes.field_role">Default Role</label>
+                        <select id="nodeRoleHint" class="form-control">
+                            <option value="auto" data-i18n="nodes.role_auto">Auto</option>
+                            <option value="kharej" data-i18n="nodes.role_kharej">Kharej / Exit Server</option>
+                            <option value="iran" data-i18n="nodes.role_iran">Iran / Relay Server</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-row-3">
+                    <div class="form-group" style="grid-column: span 2;">
+                        <label for="nodeHost" data-i18n="nodes.field_host">Server IP / Hostname <span class="required">*</span></label>
+                        <input type="text" id="nodeHost" class="form-control font-mono ltr-mono" placeholder="203.0.113.20" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="nodePort" data-i18n="nodes.field_port">SSH Port</label>
+                        <input type="number" id="nodePort" class="form-control font-mono ltr-mono" value="22" min="1" max="65535" required>
+                    </div>
+                </div>
+                <div class="form-row-2">
+                    <div class="form-group">
+                        <label for="nodeUsername" data-i18n="nodes.field_user">SSH Username</label>
+                        <input type="text" id="nodeUsername" class="form-control font-mono ltr-mono" value="root" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="nodeAuthMode" data-i18n="nodes.field_auth">Auth Method</label>
+                        <select id="nodeAuthMode" class="form-control">
+                            <option value="password" data-i18n="nodes.auth_password">Password (Auto Key Enroll)</option>
+                            <option value="key" data-i18n="nodes.auth_key">SSH Private Key</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-group" id="nodePasswordGroup">
+                    <label for="nodePassword" data-i18n="nodes.field_password">SSH Password</label>
+                    <input type="password" id="nodePassword" class="form-control" autocomplete="new-password" placeholder="Enter SSH password">
+                </div>
+                <div class="form-group" id="nodePrivateKeyGroup" style="display:none;">
+                    <label for="nodePrivateKey" data-i18n="nodes.field_privkey">SSH Private Key (PEM / OpenSSH)</label>
+                    <textarea id="nodePrivateKey" class="form-control font-mono ltr-mono" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+                </div>
+                <label class="node-checkbox-row">
+                    <input type="checkbox" id="nodeKeepPassword">
+                    <span data-i18n="nodes.keep_password_opt">Also keep encrypted password fallback (optional; by default password is discarded after Ed25519 key enrollment)</span>
+                </label>
+
+                <div id="nodeTestPreview" class="node-test-preview" style="display:none;"></div>
+                <div id="nodeModalError" class="login-error" style="display:none;"></div>
+
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" id="btnTestNodeSsh" data-i18n="nodes.btn_test">Test &amp; Inspect</button>
+                    <div style="display:flex;gap:8px;">
+                        <button type="button" class="btn btn-secondary" id="btnCancelNodeModal" data-i18n="modal.cancel">Cancel</button>
+                        <button type="submit" class="btn btn-primary" id="btnSaveNode" data-i18n="nodes.btn_save">Connect &amp; Save</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Guided Hardware-Aware Create Tunnel Wizard Modal -->
+    <div class="modal-backdrop" id="tunnelWizardModal">
+        <div class="modal-card" style="max-width: 680px;">
+            <div class="modal-header">
+                <div>
+                    <h3 data-i18n="tunnels.wiz_title">Create Server-to-Server Tunnel</h3>
+                    <p class="modal-subtitle" id="wizHardwareSummary" data-i18n="tunnels.wiz_sub">Parameters automatically adapt to both servers' CPU, RAM, and WAN MTU.</p>
+                </div>
+                <button type="button" class="modal-close" id="btnCloseTunnelWizard">&times;</button>
+            </div>
+
+            <div id="wizFormPane">
+                <form id="tunnelWizardForm">
+                    <div class="form-row-2">
+                        <div class="form-group">
+                            <label for="wizIranNode" data-i18n="tunnels.wiz_iran_node">Source / Iran Server</label>
+                            <select id="wizIranNode" class="form-control"></select>
+                        </div>
+                        <div class="form-group">
+                            <label for="wizKharejNode" data-i18n="tunnels.wiz_kharej_node">Destination / Kharej Server</label>
+                            <select id="wizKharejNode" class="form-control"></select>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label data-i18n="tunnels.wiz_proto_pick">Select Tunnel Protocol</label>
+                        <div class="wiz-proto-grid">
+                            <button type="button" class="wiz-proto-card active" data-proto="ipip_fou">
+                                <div class="wiz-proto-top">
+                                    <strong>IPIP-FOU</strong>
+                                    <span class="wiz-proto-tag">UDP · 28B</span>
+                                </div>
+                                <span data-i18n="tunnels.proto_ipip_desc">Lightest UDP tunnel without GRE signature</span>
+                            </button>
+                            <button type="button" class="wiz-proto-card" data-proto="gre_fou">
+                                <div class="wiz-proto-top">
+                                    <strong>GRE-FOU</strong>
+                                    <span class="wiz-proto-tag">UDP · Key</span>
+                                </div>
+                                <span data-i18n="tunnels.proto_gre_desc">GRE over UDP with optional key &amp; spoof</span>
+                            </button>
+                            <button type="button" class="wiz-proto-card" data-proto="esp_direct">
+                                <div class="wiz-proto-top">
+                                    <strong>ESP-Direct</strong>
+                                    <span class="wiz-proto-tag">IPsec · DSR</span>
+                                </div>
+                                <span data-i18n="tunnels.proto_esp_desc">XFRM ESP + Direct-Return XForwarder mode</span>
+                            </button>
+                            <button type="button" class="wiz-proto-card" data-proto="tcp_tun">
+                                <div class="wiz-proto-top">
+                                    <strong>TCP-TUN</strong>
+                                    <span class="wiz-proto-tag">TCP · Multi</span>
+                                </div>
+                                <span data-i18n="tunnels.proto_tcptun_desc">Multi-stream TCP bypass when UDP is throttled</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="wizAdvisoryBox" class="wiz-advisory-box" style="display:none;"></div>
+
+                    <div class="form-row-3">
+                        <div class="form-group">
+                            <label for="wizLabel" data-i18n="tunnels.wiz_label">Friendly Name (optional)</label>
+                            <input type="text" id="wizLabel" class="form-control" placeholder="e.g. DE Direct Link" maxlength="64">
+                        </div>
+                        <div class="form-group" id="wizPortGroup">
+                            <label for="wizPort" data-i18n="tunnels.wiz_port">Transport Port</label>
+                            <input type="number" id="wizPort" class="form-control font-mono ltr-mono" min="1" max="65535" value="1194">
+                        </div>
+                        <div class="form-group">
+                            <label for="wizMtu" data-i18n="tunnels.wiz_mtu">Tunnel MTU</label>
+                            <input type="number" id="wizMtu" class="form-control font-mono ltr-mono" min="1200" max="1472" value="1400">
+                        </div>
+                    </div>
+
+                    <details class="wiz-advanced-box">
+                        <summary data-i18n="tunnels.wiz_advanced">Advanced Parameters (Auto-Configured)</summary>
+                        <div class="wiz-advanced-body">
+                            <div class="form-row-2">
+                                <div class="form-group">
+                                    <label for="wizIranIp" data-i18n="tunnels.wiz_iran_ip">Iran Public IPv4</label>
+                                    <input type="text" id="wizIranIp" class="form-control font-mono ltr-mono" required>
+                                </div>
+                                <div class="form-group">
+                                    <label for="wizKharejIp" data-i18n="tunnels.wiz_kharej_ip">Kharej Public IPv4</label>
+                                    <input type="text" id="wizKharejIp" class="form-control font-mono ltr-mono" required>
+                                </div>
+                            </div>
+                            <div class="form-row-2">
+                                <div class="form-group">
+                                    <label for="wizTunnelId" data-i18n="tunnels.wiz_id">Tunnel ID (1-254)</label>
+                                    <input type="number" id="wizTunnelId" class="form-control font-mono ltr-mono" min="1" max="254" value="1">
+                                </div>
+                                <div class="form-group">
+                                    <label for="wizSubnet" data-i18n="tunnels.wiz_subnet">Subnet Prefix (/30)</label>
+                                    <input type="text" id="wizSubnet" class="form-control font-mono ltr-mono" placeholder="10.81.1">
+                                </div>
+                            </div>
+                            <div class="form-group" id="wizGreKeyGroup" style="display:none;">
+                                <label for="wizGreKey">GRE Key</label>
+                                <input type="number" id="wizGreKey" class="form-control font-mono ltr-mono" min="1" value="1">
+                            </div>
+                            <div class="form-row-2" id="wizSpoofGroup" style="display:none;">
+                                <div class="form-group">
+                                    <label for="wizLocalSpoof" data-i18n="tunnels.wiz_local_spoof">Iran Spoof IP (optional)</label>
+                                    <input type="text" id="wizLocalSpoof" class="form-control font-mono ltr-mono" placeholder="Leave empty for Real IP">
+                                </div>
+                                <div class="form-group">
+                                    <label for="wizRemoteSpoof" data-i18n="tunnels.wiz_remote_spoof">Kharej Spoof IP (optional)</label>
+                                    <input type="text" id="wizRemoteSpoof" class="form-control font-mono ltr-mono" placeholder="Leave empty for Real IP">
+                                </div>
+                            </div>
+                            <div class="form-group" id="wizEspModeGroup" style="display:none;">
+                                <label for="wizEspMode" data-i18n="tunnels.wiz_esp_mode">ESP Integration Mode</label>
+                                <select id="wizEspMode" class="form-control">
+                                    <option value="xforwarder" data-i18n="tunnels.esp_mode_xfwd">XForwarder Native (DSR SYN-ACK / Direct · Recommended)</option>
+                                    <option value="standalone" data-i18n="tunnels.esp_mode_standalone">Standalone (Self-managed DSR nftables)</option>
+                                </select>
+                            </div>
+                            <div class="form-row-3" id="wizTcpTunGroup" style="display:none;">
+                                <div class="form-group">
+                                    <label for="wizStreams" data-i18n="tunnels.wiz_streams">TCP Streams</label>
+                                    <input type="number" id="wizStreams" class="form-control font-mono ltr-mono" min="1" max="16" value="6">
+                                </div>
+                                <div class="form-group">
+                                    <label for="wizRace" data-i18n="tunnels.wiz_race">Data Race</label>
+                                    <input type="number" id="wizRace" class="form-control font-mono ltr-mono" min="1" max="4" value="2">
+                                </div>
+                                <div class="form-group">
+                                    <label for="wizRaceSmall" data-i18n="tunnels.wiz_race_small">Small Race</label>
+                                    <input type="number" id="wizRaceSmall" class="form-control font-mono ltr-mono" min="1" max="6" value="3">
+                                </div>
+                            </div>
+                            <div class="form-group" id="wizPskGroup" style="display:none;">
+                                <label for="wizPsk" data-i18n="tunnels.wiz_psk">Pre-Shared Key (Auto-Generated)</label>
+                                <input type="text" id="wizPsk" class="form-control font-mono ltr-mono">
+                            </div>
+                        </div>
+                    </details>
+
+                    <div id="wizErrorBox" class="login-error" style="display:none;margin-top:12px;"></div>
+
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" id="btnCancelTunnelWizard" data-i18n="modal.cancel">Cancel</button>
+                        <button type="submit" class="btn btn-primary" id="btnWizDeploy" data-i18n="tunnels.wiz_deploy">Deploy &amp; Verify Tunnel</button>
+                    </div>
+                </form>
+            </div>
+
+            <div id="wizProgressPane" style="display:none;">
+                <div class="wiz-job-status is-run" id="wizJobStep">Starting deployment...</div>
+                <div class="wiz-job-logs font-mono ltr-mono" id="wizJobLogs"></div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-primary" id="btnWizDone" style="display:none;" data-i18n="tunnels.wiz_done">Done</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Tunnel Diagnostics Modal -->
+    <div class="modal-backdrop" id="tunnelTestModal">
+        <div class="modal-card" style="max-width: 580px;">
+            <div class="modal-header">
+                <div>
+                    <h3 id="tunnelTestTitle" data-i18n="tunnels.test_title">Tunnel Diagnostics</h3>
+                    <p class="modal-subtitle" data-i18n="tunnels.test_sub">Control-plane service, kernel handshake, ICMP burst &amp; PMTU verification</p>
+                </div>
+                <button type="button" class="modal-close" id="btnCloseTunnelTest">&times;</button>
+            </div>
+            <div id="tunnelTestBody" class="tunnel-test-body"></div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-primary" id="btnDoneTunnelTest" data-i18n="tunnels.wiz_done">Done</button>
             </div>
         </div>
     </div>

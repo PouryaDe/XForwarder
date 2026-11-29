@@ -3234,3 +3234,219 @@ input#formCategory::-webkit-list-button {
         justify-content: flex-end;
     }
 }
+
+/* ── Nodes & Tunnels Modals ──────────────────────────────────────────────── */
+
+.form-row-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.form-row-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.node-checkbox-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 0.80rem;
+    color: var(--text-secondary);
+    margin: 8px 0 12px 0;
+    cursor: pointer;
+}
+
+.node-test-preview {
+    padding: 12px;
+    border-radius: 12px;
+    background: rgba(52, 224, 161, 0.08);
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+    margin-bottom: 12px;
+}
+
+.node-preview-ok {
+    font-weight: 700;
+    font-size: 0.84rem;
+    color: var(--accent-text);
+    margin-bottom: 6px;
+}
+
+.node-preview-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+}
+
+.wiz-proto-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-top: 6px;
+}
+
+.wiz-proto-card {
+    text-align: left;
+    padding: 11px 12px;
+    border-radius: 12px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    color: var(--text-secondary);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.76rem;
+    transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.wiz-proto-card:hover {
+    border-color: var(--line-strong);
+}
+
+.wiz-proto-card.active {
+    background: var(--accent-wash);
+    border-color: var(--accent);
+    color: var(--text-primary);
+}
+
+.wiz-proto-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    color: var(--text-primary);
+}
+
+.wiz-proto-tag {
+    font-size: 0.68rem;
+    font-family: var(--font-mono);
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: rgba(150, 150, 150, 0.14);
+}
+
+.wiz-advisory-box {
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-size: 0.79rem;
+    margin-bottom: 12px;
+    line-height: 1.5;
+}
+
+.wiz-advisory-box.is-warn {
+    background: rgba(255, 182, 72, 0.12);
+    border: 1px solid rgba(255, 182, 72, 0.35);
+    color: var(--warn, #ffb648);
+}
+
+.wiz-advisory-box.is-error {
+    background: rgba(255, 107, 87, 0.14);
+    border: 1px solid rgba(255, 107, 87, 0.4);
+    color: var(--bad, #ff6b57);
+}
+
+.wiz-advanced-box {
+    margin-top: 8px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+}
+
+.wiz-advanced-box summary {
+    cursor: pointer;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.wiz-advanced-body {
+    margin-top: 12px;
+}
+
+.wiz-job-status {
+    padding: 10px 14px;
+    border-radius: 10px;
+    font-weight: 700;
+    font-size: 0.86rem;
+    margin-bottom: 10px;
+}
+
+.wiz-job-status.is-run { background: rgba(70, 214, 230, 0.14); color: var(--cyan, #46d6e6); }
+.wiz-job-status.is-ok { background: rgba(52, 224, 161, 0.14); color: var(--ok, #34e0a1); }
+.wiz-job-status.is-err { background: rgba(255, 107, 87, 0.14); color: var(--bad, #ff6b57); }
+
+.wiz-job-logs {
+    max-height: 220px;
+    overflow-y: auto;
+    padding: 12px;
+    border-radius: 10px;
+    background: rgba(0, 0, 0, 0.25);
+    border: 1px solid var(--line);
+    font-size: 0.76rem;
+    line-height: 1.6;
+    color: var(--text-secondary);
+}
+
+.tunnel-test-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.tun-check-card {
+    padding: 12px;
+    border-radius: 12px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+}
+
+.tun-check-card.is-ok { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+.tun-check-card.is-fail { border-color: rgba(255, 107, 87, 0.45); }
+
+.tun-check-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+}
+
+.tun-check-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+}
+
+.tun-diag-box {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(255, 107, 87, 0.12);
+    border: 1px solid rgba(255, 107, 87, 0.35);
+    color: var(--bad, #ff6b57);
+    font-size: 0.80rem;
+    line-height: 1.5;
+}
+
+.tun-diag-ok {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(52, 224, 161, 0.12);
+    border: 1px solid rgba(52, 224, 161, 0.35);
+    color: var(--accent-text);
+    font-size: 0.82rem;
+}
+
+@media (max-width: 640px) {
+    .form-row-2,
+    .form-row-3,
+    .wiz-proto-grid {
+        grid-template-columns: 1fr;
+    }
+}

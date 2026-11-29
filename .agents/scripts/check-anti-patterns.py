@@ -24,6 +24,50 @@ FORBIDDEN_PATTERNS = [
     (r"iptables\s+-F", "CRITICAL: 'iptables -F' wipes system firewall tables!"),
 ]
 
+# Non-blocking modularity & file-sizing thresholds (advisory only)
+SOFT_MAX_LINES = 800
+MICRO_MIN_LINES = 80
+SIZE_AUDIT_EXEMPT = {
+    "core/__init__.py",
+    "core/openapi_spec.py",
+    "web/js/modules/i18n.js",
+    "web/js/modules/state.js",
+    "web/js/modules/theme.js",
+    "web/css/style.css",
+    "web/css/tokens.css",
+}
+
+
+def collect_size_advisories() -> List[str]:
+    """Return non-blocking modularity advisories for oversized (>800L) or micro (<80L) files."""
+    advisories = []
+    for s_dir in ("core", "web"):
+        full_dir = os.path.join(REPO_ROOT, s_dir)
+        if not os.path.exists(full_dir):
+            continue
+        for root, _, files in os.walk(full_dir):
+            for fname in sorted(files):
+                if not fname.endswith((".py", ".js", ".css")):
+                    continue
+                f_path = os.path.join(root, fname)
+                rel = os.path.relpath(f_path, REPO_ROOT).replace("\\", "/")
+                if rel in SIZE_AUDIT_EXEMPT:
+                    continue
+                try:
+                    with open(f_path, "r", encoding="utf-8", errors="ignore") as fh:
+                        line_count = sum(1 for _ in fh)
+                except OSError:
+                    continue
+                if line_count > SOFT_MAX_LINES:
+                    advisories.append(
+                        f"{rel} ({line_count}L > {SOFT_MAX_LINES}L): avoid appending new features; extract cohesive module."
+                    )
+                elif line_count < MICRO_MIN_LINES:
+                    advisories.append(
+                        f"{rel} ({line_count}L < {MICRO_MIN_LINES}L): verify module isn't over-fragmented."
+                    )
+    return advisories
+
 
 def check_file(filepath: str) -> List[Tuple[int, str]]:
     violations = []
@@ -79,6 +123,12 @@ def main():
             for line_num, msg in violations:
                 all_violations.append(f"{f}:{line_num} -> {msg}")
 
+    advisories = collect_size_advisories()
+    if advisories:
+        print(f"\n[ADVISORY] Modularity & file-sizing notes ({len(advisories)}):")
+        for adv in advisories:
+            print(f"  - {adv}")
+
     if all_violations:
         print("\n[ERROR] Anti-pattern violations found:\n", file=sys.stderr)
         for v in all_violations:
@@ -86,7 +136,7 @@ def main():
         print("\n" + "=" * 65, file=sys.stderr)
         sys.exit(1)
     else:
-        print("[OK] Zero anti-pattern violations found across core daemons and scripts.")
+        print("\n[OK] Zero anti-pattern violations found across core daemons and scripts.")
         print("=" * 65 + "\n")
         sys.exit(0)
 

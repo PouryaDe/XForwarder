@@ -43,6 +43,8 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
             {"name": "Traffic", "description": "Kernel & proxy bandwidth accounting and resets"},
             {"name": "Import & Backup", "description": "Rule discovery, migration & backup import/export"},
             {"name": "Services & System", "description": "Relay service controls, network interfaces & OTA updates"},
+            {"name": "Nodes", "description": "Primary and remote SSH server node orchestration & hardware profiling"},
+            {"name": "Tunnels", "description": "Automated ESP-Direct, GRE-FOU, IPIP-FOU & TCP-TUN orchestration, discovery & testing"},
         ],
         "components": {
             "securitySchemes": {
@@ -602,6 +604,36 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
             },
             "/api/security/panel": {
                 "post": {"tags": ["Auth"], "summary": "Update web panel listening port & secret path (admin scope)", "responses": {"200": {"description": "Panel access updated"}}}
+            },
+            "/api/nodes": {
+                "get": {"tags": ["Nodes"], "summary": "List Primary and registered remote SSH nodes with hardware profiles (read scope)", "responses": {"200": {"description": "Nodes list"}}},
+                "post": {"tags": ["Nodes"], "summary": "Connect, enroll Ed25519 SSH key, profile hardware, and register remote node (admin scope)", "responses": {"201": {"description": "Node registered"}}},
+            },
+            "/api/nodes/test": {
+                "post": {"tags": ["Nodes"], "summary": "Test SSH login and probe remote node hardware/capabilities without saving (admin scope)", "responses": {"200": {"description": "SSH test & profile result"}}},
+            },
+            "/api/nodes/{id}": {
+                "patch": {"tags": ["Nodes"], "summary": "Update remote SSH node metadata or fallback credentials (admin scope)", "responses": {"200": {"description": "Node updated"}}},
+                "delete": {"tags": ["Nodes"], "summary": "Remove a registered remote SSH node (admin scope)", "responses": {"200": {"description": "Node deleted"}}},
+            },
+            "/api/nodes/{id}/refresh": {
+                "post": {"tags": ["Nodes"], "summary": "Re-probe SSH reachability and hardware/kernel capabilities (admin scope)", "responses": {"200": {"description": "Node refreshed"}}},
+            },
+            "/api/tunnels": {
+                "get": {"tags": ["Tunnels"], "summary": "Discover and pair managed & pre-existing tunnels across all nodes (read scope)", "responses": {"200": {"description": "Discovered tunnels & node status"}}},
+                "post": {"tags": ["Tunnels"], "summary": "Queue asynchronous two-node tunnel deployment with automatic rollback (write scope)", "responses": {"202": {"description": "Deployment job started"}}},
+            },
+            "/api/tunnels/recommend": {
+                "post": {"tags": ["Tunnels"], "summary": "Compute hardware-aware tunnel parameters and pre-flight warnings (read scope)", "responses": {"200": {"description": "Recommended configuration"}}},
+            },
+            "/api/tunnels/jobs/{job_id}": {
+                "get": {"tags": ["Tunnels"], "summary": "Poll live step-by-step tunnel deployment progress (read scope)", "responses": {"200": {"description": "Job status"}}},
+            },
+            "/api/tunnels/action": {
+                "post": {"tags": ["Tunnels"], "summary": "Start, stop, restart, optimize/upgrade, or delete tunnel endpoints (write scope)", "responses": {"200": {"description": "Action completed"}}},
+            },
+            "/api/tunnels/test": {
+                "post": {"tags": ["Tunnels"], "summary": "Run control-plane, ICMP latency/loss, and PMTU fragmentation diagnostics (write scope)", "responses": {"200": {"description": "Diagnostic report"}}},
             },
         },
     }

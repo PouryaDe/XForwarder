@@ -22,13 +22,17 @@ XForwarder/
 │   ├── route_quality.py   # Two-tier quality scoring, sliding window, hysteresis, streak confirmation
 │   ├── traffic.py         # Kernel & proxy byte accounting, hourly rollups, SQLite persistence
 │   ├── haproxy_parser.py  # HAProxy configuration parser, backup locator, and rule importer
-│   └── nftables_parser.py # Active kernel NFTables & iptables DNAT parser, backup creator & handle-based deconfliction
+│   ├── nftables_parser.py # Active kernel NFTables & iptables DNAT parser, backup creator & handle-based deconfliction
+│   ├── ssh_nodes.py       # Multi-node SSH orchestration (OpenSSH + SSH_ASKPASS, Ed25519 enrollment) & hardware profiler
+│   ├── tunnel_discovery.py# Tunnel protocol registry, pre-existing CLI discovery & bottleneck-aware recommendation
+│   └── tunnel_manager.py  # Two-sided atomic tunnel deployment with rollback, lifecycle & ICMP/PMTU diagnostics
+├── tunnels/               # Standalone CLI-ready & panel-orchestrated tunnel scripts (ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN)
 ├── web/
 │   ├── index.html         # Split-screen login, floating sidebar dashboard, modular sections, light/dark Ovira Mint theme
 │   ├── style.css          # Ovira Mint glassmorphism aesthetic, cursor spotlight & dual-theme responsive layout
 │   ├── app.js             # Vanilla JS state manager & orchestrator (Native ES module entry point)
 │   ├── css/               # Modular CSS stylesheets (tokens, base, layout, components, modals, rtl, style)
-│   └── js/modules/        # Clean Vanilla ES modules (api, api_keys, bulk_edit, state, theme, navigation, auth, effects, stats, rules, etc.)
+│   └── js/modules/        # Clean Vanilla ES modules (api, api_keys, bulk_edit, tunnels, state, theme, navigation, etc.)
 ├── docs/
 │   ├── API.md             # Complete Persian REST API documentation (fictional RFC IPs & curl/Python examples)
 │   └── API.en.md          # Complete English REST API documentation (fictional RFC IPs)
@@ -52,7 +56,8 @@ XForwarder/
 │   ├── test_traffic_aware_failover.py # Dual-feedback L4 TCP probing, HAProxy DOWN & traffic blackhole tests
 │   ├── test_load_balancing.py         # NFTables/Nginx LB pools, pruning, targeted conntrack & edge cases
 │   ├── test_api_keys_and_rest_api.py  # Scoped API keys, RESTful CRUD (PUT/PATCH/DELETE/OPTIONS), OpenAPI & docs IP hygiene
-│   └── test_bulk_edit.py              # Smart multi-port bulk edit (heterogeneous models, DSR conflicts, LB sync & scopes)
+│   ├── test_bulk_edit.py              # Smart multi-port bulk edit (heterogeneous models, DSR conflicts, LB sync & scopes)
+│   └── test_tunnels_and_nodes.py      # Multi-node SSH auth, hardware profiling, CLI tunnel discovery, rollback & REST API v1
 ├── .agents/               # Antigravity agent configuration (constitution, rules, workflows, skills, scripts)
 │   ├── AGENTS.md          # Master architecture constitution
 │   ├── hooks.json         # Antigravity lifecycle hooks (pre-invocation and stop syntax checks)
@@ -207,6 +212,11 @@ XForwarder/
 25. **Smart Multi-Port Bulk Edit & Heterogeneous Compatibility Guards (Mandatory)**:
     - Batch mutations (`apply_bulk_rules_patch` via `POST /api/rules/bulk-edit/preview` and `POST /api/rules/bulk-edit`, protected by `_CONFIG_MUTATION_LOCK` and `write` scope) apply opt-in field patches across selected rules (`by_ip`, `by_priority`, `all_paths`, `rule_only`) while keeping untouched fields preserved per rule.
     - Every modified rule MUST pass `validate_rule()` and cross-ruleset `find_dsr_backend_conflict()` checks (preventing HAProxy IPv6/range violations, DSR TCP-only/unique backend port collisions, and LB IP-family mixing), supporting atomic `strict` rollback or `skip_incompatible` selective application, pre-edit `.bak.<timestamp>` backup, single `sync_rules_and_notify()`, and targeted `flush_conntrack()` only for changed active ports.
+
+26. **Multi-Node SSH Orchestration & Standalone `tunnels/` Suite (Mandatory)**:
+    - Standalone CLI scripts in `tunnels/` (`ESP-Direct`, `GRE-FOU`, `IPIP-FOU`, `TCP-TUN`) remain 100% functional without the panel while supporting `--non-interactive --action ... --json` for deterministic panel orchestration, and are synced to `/opt/xforwarder/tunnels/` by `xforwarder.sh`.
+    - Remote SSH access (`core/ssh_nodes.py`) uses native stdlib + OpenSSH (`SSH_ASKPASS` ephemeral helper, zero `sshpass`/pip deps), automatically enrolls `/etc/xforwarder/ssh/id_ed25519`, purges passwords by default (optional SHA-256 CTR + HMAC-SHA256 fallback in `/etc/xforwarder/nodes.json` `0600`), and enforces `admin` scope on all `/api/nodes*` mutations.
+    - Hardware-aware recommendations (`core/tunnel_discovery.py`) scale MTU, TCP-TUN streams/racing, and capability warnings to the weaker endpoint, auto-discover pre-existing CLI tunnels (`/usr/local/bin/*-up.sh`, `/etc/swanctl/conf.d/*`, `/etc/tcptun/*`), and `core/tunnel_manager.py` executes Kharej-first deployments with automatic rollback on Iran failure.
 
 ---
 

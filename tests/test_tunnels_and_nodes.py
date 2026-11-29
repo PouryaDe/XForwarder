@@ -1,0 +1,549 @@
+#!/usr/bin/env python3
+"""
+Unit & integration tests for Multi-Node SSH Orchestration and Tunnel Management
+(ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN), standalone tunnels/ CLI, and REST API v1.
+Native Python Standard Library unittest only.
+"""
+
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
+from unittest.mock import patch
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from core import auth, config_manager, openapi_spec, ssh_nodes, tunnel_manager, web_server
+
+
+class TestStandaloneTunnelsSuite(unittest.TestCase):
+    """Verify tunnels/ standalone scripts and CLI flags exist and stay self-contained."""
+
+    def test_tunnels_directory_structure_and_cli_flags(self):
+        expected = [
+            os.path.join("tunnels", "README.md"),
+            os.path.join("tunnels", "ESP-Direct", "esp-tunnel.sh"),
+            os.path.join("tunnels", "ESP-Direct", "README.md"),
+            os.path.join("tunnels", "GRE-FOU", "fou.sh"),
+            os.path.join("tunnels", "GRE-FOU", "test_fou.sh"),
+            os.path.join("tunnels", "GRE-FOU", "README.md"),
+            os.path.join("tunnels", "IPIP-FOU", "ipip-fou.sh"),
+            os.path.join("tunnels", "IPIP-FOU", "test_ipip_fou.sh"),
+            os.path.join("tunnels", "IPIP-FOU", "README.md"),
+            os.path.join("tunnels", "TCP-TUN", "tcptun.sh"),
+            os.path.join("tunnels", "TCP-TUN", "tcptun.c"),
+            os.path.join("tunnels", "TCP-TUN", "README.md"),
+        ]
+        for rel in expected:
+            full = os.path.join(REPO_ROOT, rel)
+            self.assertTrue(os.path.isfile(full), f"Missing standalone tunnel file: {rel}")
+
+        for script_rel in (
+            os.path.join("tunnels", "ESP-Direct", "esp-tunnel.sh"),
+            os.path.join("tunnels", "GRE-FOU", "fou.sh"),
+            os.path.join("tunnels", "IPIP-FOU", "ipip-fou.sh"),
+            os.path.join("tunnels", "TCP-TUN", "tcptun.sh"),
+        ):
+            with open(os.path.join(REPO_ROOT, script_rel), "rb") as f:
+                raw = f.read()
+            self.assertNotIn(b"\r\n", raw, f"{script_rel} must use LF line endings only")
+            txt = raw.decode("utf-8")
+            self.assertIn("--non-interactive", txt)
+            self.assertIn("--action", txt)
+            self.assertIn("--json", txt)
+            self.assertIn("main_menu", txt)
+
+        with open(os.path.join(REPO_ROOT, "xforwarder.sh"), "r", encoding="utf-8") as xf:
+            xf_txt = xf.read()
+        self.assertIn("$script_dir/tunnels", xf_txt)
+
+
+class TestSshNodesSubsystem(unittest.TestCase):
+    """Tests validation, encrypted fallback secrets, hardware profiling, and key enrollment."""
+
+    def test_node_payload_validation(self):
+        ok, err, _ = ssh_nodes.validate_node_payload({"label": "DE", "host": "-bad", "username": "root", "auth_mode": "password", "password": "pw"})
+        self.assertFalse(ok)
+        self.assertIn("host", err.lower())
+
+        ok, err, _ = ssh_nodes.validate_node_payload({"label": "DE", "host": "203.0.113.10", "port": True, "username": "root", "auth_mode": "password", "password": "pw"})
+        self.assertFalse(ok)
+
+        ok, err, _ = ssh_nodes.validate_node_payload({"label": "DE", "host": "203.0.113.10", "port": 2222, "username": "root", "auth_mode": "password"})
+        self.assertFalse(ok)
+
+        ok, err, clean = ssh_nodes.validate_node_payload({"label": "DE Exit", "host": "203.0.113.10", "port": "2222", "username": "ubuntu", "auth_mode": "password", "password": "secret"})
+        self.assertTrue(ok, err)
+        self.assertEqual(clean["port"], 2222)
+        self.assertEqual(clean["username"], "ubuntu")
+
+    def test_secret_encryption_roundtrip_and_tamper_rejection(self):
+        key = b"\x11" * 32
+        token = ssh_nodes.encrypt_node_secret("SuperSecretSSH!123", key_bytes=key)
+        self.assertTrue(token.startswith("v1$"))
+        self.assertNotIn("SuperSecretSSH", token)
+        self.assertEqual(ssh_nodes.decrypt_node_secret(token, key_bytes=key), "SuperSecretSSH!123")
+
+        tampered = token[:-2] + ("00" if token[-2:] != "00" else "ff")
+        with self.assertRaises(ValueError):
+            ssh_nodes.decrypt_node_secret(tampered, key_bytes=key)
+
+    def test_probe_output_parsing_and_capabilities(self):
+        sample_low_ovz = "\n".join([
+            "HOSTNAME=de-ovz",
+            "OS_PRETTY=Ubuntu 22.04 LTS",
+            "KERNEL=5.15.0",
+            "ARCH=x86_64",
+            "VIRT=openvz",
+            "CPU_CORES=1",
+            "RAM_MB=512",
+            "WAN_IFACE=venet0",
+            "WAN_MTU=1492",
+            "WAN_IPS=198.51.100.10",
+            "RX_QUEUES=1",
+            "TX_QUEUES=1",
+            "NIC_DRIVER=venet",
+            "BBR_AVAIL=0",
+            "HAS_NFT=1",
+            "HAS_SWANCTL=0",
+            "HAS_GCC=1",
+            "HAS_ETHTOOL=0",
+            "MOD_XFRM=0",
+            "MOD_GRE=0",
+            "MOD_IPIP=0",
+            "MOD_FOU=0",
+            "HAS_TUN=1",
+            "IPV6_DISABLED=1",
+            "IS_ROOT=1",
+        ])
+        prof = ssh_nodes.parse_probe_output(sample_low_ovz)
+        self.assertEqual(prof["mem_tier"], "low")
+        self.assertEqual(prof["wan_mtu"], 1492)
+        self.assertTrue(prof["is_container"])
+        self.assertEqual(prof["capabilities"]["esp_direct"], "unsupported")
+        self.assertEqual(prof["capabilities"]["gre_fou"], "unsupported")
+        self.assertEqual(prof["capabilities"]["tcp_tun"], "ready")
+
+    def test_connect_and_enroll_node_purges_password_and_redacts(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_path = os.path.join(tmpdir, "nodes.json")
+            ssh_dir = os.path.join(tmpdir, "ssh")
+            os.makedirs(ssh_dir, exist_ok=True)
+            with open(os.path.join(ssh_dir, "id_ed25519"), "w", encoding="utf-8") as f:
+                f.write("MOCK_PRIV")
+            with open(os.path.join(ssh_dir, "id_ed25519.pub"), "w", encoding="utf-8") as f:
+                f.write("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMock xforwarder-panel")
+
+            probe_out = "HOSTNAME=kharej-1\nOS_PRETTY=Debian 12\nKERNEL=6.1.0\nARCH=x86_64\nVIRT=kvm\nCPU_CORES=2\nRAM_MB=2048\nWAN_IFACE=eth0\nWAN_MTU=1500\nWAN_IPS=203.0.113.50\nMOD_XFRM=1\nMOD_GRE=1\nMOD_IPIP=1\nMOD_FOU=1\nHAS_TUN=1\nHAS_NFT=1\nHAS_SWANCTL=1\nHAS_GCC=1\nIS_ROOT=1\n"
+
+            def fake_runner(args, **kwargs):
+                cmd_str = " ".join(args)
+                if "xfwd_key_ok" in cmd_str:
+                    return SimpleNamespace(returncode=0, stdout="xfwd_key_ok\n", stderr="")
+                if "authorized_keys" in cmd_str:
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+                return SimpleNamespace(returncode=0, stdout=probe_out, stderr="")
+
+            with patch("core.ssh_nodes.shutil.which", return_value="/usr/bin/ssh"):
+                ok, err, res = ssh_nodes.connect_and_enroll_node(
+                    {
+                        "label": "Germany Exit",
+                        "host": "203.0.113.50",
+                        "port": 22,
+                        "username": "root",
+                        "auth_mode": "password",
+                        "password": "TempRootPassword99",
+                        "keep_password": False,
+                    },
+                    nodes_path_override=nodes_path,
+                    ssh_dir_override=ssh_dir,
+                    runner=fake_runner,
+                )
+            self.assertTrue(ok, err)
+            node = res["node"]
+            self.assertTrue(node["key_enrolled"])
+            self.assertFalse(node["has_saved_password"])
+            self.assertNotIn("enc_password", node)
+
+            # Verify stored JSON also purged password
+            stored = ssh_nodes.load_nodes_store(nodes_path)
+            self.assertEqual(len(stored), 1)
+            self.assertEqual(stored[0]["enc_password"], "")
+
+            # Primary cannot be deleted
+            ok_del, err_del = ssh_nodes.delete_node_record("primary", nodes_path_override=nodes_path)
+            self.assertFalse(ok_del)
+            self.assertIn("Primary", err_del)
+
+    def test_ssh_error_classification_and_update_resets_key_on_host_change(self):
+        self.assertEqual(ssh_nodes._classify_ssh_error("REMOTE HOST IDENTIFICATION HAS CHANGED", 255)[0], "host_key_mismatch")
+        self.assertEqual(ssh_nodes._classify_ssh_error("Permission denied (publickey,password).", 255)[0], "auth_failed")
+        self.assertEqual(ssh_nodes._classify_ssh_error("ssh: connect to host x port 22: Connection refused", 255)[0], "connection_refused")
+        self.assertEqual(ssh_nodes._classify_ssh_error("Operation timed out", 255)[0], "timeout")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_path = os.path.join(tmpdir, "nodes.json")
+            ssh_dir = os.path.join(tmpdir, "ssh")
+            os.makedirs(ssh_dir, exist_ok=True)
+            ssh_nodes.save_nodes_store([{
+                "id": "node-1", "label": "Old", "host": "203.0.113.10", "port": 22,
+                "username": "root", "key_enrolled": True, "auth_mode": "enrolled_key",
+                "keep_password": False, "enc_password": "bad_corrupt_token",
+            }], path_override=nodes_path)
+
+            # Corrupt secret token on fallback auth returns clean secret_corrupt error
+            with patch("core.ssh_nodes.shutil.which", return_value="/usr/bin/ssh"):
+                res_sync = ssh_nodes.sync_directory_to_node(
+                    "node-1", tmpdir, "/opt/xforwarder-tunnels/IPIP-FOU",
+                    nodes_path_override=nodes_path, ssh_dir_override=ssh_dir,
+                )
+            self.assertFalse(res_sync["ok"])
+            self.assertEqual(res_sync["code"], "secret_corrupt")
+
+            # Changing host invalidates key_enrolled cleanly
+            ok_u, err_u, updated = ssh_nodes.update_node_record(
+                "node-1", {"host": "203.0.113.99", "label": "Reinstalled"},
+                nodes_path_override=nodes_path, ssh_dir_override=ssh_dir,
+            )
+            self.assertTrue(ok_u, err_u)
+            self.assertFalse(updated["key_enrolled"])
+            self.assertEqual(updated["label"], "Reinstalled")
+
+
+class TestTunnelManagerAndDiscovery(unittest.TestCase):
+    """Tests hardware-aware tuning, pre-existing CLI discovery pairing, rollback, and diagnostics."""
+
+    def test_recommend_params_adapts_to_bottleneck_hardware(self):
+        iran_node = {
+            "id": "primary",
+            "host": "198.51.100.10",
+            "profile": {
+                "ram_mb": 4096,
+                "cpu_cores": 4,
+                "wan_mtu": 1500,
+                "wan_ips": ["198.51.100.10"],
+                "wan_iface": "eth0",
+                "virt": "kvm",
+                "capabilities": {"ipip_fou": "ready", "gre_fou": "ready", "esp_direct": "ready", "tcp_tun": "ready"},
+            },
+        }
+        weak_kharej = {
+            "id": "node-weak",
+            "host": "203.0.113.20",
+            "profile": {
+                "ram_mb": 512,
+                "cpu_cores": 1,
+                "wan_mtu": 1492,
+                "wan_ips": ["203.0.113.20"],
+                "wan_iface": "ens3",
+                "virt": "kvm",
+                "capabilities": {"ipip_fou": "ready", "gre_fou": "ready", "esp_direct": "ready", "tcp_tun": "needs_packages"},
+            },
+        }
+        existing = [
+            {"node_id": "primary", "protocol": "tcp_tun", "id": 1, "port": 4433, "subnet_prefix": "10.88.1"},
+        ]
+        rec = tunnel_manager.recommend_tunnel_params("tcp_tun", iran_node, weak_kharej, existing_endpoints=existing)
+        self.assertEqual(rec["tunnel_id"], 2)
+        self.assertEqual(rec["subnet_prefix"], "10.88.2")
+        self.assertNotEqual(rec["port"], 4433)
+        # Low-RAM/1-CPU scaling + low WAN MTU clamping
+        self.assertEqual(rec["streams"], 4)
+        self.assertEqual(rec["race"], 1)
+        self.assertLessEqual(rec["mtu"], 1420)
+        self.assertTrue(any("Low-RAM" in w for w in rec["warnings"]))
+        self.assertTrue(any("MTU" in w for w in rec["warnings"]))
+
+    def test_discovery_pairs_preexisting_cli_tunnels(self):
+        iran_eps = tunnel_manager.parse_node_tunnels_output(
+            json.dumps([{
+                "id": 3, "protocol": "ipip_fou", "ifname": "ipip3", "role": "iran",
+                "local_real": "198.51.100.10", "remote_real": "203.0.113.20",
+                "local_tun": "10.81.3.1/30", "remote_tun": "10.81.3.2",
+                "mtu": 1400, "port": 1194, "status": "active", "link_up": True,
+            }]),
+            "primary", "Primary Server",
+        )
+        kharej_eps = tunnel_manager.parse_node_tunnels_output(
+            json.dumps([{
+                "id": 3, "protocol": "ipip_fou", "ifname": "ipip3", "role": "kharej",
+                "local_real": "203.0.113.20", "remote_real": "198.51.100.10",
+                "local_tun": "10.81.3.2/30", "remote_tun": "10.81.3.1",
+                "mtu": 1400, "port": 1194, "status": "active", "link_up": True,
+            }]),
+            "node-de", "Germany Exit",
+        )
+        nodes_map = {
+            "primary": {"id": "primary", "host": "198.51.100.10", "profile": {"wan_ips": ["198.51.100.10"]}},
+            "node-de": {"id": "node-de", "host": "203.0.113.20", "profile": {"wan_ips": ["203.0.113.20"]}},
+        }
+        pairs = tunnel_manager.pair_discovered_tunnels(iran_eps + kharej_eps, managed_records=[], nodes_by_id=nodes_map)
+        self.assertEqual(len(pairs), 1)
+        p = pairs[0]
+        self.assertTrue(p["paired"])
+        self.assertEqual(p["source"], "discovered")
+        self.assertEqual(p["status"], "up")
+        self.assertEqual(p["iran"]["ifname"], "ipip3")
+        self.assertEqual(p["kharej"]["ifname"], "ipip3")
+
+    def test_deploy_rolls_back_kharej_on_iran_failure(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_path = os.path.join(tmpdir, "nodes.json")
+            tunnels_path = os.path.join(tmpdir, "tunnels.json")
+            ssh_dir = os.path.join(tmpdir, "ssh")
+            os.makedirs(ssh_dir, exist_ok=True)
+            with open(os.path.join(ssh_dir, "id_ed25519"), "w", encoding="utf-8") as f:
+                f.write("MOCK_KEY")
+            ssh_nodes.save_nodes_store([
+                {"id": "node-kh", "label": "KH", "host": "203.0.113.20", "port": 22, "username": "root", "key_enrolled": True}
+            ], path_override=nodes_path)
+
+            commands_seen = []
+
+            def fake_runner(args, **kwargs):
+                cmd = " ".join(args)
+                commands_seen.append(cmd)
+                if "--action install" in cmd and "--role iran" in cmd:
+                    return SimpleNamespace(returncode=1, stdout="", stderr="Iran modprobe failed")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch("core.ssh_nodes.shutil.which", return_value="/usr/bin/ssh"):
+                ok_cfg, err_cfg, cfg = tunnel_manager.validate_create_tunnel_payload({
+                    "protocol": "ipip_fou",
+                    "iran_node_id": "primary",
+                    "kharej_node_id": "node-kh",
+                    "tunnel_id": 5,
+                    "iran_public_ip": "198.51.100.10",
+                    "kharej_public_ip": "203.0.113.20",
+                    "subnet_prefix": "10.81.5",
+                    "mtu": 1400,
+                    "port": 1194,
+                })
+                self.assertTrue(ok_cfg, err_cfg)
+                ok_dep, err_dep, res_dep = tunnel_manager.deploy_tunnel_pair_sync(
+                    cfg,
+                    nodes_path_override=nodes_path,
+                    tunnels_path_override=tunnels_path,
+                    ssh_dir_override=ssh_dir,
+                    runner=fake_runner,
+                )
+
+            self.assertFalse(ok_dep)
+            self.assertTrue(res_dep.get("rolled_back"))
+            self.assertIn("rolled back", err_dep.lower())
+            self.assertTrue(any("--action uninstall" in c for c in commands_seen))
+            self.assertEqual(tunnel_manager.load_managed_tunnels(tunnels_path), [])
+
+    def test_end_to_end_diagnostics_parses_pmtu_and_ping(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_path = os.path.join(tmpdir, "nodes.json")
+            ssh_dir = os.path.join(tmpdir, "ssh")
+            os.makedirs(ssh_dir, exist_ok=True)
+            with open(os.path.join(ssh_dir, "id_ed25519"), "w", encoding="utf-8") as f:
+                f.write("MOCK_KEY")
+            ssh_nodes.save_nodes_store([
+                {"id": "node-kh", "label": "KH", "host": "203.0.113.20", "port": 22, "username": "root", "key_enrolled": True}
+            ], path_override=nodes_path)
+
+            ok_out = (
+                "SVC=active\nLINK=1\nFOU_UP=1\nPMTU_OK=0\n"
+                "---PING---\n"
+                "6 packets transmitted, 6 received, 0% packet loss, time 1005ms\n"
+                "rtt min/avg/max/mdev = 41.200/42.500/44.100/0.950 ms\n"
+            )
+
+            def fake_runner(args, **kwargs):
+                return SimpleNamespace(returncode=0, stdout=ok_out, stderr="")
+
+            with patch("core.ssh_nodes.shutil.which", return_value="/usr/bin/ssh"):
+                res = tunnel_manager.test_tunnel_end_to_end(
+                    {
+                        "protocol": "ipip_fou",
+                        "iran": {"node_id": "primary", "id": 1, "ifname": "ipip1", "remote_tun": "10.81.1.2", "mtu": 1400, "port": 1194},
+                        "kharej": {"node_id": "node-kh", "id": 1, "ifname": "ipip1", "remote_tun": "10.81.1.1", "mtu": 1400, "port": 1194},
+                    },
+                    nodes_path_override=nodes_path,
+                    ssh_dir_override=ssh_dir,
+                    runner=fake_runner,
+                )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["healthy"])
+            self.assertEqual(res["checks"][0]["latency_ms"], 42.5)
+            self.assertFalse(res["checks"][0]["pmtu_ok"])
+            self.assertTrue(any("MTU" in d for d in res["diagnosis"]))
+
+    def test_validation_edge_cases_duplicate_jobs_and_tcp_estab_probe(self):
+        # Boolean tunnel_id, identical IPs, bad ESP PSK, out-of-range MTU
+        self.assertFalse(tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "ipip_fou", "iran_node_id": "primary", "kharej_node_id": "n2",
+            "tunnel_id": True, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.2",
+        })[0])
+        self.assertFalse(tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "ipip_fou", "iran_node_id": "primary", "kharej_node_id": "n2",
+            "tunnel_id": 1, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "198.51.100.1",
+        })[0])
+        self.assertFalse(tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "esp_direct", "iran_node_id": "primary", "kharej_node_id": "n2",
+            "tunnel_id": 1, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.2",
+            "psk": "short-psk",
+        })[0])
+        self.assertFalse(tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "tcp_tun", "iran_node_id": "primary", "kharej_node_id": "n2",
+            "tunnel_id": 1, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.2",
+            "streams": 99,
+        })[0])
+
+        # Invalid numeric id/mtu in test_tunnel_end_to_end returns clean error instead of ValueError
+        bad_test = tunnel_manager.test_tunnel_end_to_end({
+            "protocol": "tcp_tun",
+            "iran": {"node_id": "primary", "id": "not-an-int", "mtu": 1400, "port": 4433},
+        })
+        self.assertFalse(bad_test["ok"])
+
+        # Verify tcp_tun diagnostic script uses exact ss established filter and awk FOU filter
+        cmds_captured = []
+
+        def fake_tcp_runner(args, **kwargs):
+            cmds_captured.append(" ".join(args))
+            return SimpleNamespace(returncode=0, stdout="SVC=active\nLINK=1\nTCP_ESTAB=1\nPMTU_OK=1\n---PING---\n6 packets transmitted, 6 received, 0% packet loss\nrtt min/avg/max/mdev = 10/12/15/1 ms\n", stderr="")
+
+        with patch("core.ssh_nodes.shutil.which", return_value="/usr/bin/ssh"):
+            tcp_res = tunnel_manager.test_tunnel_end_to_end(
+                {"protocol": "tcp_tun", "iran": {"node_id": "primary", "id": 10, "ifname": "tcptun10", "remote_tun": "10.88.10.2", "mtu": 1400, "port": 4433}},
+                runner=fake_tcp_runner,
+            )
+        self.assertTrue(tcp_res["healthy"])
+        self.assertIn("ss -Htn state established", cmds_captured[0])
+
+        # Duplicate active job guard
+        with tunnel_manager._JOBS_LOCK:
+            tunnel_manager._JOBS["job-existing"] = {
+                "job_id": "job-existing",
+                "sig": ("ipip_fou", 7, "primary", "node-kh"),
+                "status": "running",
+                "created_at": 9999999999.0,
+                "logs": [],
+            }
+        try:
+            ok_dup, err_dup, _ = tunnel_manager.start_create_tunnel_job({
+                "protocol": "ipip_fou", "iran_node_id": "primary", "kharej_node_id": "node-kh",
+                "tunnel_id": 7, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.2",
+            })
+            self.assertFalse(ok_dup)
+            self.assertIn("already running", err_dup.lower())
+        finally:
+            with tunnel_manager._JOBS_LOCK:
+                tunnel_manager._JOBS.pop("job-existing", None)
+
+
+class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
+    """Tests REST API v1 endpoints, admin/write scopes, and OpenAPI schema coverage."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmpdir = tempfile.TemporaryDirectory()
+        cls.cfg_path = os.path.join(cls.tmpdir.name, "config.json")
+        cls.read_key, rec_read = auth.generate_api_key("read-key", "read")
+        cls.write_key, rec_write = auth.generate_api_key("write-key", "write")
+        cls.admin_key, rec_admin = auth.generate_api_key("admin-key", "admin")
+
+        cfg, _ = config_manager.migrate_and_normalize_config({
+            "web": {
+                "port": 8090,
+                "secret_path": "",
+                "auth": {"username": "admin", "password_hash": auth.hash_password("TestPass123!")},
+                "api_keys": [rec_read, rec_write, rec_admin],
+            },
+            "rules": [],
+        })
+        cls.cfg = cfg
+        with open(cls.cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+
+        def _load_test_cfg():
+            with open(cls.cfg_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+
+        class DummyServer:
+            is_ssl = False
+
+        cls.orig_load = web_server.load_config
+        web_server.load_config = _load_test_cfg
+        web_server.XForwarderWebHandler.server_instance = DummyServer()
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), web_server.XForwarderWebHandler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        web_server.load_config = cls.orig_load
+        cls.tmpdir.cleanup()
+
+    def _req(self, method, path, api_key, body=None):
+        url = f"http://127.0.0.1:{self.port}{path}"
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"X-API-Key": api_key}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode("utf-8"))
+
+    def test_nodes_scope_and_v1_endpoints(self):
+        # write key must get 403 on admin-only /api/v1/nodes/test
+        code, body = self._req("POST", "/api/v1/nodes/test", self.write_key, {"host": "203.0.113.10"})
+        self.assertEqual(code, 403)
+        self.assertFalse(body["ok"])
+
+        # read key can list nodes (primary only, no secrets)
+        with patch("core.web_server.list_all_nodes", return_value=[{"id": "primary", "label": "Primary", "is_primary": True}]):
+            code, body = self._req("GET", "/api/v1/nodes?probe=0", self.read_key)
+        self.assertEqual(code, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["nodes"][0]["id"], "primary")
+
+        # read key can fetch /api/v1/tunnels
+        with patch("core.web_server.discover_all_tunnels", return_value={"ok": True, "nodes": [], "tunnels": [], "node_errors": {}}):
+            code, body = self._req("GET", "/api/v1/tunnels", self.read_key)
+        self.assertEqual(code, 200)
+        self.assertIn("ipip_fou", body["protocols"])
+
+        # OpenAPI spec documents new routes
+        spec = openapi_spec.build_openapi_spec(version="1.13.0")
+        self.assertIn("/api/nodes", spec["paths"])
+        self.assertIn("/api/tunnels", spec["paths"])
+        self.assertIn("/api/tunnels/test", spec["paths"])
+
+        # write key gets 400 on invalid /api/v1/tunnels payload and 404 on unknown job
+        code, body = self._req("POST", "/api/v1/tunnels", self.write_key, {"protocol": "bad_proto"})
+        self.assertEqual(code, 400)
+        code, body = self._req("GET", "/api/v1/tunnels/jobs/job-missing", self.read_key)
+        self.assertEqual(code, 404)
+
+        # admin key can invoke /api/v1/nodes/test and delete
+        with patch("core.web_server.test_ssh_credentials_and_profile", return_value={"ok": True, "profile": {"cpu_cores": 2}}):
+            code, body = self._req("POST", "/api/v1/nodes/test", self.admin_key, {"label": "DE", "host": "203.0.113.10", "password": "pw"})
+        self.assertEqual(code, 200)
+        self.assertTrue(body["ok"])
+
+        with patch("core.web_server.delete_node_record", return_value=(False, "Primary panel host node cannot be deleted")):
+            code, body = self._req("DELETE", "/api/v1/nodes/primary", self.admin_key)
+        self.assertEqual(code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

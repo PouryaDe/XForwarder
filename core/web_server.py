@@ -154,6 +154,43 @@ except ImportError:
         get_latest_metrics_per_target = None
         sanitize_target_host = lambda t: str(t).strip().strip("[]")
 
+try:
+    from core.ssh_nodes import (
+        list_all_nodes,
+        test_ssh_credentials_and_profile,
+        connect_and_enroll_node,
+        update_node_record,
+        refresh_node_status,
+        delete_node_record,
+    )
+    from core.tunnel_manager import (
+        TUNNEL_PROTOCOLS,
+        discover_all_tunnels,
+        recommend_tunnel_params,
+        start_create_tunnel_job,
+        get_tunnel_job,
+        execute_tunnel_action,
+        test_tunnel_end_to_end,
+    )
+except ImportError:
+    from ssh_nodes import (
+        list_all_nodes,
+        test_ssh_credentials_and_profile,
+        connect_and_enroll_node,
+        update_node_record,
+        refresh_node_status,
+        delete_node_record,
+    )
+    from tunnel_manager import (
+        TUNNEL_PROTOCOLS,
+        discover_all_tunnels,
+        recommend_tunnel_params,
+        start_create_tunnel_job,
+        get_tunnel_job,
+        execute_tunnel_action,
+        test_tunnel_end_to_end,
+    )
+
 WEB_DIR = os.path.join(BASE_DIR, "web")
 _STATIC_CACHE: Dict[str, dict] = {}
 _STATIC_LOCK = threading.Lock()
@@ -624,7 +661,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
         candidate_file = os.path.normpath(os.path.join(WEB_DIR, static_rel))
         if not os.path.isfile(candidate_file) and "/" in static_rel and not subpath.startswith("/api/"):
             first_seg, rest_rel = static_rel.split("/", 1)
-            if first_seg.lower() in ("rules", "overview", "traffic", "services", "updates", "security", "logs") and rest_rel:
+            if first_seg.lower() in ("rules", "overview", "traffic", "tunnels", "services", "updates", "security", "logs") and rest_rel:
                 candidate_file = os.path.normpath(os.path.join(WEB_DIR, rest_rel))
         if os.path.isfile(candidate_file) and not subpath.startswith("/api/"):
             try:
@@ -899,6 +936,26 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 return
             elif subpath == "/api/network/interfaces":
                 self.send_json(get_network_interfaces_info())
+                return
+            elif subpath == "/api/nodes":
+                parsed_url = urlparse(self.path)
+                params = parse_qs(parsed_url.query)
+                probe_primary = params.get("probe", ["1"])[0] not in ("0", "false")
+                nodes = list_all_nodes(probe_primary=probe_primary)
+                self.send_json({"ok": True, "nodes": nodes})
+                return
+            elif subpath == "/api/tunnels":
+                data = discover_all_tunnels()
+                data["protocols"] = TUNNEL_PROTOCOLS
+                self.send_json(data)
+                return
+            elif subpath.startswith("/api/tunnels/jobs/"):
+                job_id = unquote(subpath[len("/api/tunnels/jobs/"):]).strip().strip("/")
+                job = get_tunnel_job(job_id) if job_id else None
+                if not job:
+                    self.send_json({"ok": False, "error": "Tunnel job not found"}, 404)
+                else:
+                    self.send_json({"ok": True, "job": job})
                 return
             elif subpath == "/api/import/discover":
                 cfg = load_config()
@@ -2225,6 +2282,88 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "Traffic module unavailable"}, 500)
             return
 
+        elif subpath == "/api/nodes/test":
+            if not _require_scope(self, "admin"):
+                return
+            res = test_ssh_credentials_and_profile(body)
+            self.send_json(res, 200 if res.get("ok") else 400)
+            return
+
+        elif subpath == "/api/nodes":
+            if not _require_scope(self, "admin"):
+                return
+            ok_add, err_add, res_add = connect_and_enroll_node(body)
+            if ok_add:
+                self.send_json({"ok": True, **res_add}, 201)
+            else:
+                self.send_json({"ok": False, "error": err_add, **res_add}, 400)
+            return
+
+        elif subpath.startswith("/api/nodes/") and subpath.endswith("/refresh"):
+            if not _require_scope(self, "admin"):
+                return
+            node_id = unquote(subpath[len("/api/nodes/"):-len("/refresh")]).strip().strip("/")
+            if not node_id or "/" in node_id:
+                self.send_json({"ok": False, "error": "Node ID required"}, 400)
+                return
+            ok_ref, err_ref, node_obj = refresh_node_status(node_id)
+            if ok_ref:
+                self.send_json({"ok": True, "node": node_obj})
+            else:
+                status_code = 404 if err_ref == "Node not found" else 200
+                self.send_json({"ok": False, "error": err_ref, "node": node_obj}, status_code)
+            return
+
+        elif subpath == "/api/tunnels/recommend":
+            if not _require_scope(self, "read"):
+                return
+            proto = str(body.get("protocol", "ipip_fou") or "ipip_fou").strip()
+            iran_id = str(body.get("iran_node_id", "primary") or "primary").strip()
+            kharej_id = str(body.get("kharej_node_id", "") or "").strip()
+            nodes = list_all_nodes(probe_primary=True)
+            nodes_map = {n["id"]: n for n in nodes}
+            iran_node = nodes_map.get(iran_id)
+            kharej_node = nodes_map.get(kharej_id)
+            if not iran_node or not kharej_node:
+                self.send_json({"ok": False, "error": "Both Iran and Kharej nodes must be valid registered nodes"}, 400)
+                return
+            existing_eps = body.get("existing_endpoints")
+            if not isinstance(existing_eps, list):
+                existing_eps = []
+            try:
+                rec = recommend_tunnel_params(proto, iran_node, kharej_node, existing_endpoints=existing_eps)
+                self.send_json({"ok": True, "recommendation": rec})
+            except ValueError as e:
+                self.send_json({"ok": False, "error": str(e)}, 400)
+            return
+
+        elif subpath == "/api/tunnels":
+            if not _require_scope(self, "write"):
+                return
+            ok_job, err_job, job_res = start_create_tunnel_job(body)
+            if ok_job:
+                self.send_json({"ok": True, **job_res}, 202)
+            else:
+                self.send_json({"ok": False, "error": err_job}, 400)
+            return
+
+        elif subpath == "/api/tunnels/action":
+            if not _require_scope(self, "write"):
+                return
+            ok_act, err_act, act_res = execute_tunnel_action(body)
+            if ok_act:
+                self.send_json({"ok": True, **act_res})
+            else:
+                self.send_json({"ok": False, "error": err_act, **act_res}, 400)
+            return
+
+        elif subpath == "/api/tunnels/test":
+            if not _require_scope(self, "write"):
+                return
+            test_res = test_tunnel_end_to_end(body)
+            self.send_json(test_res, 200 if test_res.get("ok") else 400)
+            return
+
         else:
             self.send_error(404, "Not Found")
 
@@ -2273,6 +2412,20 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
             XForwarderWebHandler._handle_api_keys_update(self, key_id, body)
             return
 
+        if is_patch and subpath.startswith("/api/nodes/"):
+            if not _require_scope(self, "admin"):
+                return
+            node_id = unquote(subpath[len("/api/nodes/"):]).strip().strip("/")
+            if not node_id or "/" in node_id:
+                self.send_json({"ok": False, "error": "Node ID required"}, 400)
+                return
+            ok_upd, err_upd, node_obj = update_node_record(node_id, body)
+            if ok_upd:
+                self.send_json({"ok": True, "node": node_obj})
+            else:
+                self.send_json({"ok": False, "error": err_upd}, 404 if err_upd == "Node not found" else 400)
+            return
+
         if not _require_scope(self, "read"):
             return
         self.send_error(404, "Not Found")
@@ -2312,6 +2465,20 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
             prefix = "/api/rules/" if subpath.startswith("/api/rules/") else "/api/rule/"
             rule_id = unquote(subpath[len(prefix):]).strip().strip("/")
             XForwarderWebHandler._handle_delete_rule_request(self, rule_id)
+            return
+
+        if subpath.startswith("/api/nodes/"):
+            if not _require_scope(self, "admin"):
+                return
+            node_id = unquote(subpath[len("/api/nodes/"):]).strip().strip("/")
+            if not node_id or "/" in node_id:
+                self.send_json({"ok": False, "error": "Node ID required"}, 400)
+                return
+            ok_del, err_del = delete_node_record(node_id)
+            if ok_del:
+                self.send_json({"ok": True})
+            else:
+                self.send_json({"ok": False, "error": err_del}, 404 if err_del == "Node not found" else 400)
             return
 
         if not _require_scope(self, "read"):

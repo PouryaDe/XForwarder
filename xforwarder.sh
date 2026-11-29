@@ -14,7 +14,7 @@ if [[ "${NONINTERACTIVE:-0}" != "1" && "${YES:-0}" != "1" && ! -t 0 && -r /dev/t
     fi
 fi
 
-SCRIPT_VERSION="1.12.3"
+SCRIPT_VERSION="1.13.0"
 INSTALL_DIR="/opt/xforwarder"
 CONFIG_DIR="/etc/xforwarder"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -797,6 +797,7 @@ install_xforwarder() {
     cp -r "$script_dir/core" "$INSTALL_DIR/"
     cp -r "$script_dir/web" "$INSTALL_DIR/"
     [[ -d "$script_dir/scripts" ]] && cp -r "$script_dir/scripts" "$INSTALL_DIR/" && chmod +x "$INSTALL_DIR/scripts/"*.sh 2>/dev/null || true
+    [[ -d "$script_dir/tunnels" ]] && cp -r "$script_dir/tunnels" "$INSTALL_DIR/" && find "$INSTALL_DIR/tunnels" -type f -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
     cp "$script_dir/xforwarder.sh" "$INSTALL_DIR/xforwarder.sh.tmp.$$"
     chmod +x "$INSTALL_DIR/xforwarder.sh.tmp.$$"
     mv -f "$INSTALL_DIR/xforwarder.sh.tmp.$$" "$INSTALL_DIR/xforwarder.sh"
@@ -1256,6 +1257,7 @@ update_xforwarder() {
     cp -r "$script_dir/core" "$INSTALL_DIR/"
     cp -r "$script_dir/web" "$INSTALL_DIR/"
     [[ -d "$script_dir/scripts" ]] && cp -r "$script_dir/scripts" "$INSTALL_DIR/" && chmod +x "$INSTALL_DIR/scripts/"*.sh 2>/dev/null || true
+    [[ -d "$script_dir/tunnels" ]] && cp -r "$script_dir/tunnels" "$INSTALL_DIR/" && find "$INSTALL_DIR/tunnels" -type f -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
     cp "$script_dir/xforwarder.sh" "$INSTALL_DIR/xforwarder.sh.tmp.$$"
     chmod +x "$INSTALL_DIR/xforwarder.sh.tmp.$$"
     mv -f "$INSTALL_DIR/xforwarder.sh.tmp.$$" "$INSTALL_DIR/xforwarder.sh"

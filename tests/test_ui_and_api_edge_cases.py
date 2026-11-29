@@ -2204,11 +2204,11 @@ stream {
         with open(sh_path, "r", encoding="utf-8") as f:
             sh_code = f.read()
 
-        # 1. Version 1.12.3 alignment across stack
-        self.assertIn('APP_VERSION = "1.12.3"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.12.3"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.12.3</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.12.3</span>', html)
+        # 1. Version 1.13.0 alignment across stack
+        self.assertIn('APP_VERSION = "1.13.0"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.13.0"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.13.0</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.13.0</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
 
@@ -3022,8 +3022,8 @@ stream {
         self.assertLess(upd_start, html.index('id="cardSystemUpdate"'))
         self.assertNotIn('id="cardSystemUpdate"', html[sec_start:upd_start])
 
-        # 3. Clean page-header with h1.page-title on all 7 sections (without subtitle clutter)
-        self.assertEqual(html.count('<h1 class="page-title"'), 7)
+        # 3. Clean page-header with h1.page-title on all 8 sections (without subtitle clutter)
+        self.assertEqual(html.count('<h1 class="page-title"'), 8)
         self.assertNotIn('<p class="page-subtitle"', html)
         self.assertIn('.page-title {', layout_css)
         self.assertIn('--font-display', layout_css)

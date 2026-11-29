@@ -19,6 +19,7 @@ Universal protocol executed proactively at the conclusion of every coding task i
 - **Syntax Check:** Run `python .agents/scripts/syntax-check.py` or `python -m py_compile <file>`.
 - **Anti-Pattern Audit:** Run `python .agents/scripts/check-anti-patterns.py`. Zero third-party pip dependencies, zero global firewall flushes.
 - **Clean Code & DRY:** Extract repeated socket/IP formatting logic into clean, reusable methods.
+- **Balanced Modularity:** Follow `modularity-and-file-sizing.md`—avoid appending new features to >800-line monoliths and avoid creating unnecessary <120-line micro-files.
 - **Security Check:** Validate that `/api/*` endpoints require authentication, password hashes use salted PBKDF2-HMAC-SHA256, and inputs are sanitized.
 
 ## 2. Automated Verification Pipeline & Graph Sync

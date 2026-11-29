@@ -134,6 +134,18 @@ import {
     openApiDocsModal,
     closeApiDocsModal
 } from "./js/modules/api_keys.js";
+import {
+    initTunnelsSection,
+    loadTunnelsWorkspace,
+    openAddNodeModal,
+    openEditNodeModal,
+    refreshNodeItem,
+    deleteNodeItem,
+    openCreateTunnelModal,
+    triggerTunnelAction,
+    runTunnelTest,
+    useTunnelInPortRule
+} from "./js/modules/tunnels.js";
 
 // Re-expose public functions on window for inline HTML event handlers (e.g. onclick="...")
 window.openAddRuleModal = openAddRuleModal;
@@ -145,6 +157,15 @@ window.switchSection = switchSection;
 window.loadNetworkQualityMetrics = loadNetworkQualityMetrics;
 window.copyRuleJson = copyRuleJson;
 window.copyCategoryJson = copyCategoryJson;
+window.loadTunnelsWorkspace = loadTunnelsWorkspace;
+window.openAddNodeModal = openAddNodeModal;
+window.openEditNodeModal = openEditNodeModal;
+window.refreshNodeItem = refreshNodeItem;
+window.deleteNodeItem = deleteNodeItem;
+window.openCreateTunnelModal = openCreateTunnelModal;
+window.triggerTunnelAction = triggerTunnelAction;
+window.runTunnelTest = runTunnelTest;
+window.useTunnelInPortRule = useTunnelInPortRule;
 window.toggleCategoryVisibility = toggleCategoryVisibility;
 window.deleteCategoryRules = (catKey) => deleteCategoryRules(catKey, fetchStatus);
 window.toggleRuleSelection = toggleRuleSelection;
@@ -422,6 +443,7 @@ async function initApp() {
     initTransportCapabilityTester();
     initLogs();
     initApiKeysManager();
+    initTunnelsSection();
 
 
     const btnDismissSyncError = document.getElementById("btnDismissSyncError");

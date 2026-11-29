@@ -457,6 +457,13 @@ def get_services_status() -> Dict[str, Any]:
     return status
 
 
+def invalidate_network_cache() -> None:
+    """Clears cached network interfaces & tunnel topology snapshot."""
+    with _NET_LOCK:
+        _NET_CACHE["data"] = None
+        _NET_CACHE["expires"] = 0
+
+
 def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[str, Any]:
     """
     Discovers all network interfaces, identifying server WAN IPs and all tunnel/virtual interfaces
@@ -591,6 +598,8 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
                 friendly_type = "AmneziaWG Tunnel"
             elif "wg" in lower_name or link_type == "wireguard":
                 friendly_type = "WireGuard Tunnel"
+            elif "tcptun" in lower_name:
+                friendly_type = "TCP-TUN Tunnel"
             elif "tun" in lower_name:
                 friendly_type = "L3 Tunnel"
             elif "tap" in lower_name:

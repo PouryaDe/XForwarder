@@ -1,0 +1,799 @@
+// ============================================================================
+// XForwarder Web UI - Multi-Node SSH & Tunnel Orchestration (Native ES Module)
+// ============================================================================
+
+import { API_BASE } from "./api.js";
+import { showToast, escapeHtml, askConfirm } from "./utils.js";
+import { t } from "./i18n.js";
+import { switchSection } from "./navigation.js";
+import { openAddRuleModal, prefillRuleModalFromTunnel } from "./rule_modal.js";
+
+let cachedNodes = [];
+let cachedTunnels = [];
+let cachedNodeErrors = {};
+let wizardProto = "ipip_fou";
+let wizardJobPollTimer = null;
+let editingNodeId = null;
+let recRequestSeq = 0;
+
+const PROTOCOL_META = {
+    ipip_fou: {
+        id: "ipip_fou",
+        nameKey: "tunnels.proto_ipip_name",
+        descKey: "tunnels.proto_ipip_desc",
+        badge: "28B Overhead · Fast",
+        transport: "UDP",
+    },
+    gre_fou: {
+        id: "gre_fou",
+        nameKey: "tunnels.proto_gre_name",
+        descKey: "tunnels.proto_gre_desc",
+        badge: "GRE Key · Spoof",
+        transport: "UDP",
+    },
+    esp_direct: {
+        id: "esp_direct",
+        nameKey: "tunnels.proto_esp_name",
+        descKey: "tunnels.proto_esp_desc",
+        badge: "IPsec XFRM · DSR",
+        transport: "ESP",
+    },
+    tcp_tun: {
+        id: "tcp_tun",
+        nameKey: "tunnels.proto_tcptun_name",
+        descKey: "tunnels.proto_tcptun_desc",
+        badge: "Multi-Stream TCP",
+        transport: "TCP",
+    },
+};
+
+function getNodeById(nodeId) {
+    return cachedNodes.find(n => n.id === nodeId) || null;
+}
+
+function getCapBadgeHtml(capStatus, label) {
+    const cls = capStatus === "ready" ? "cap-ready" : (capStatus === "needs_packages" ? "cap-pkg" : "cap-unsupported");
+    const title = capStatus === "ready"
+        ? t("tunnels.cap_ready", {}, "Ready")
+        : (capStatus === "needs_packages" ? t("tunnels.cap_pkg", {}, "Auto-installs packages") : t("tunnels.cap_unsupported", {}, "Unsupported"));
+    return `<span class="node-cap-chip ${cls}" title="${escapeHtml(title)}">${escapeHtml(label)}</span>`;
+}
+
+export async function loadTunnelsWorkspace(showFeedback = false) {
+    const nodesGrid = document.getElementById("nodesGrid");
+    const tunnelsGrid = document.getElementById("tunnelsGrid");
+    if (nodesGrid && cachedNodes.length === 0) {
+        nodesGrid.innerHTML = `<div class="tunnels-loading-state">${escapeHtml(t("tunnels.loading", {}, "Scanning servers and tunnels..."))}</div>`;
+    }
+    try {
+        const res = await fetch(`${API_BASE}/tunnels`, { headers: { "Accept": "application/json" } });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            throw new Error(data.error || "Failed to load nodes and tunnels");
+        }
+        cachedNodes = Array.isArray(data.nodes) ? data.nodes : [];
+        cachedTunnels = Array.isArray(data.tunnels) ? data.tunnels : [];
+        cachedNodeErrors = data.node_errors || {};
+
+        renderNodesGrid();
+        renderTunnelsGrid();
+        updateTunnelsSummaryBadges();
+        if (showFeedback) {
+            showToast(t("tunnels.refreshed", { count: cachedTunnels.length }, `Synced ${cachedNodes.length} server(s) & ${cachedTunnels.length} tunnel(s)`), "success");
+        }
+    } catch (e) {
+        if (tunnelsGrid) {
+            tunnelsGrid.innerHTML = `<div class="empty-state"><p>${escapeHtml(e.message)}</p></div>`;
+        }
+        if (showFeedback) showToast(e.message, "error");
+    }
+}
+
+function updateTunnelsSummaryBadges() {
+    const elNodes = document.getElementById("tunnelsNodesCount");
+    const elActive = document.getElementById("tunnelsActiveCount");
+    const elNavBadge = document.getElementById("navTunnelsCount");
+    const upCount = cachedTunnels.filter(x => x.status === "up").length;
+    if (elNodes) elNodes.textContent = String(cachedNodes.length);
+    if (elActive) elActive.textContent = `${upCount}/${cachedTunnels.length}`;
+    if (elNavBadge) elNavBadge.textContent = String(cachedTunnels.length);
+}
+
+function renderNodesGrid() {
+    const grid = document.getElementById("nodesGrid");
+    if (!grid) return;
+    if (cachedNodes.length === 0) {
+        grid.innerHTML = `<div class="empty-state">${escapeHtml(t("nodes.empty", {}, "No servers found"))}</div>`;
+        return;
+    }
+
+    grid.innerHTML = cachedNodes.map(node => {
+        const prof = node.profile || {};
+        const caps = prof.capabilities || {};
+        const ramText = prof.ram_mb ? (prof.ram_mb >= 1024 ? `${(prof.ram_mb / 1024).toFixed(1)} GB` : `${prof.ram_mb} MB`) : "--";
+        const cpuText = prof.cpu_cores ? `${prof.cpu_cores} vCPU` : "--";
+        const mtuText = prof.wan_mtu ? `MTU ${prof.wan_mtu}` : "";
+        const isOnline = node.status === "online";
+        const errMsg = cachedNodeErrors[node.id] || node.last_error || "";
+        const authBadge = node.is_primary
+            ? t("nodes.badge_local", {}, "LOCAL HOST")
+            : (node.key_enrolled ? t("nodes.badge_key", {}, "SSH Key") : t("nodes.badge_pwd", {}, "Password"));
+
+        return `
+        <div class="node-card ${node.is_primary ? "is-primary" : ""} ${isOnline ? "is-online" : "is-offline"}">
+            <div class="node-card-head">
+                <div class="node-title-wrap">
+                    <span class="node-status-dot ${isOnline ? "dot-up" : "dot-down"}"></span>
+                    <div>
+                        <div class="node-name">${escapeHtml(node.label || node.host)}</div>
+                        <div class="node-host font-mono ltr-mono">${escapeHtml(node.username || "root")}@${escapeHtml(node.host)}:${node.port || 22}</div>
+                    </div>
+                </div>
+                <span class="node-auth-badge">${escapeHtml(authBadge)}</span>
+            </div>
+            <div class="node-specs-row font-mono ltr-mono">
+                <span>${escapeHtml(cpuText)}</span>
+                <span>&middot;</span>
+                <span>${escapeHtml(ramText)}</span>
+                ${mtuText ? `<span>&middot;</span><span>${escapeHtml(mtuText)}</span>` : ""}
+                ${prof.virt && prof.virt !== "none" ? `<span>&middot;</span><span>${escapeHtml(prof.virt)}</span>` : ""}
+            </div>
+            <div class="node-os-line">${escapeHtml(prof.os_pretty || (isOnline ? "Linux" : t("nodes.offline_label", {}, "Unreachable")))}</div>
+            ${errMsg ? `<div class="node-err-banner">${escapeHtml(errMsg)}</div>` : ""}
+            <div class="node-caps-row">
+                ${getCapBadgeHtml(caps.ipip_fou, "IPIP-FOU")}
+                ${getCapBadgeHtml(caps.gre_fou, "GRE-FOU")}
+                ${getCapBadgeHtml(caps.esp_direct, "ESP")}
+                ${getCapBadgeHtml(caps.tcp_tun, "TCP-TUN")}
+            </div>
+            <div class="node-card-actions">
+                <button type="button" class="btn btn-secondary btn-xs" onclick="window.refreshNodeItem('${escapeHtml(node.id)}')" title="${escapeHtml(t("nodes.refresh", {}, "Refresh"))}">
+                    ${escapeHtml(t("nodes.refresh", {}, "Refresh"))}
+                </button>
+                ${!node.is_primary ? `
+                    <button type="button" class="btn btn-secondary btn-xs" onclick="window.openEditNodeModal('${escapeHtml(node.id)}')">${escapeHtml(t("nodes.edit", {}, "Edit"))}</button>
+                    <button type="button" class="btn btn-danger-soft btn-xs" onclick="window.deleteNodeItem('${escapeHtml(node.id)}')">${escapeHtml(t("nodes.remove", {}, "Remove"))}</button>
+                ` : `
+                    <button type="button" class="btn btn-primary btn-xs" onclick="window.openAddNodeModal()">+ ${escapeHtml(t("nodes.add_remote_short", {}, "Add Remote"))}</button>
+                `}
+            </div>
+        </div>`;
+    }).join("");
+}
+
+function renderTunnelsGrid() {
+    const grid = document.getElementById("tunnelsGrid");
+    if (!grid) return;
+
+    if (cachedTunnels.length === 0) {
+        grid.innerHTML = `
+        <div class="tunnels-empty-card">
+            <div class="empty-title">${escapeHtml(t("tunnels.empty_title", {}, "No tunnels active or discovered yet"))}</div>
+            <div class="empty-desc">${escapeHtml(t("tunnels.empty_desc", {}, "Add a remote server via SSH and create a tunnel, or click Scan if you already installed one via CLI."))}</div>
+            <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:14px;">
+                <button type="button" class="btn btn-secondary" onclick="window.openAddNodeModal()">${escapeHtml(t("nodes.add_btn", {}, "+ Add Server Node"))}</button>
+                <button type="button" class="btn btn-primary" onclick="window.openCreateTunnelModal()">${escapeHtml(t("tunnels.create_btn", {}, "+ Create Tunnel"))}</button>
+            </div>
+        </div>`;
+        return;
+    }
+
+    grid.innerHTML = cachedTunnels.map((tun, idx) => {
+        const ir = tun.iran;
+        const kh = tun.kharej;
+        const statusCls = tun.status === "up" ? "badge-up" : (tun.status === "degraded" ? "badge-warn" : "badge-down");
+        const statusLabel = tun.status === "up" ? "UP" : (tun.status === "degraded" ? "DEGRADED" : "DOWN");
+        const sourceLabel = tun.source === "managed"
+            ? t("tunnels.src_panel", {}, "Panel")
+            : t("tunnels.src_discovered", {}, "Discovered");
+        const protoName = PROTOCOL_META[tun.protocol]?.transport || "";
+        const portBadge = tun.port && tun.protocol !== "esp_direct" ? `${protoName}:${tun.port}` : protoName;
+
+        const irLabel = ir ? (getNodeById(ir.node_id)?.label || ir.node_label || ir.node_id) : t("tunnels.unpaired_side", {}, "External / Unpaired");
+        const khLabel = kh ? (getNodeById(kh.node_id)?.label || kh.node_label || kh.node_id) : t("tunnels.unpaired_side", {}, "External / Unpaired");
+
+        const irIp = ir ? (ir.local_tun || "").split("/")[0] : (kh?.remote_tun || "--");
+        const khIp = kh ? (kh.local_tun || "").split("/")[0] : (ir?.remote_tun || "--");
+
+        return `
+        <div class="tunnel-pair-card" data-tunnel-idx="${idx}">
+            <div class="tunnel-pair-head">
+                <div class="tunnel-pair-title-group">
+                    <span class="tunnel-proto-tag">${escapeHtml(tun.protocol_name || tun.protocol)}</span>
+                    <strong class="tunnel-pair-label">${escapeHtml(tun.label || "")}</strong>
+                    <span class="tunnel-source-tag ${tun.source === "managed" ? "src-managed" : "src-discovered"}">${escapeHtml(sourceLabel)}</span>
+                </div>
+                <div class="tunnel-pair-badges">
+                    <span class="tunnel-meta-pill font-mono ltr-mono">${escapeHtml(portBadge)} &middot; MTU ${escapeHtml(String(tun.mtu || "--"))}</span>
+                    <span class="tunnel-state-pill ${statusCls}">${escapeHtml(statusLabel)}</span>
+                </div>
+            </div>
+
+            <div class="tunnel-link-visual">
+                <div class="tunnel-ep-box">
+                    <div class="ep-role">${escapeHtml(t("tunnels.role_iran", {}, "Iran / Relay"))}</div>
+                    <div class="ep-node">${escapeHtml(irLabel)}</div>
+                    <div class="ep-iface font-mono ltr-mono">${escapeHtml(ir ? ir.ifname : "--")} &middot; ${escapeHtml(irIp)}</div>
+                </div>
+                <div class="tunnel-link-bridge">
+                    <div class="bridge-line"></div>
+                    <span class="bridge-tag font-mono ltr-mono">${escapeHtml(tun.subnet_prefix ? `${tun.subnet_prefix}.0/30` : "--")}</span>
+                </div>
+                <div class="tunnel-ep-box">
+                    <div class="ep-role">${escapeHtml(t("tunnels.role_kharej", {}, "Kharej / Exit"))}</div>
+                    <div class="ep-node">${escapeHtml(khLabel)}</div>
+                    <div class="ep-iface font-mono ltr-mono">${escapeHtml(kh ? kh.ifname : "--")} &middot; ${escapeHtml(khIp)}</div>
+                </div>
+            </div>
+
+            <div class="tunnel-pair-actions">
+                <button type="button" class="btn btn-primary btn-xs" onclick="window.runTunnelTest(${idx})">${escapeHtml(t("tunnels.btn_test", {}, "Test Tunnel"))}</button>
+                ${ir ? `<button type="button" class="btn btn-secondary btn-xs" onclick="window.useTunnelInPortRule(${idx})">${escapeHtml(t("tunnels.btn_use_rule", {}, "Use in Port Rule"))}</button>` : ""}
+                <button type="button" class="btn btn-secondary btn-xs" onclick="window.triggerTunnelAction(${idx}, 'restart')">${escapeHtml(t("tunnels.btn_restart", {}, "Restart"))}</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="window.triggerTunnelAction(${idx}, 'optimize')">${escapeHtml(t("tunnels.btn_optimize", {}, "Optimize"))}</button>
+                <button type="button" class="btn btn-danger-soft btn-xs" onclick="window.triggerTunnelAction(${idx}, 'delete')">${escapeHtml(t("tunnels.btn_delete", {}, "Delete"))}</button>
+            </div>
+        </div>`;
+    }).join("");
+}
+
+// ── Node Modal Management ───────────────────────────────────────────────────
+
+export function openAddNodeModal() {
+    editingNodeId = null;
+    const modal = document.getElementById("nodeModal");
+    const form = document.getElementById("nodeForm");
+    if (!modal || !form) return;
+    form.reset();
+    document.getElementById("nodeModalTitle").textContent = t("nodes.modal_add_title", {}, "Add Remote Server (SSH)");
+    document.getElementById("nodePort").value = "22";
+    document.getElementById("nodeUsername").value = "root";
+    document.getElementById("nodeAuthMode").value = "password";
+    document.getElementById("nodeKeepPassword").checked = false;
+    document.getElementById("nodeRoleHint").value = "auto";
+    document.getElementById("nodeTestPreview").style.display = "none";
+    document.getElementById("nodeModalError").style.display = "none";
+    syncNodeAuthVisibility();
+    modal.classList.add("show");
+}
+
+export function openEditNodeModal(nodeId) {
+    const node = getNodeById(nodeId);
+    if (!node || node.is_primary) return;
+    editingNodeId = nodeId;
+    const modal = document.getElementById("nodeModal");
+    const form = document.getElementById("nodeForm");
+    if (!modal || !form) return;
+    form.reset();
+    document.getElementById("nodeModalTitle").textContent = t("nodes.modal_edit_title", {}, "Edit Remote Server");
+    document.getElementById("nodeLabel").value = node.label || "";
+    document.getElementById("nodeHost").value = node.host || "";
+    document.getElementById("nodePort").value = String(node.port || 22);
+    document.getElementById("nodeUsername").value = node.username || "root";
+    document.getElementById("nodeKeepPassword").checked = Boolean(node.keep_password);
+    document.getElementById("nodeRoleHint").value = node.role_hint || "auto";
+    document.getElementById("nodeTestPreview").style.display = "none";
+    document.getElementById("nodeModalError").style.display = "none";
+    syncNodeAuthVisibility();
+    modal.classList.add("show");
+}
+
+export function closeNodeModal() {
+    document.getElementById("nodeModal")?.classList.remove("show");
+}
+
+function syncNodeAuthVisibility() {
+    const mode = document.getElementById("nodeAuthMode")?.value || "password";
+    const pwdGroup = document.getElementById("nodePasswordGroup");
+    const keyGroup = document.getElementById("nodePrivateKeyGroup");
+    if (pwdGroup) pwdGroup.style.display = mode === "password" ? "block" : "none";
+    if (keyGroup) keyGroup.style.display = mode === "key" ? "block" : "none";
+}
+
+function collectNodeFormPayload() {
+    const authMode = document.getElementById("nodeAuthMode")?.value || "password";
+    const payload = {
+        label: (document.getElementById("nodeLabel")?.value || "").trim(),
+        host: (document.getElementById("nodeHost")?.value || "").trim(),
+        port: parseInt(document.getElementById("nodePort")?.value || "22", 10),
+        username: (document.getElementById("nodeUsername")?.value || "root").trim(),
+        auth_mode: authMode,
+        keep_password: Boolean(document.getElementById("nodeKeepPassword")?.checked),
+        role_hint: document.getElementById("nodeRoleHint")?.value || "auto",
+    };
+    const pwd = document.getElementById("nodePassword")?.value || "";
+    const pkey = document.getElementById("nodePrivateKey")?.value || "";
+    if (authMode === "password" && pwd) payload.password = pwd;
+    if (authMode === "key" && pkey) payload.private_key = pkey;
+    return payload;
+}
+
+async function handleTestNodeConnection() {
+    const errBox = document.getElementById("nodeModalError");
+    const preview = document.getElementById("nodeTestPreview");
+    const btn = document.getElementById("btnTestNodeSsh");
+    if (errBox) errBox.style.display = "none";
+    if (preview) preview.style.display = "none";
+
+    const payload = collectNodeFormPayload();
+    if (!payload.label) payload.label = payload.host || "Test Node";
+    if (btn) btn.disabled = true;
+
+    try {
+        const res = await fetch(`${API_BASE}/nodes/test`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            throw new Error(data.error || "SSH test failed");
+        }
+        const prof = data.profile || {};
+        const caps = prof.capabilities || {};
+        const ramGb = prof.ram_mb ? `${(prof.ram_mb / 1024).toFixed(1)} GB` : "--";
+        if (preview) {
+            preview.style.display = "block";
+            preview.innerHTML = `
+                <div class="node-preview-ok">${escapeHtml(t("nodes.test_success", {}, "SSH Connected & Verified"))}</div>
+                <div class="node-preview-grid font-mono ltr-mono">
+                    <span>${escapeHtml(prof.os_pretty || "Linux")}</span>
+                    <span>${escapeHtml(String(prof.cpu_cores || 1))} vCPU &middot; ${escapeHtml(ramGb)}</span>
+                    <span>WAN: ${escapeHtml(prof.wan_iface || "eth0")} (MTU ${escapeHtml(String(prof.wan_mtu || 1500))})</span>
+                    <span>Virt: ${escapeHtml(prof.virt || "none")}</span>
+                </div>
+                <div class="node-caps-row" style="margin-top:8px;">
+                    ${getCapBadgeHtml(caps.ipip_fou, "IPIP-FOU")}
+                    ${getCapBadgeHtml(caps.gre_fou, "GRE-FOU")}
+                    ${getCapBadgeHtml(caps.esp_direct, "ESP")}
+                    ${getCapBadgeHtml(caps.tcp_tun, "TCP-TUN")}
+                </div>
+            `;
+        }
+    } catch (e) {
+        if (errBox) {
+            errBox.textContent = e.message;
+            errBox.style.display = "block";
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function handleSaveNodeForm(e) {
+    e.preventDefault();
+    const errBox = document.getElementById("nodeModalError");
+    const btn = document.getElementById("btnSaveNode");
+    if (errBox) errBox.style.display = "none";
+    if (btn) btn.disabled = true;
+
+    const payload = collectNodeFormPayload();
+    try {
+        const url = editingNodeId ? `${API_BASE}/nodes/${encodeURIComponent(editingNodeId)}` : `${API_BASE}/nodes`;
+        const method = editingNodeId ? "PATCH" : "POST";
+        const res = await fetch(url, {
+            method,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            throw new Error(data.error || "Failed to save node");
+        }
+        closeNodeModal();
+        showToast(t("nodes.saved", {}, "Server node connected and saved"), "success");
+        if (data.warning) showToast(data.warning, "warning");
+        await loadTunnelsWorkspace(false);
+    } catch (e) {
+        if (errBox) {
+            errBox.textContent = e.message;
+            errBox.style.display = "block";
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+export async function refreshNodeItem(nodeId) {
+    showToast(t("nodes.refreshing", {}, "Checking SSH & hardware specs..."), "info");
+    try {
+        const res = await fetch(`${API_BASE}/nodes/${encodeURIComponent(nodeId)}/refresh`, { method: "POST" });
+        const data = await res.json();
+        if (!data.ok) {
+            showToast(data.error || "Node unreachable", "warning");
+        } else {
+            showToast(t("nodes.refreshed", {}, "Node status updated"), "success");
+        }
+        await loadTunnelsWorkspace(false);
+    } catch (e) {
+        showToast(e.message, "error");
+    }
+}
+
+export async function deleteNodeItem(nodeId) {
+    const node = getNodeById(nodeId);
+    const ok = await askConfirm({
+        title: t("nodes.delete_title", {}, "Remove Server Node?"),
+        message: t("nodes.delete_msg", { name: node?.label || nodeId }, `Remove '${node?.label || nodeId}' from XForwarder? Existing tunnels on that server will remain running until uninstalled.`),
+        confirmText: t("nodes.remove", {}, "Remove"),
+        danger: true,
+    });
+    if (!ok) return;
+    try {
+        const res = await fetch(`${API_BASE}/nodes/${encodeURIComponent(nodeId)}`, { method: "DELETE" });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || "Delete failed");
+        showToast(t("nodes.deleted", {}, "Server node removed"), "success");
+        await loadTunnelsWorkspace(false);
+    } catch (e) {
+        showToast(e.message, "error");
+    }
+}
+
+// ── Create Tunnel Wizard Modal ──────────────────────────────────────────────
+
+export function openCreateTunnelModal() {
+    if (cachedNodes.length < 2) {
+        showToast(t("tunnels.need_remote_node", {}, "Add at least one remote SSH server node first."), "warning");
+        openAddNodeModal();
+        return;
+    }
+    const modal = document.getElementById("tunnelWizardModal");
+    if (!modal) return;
+
+    const selIr = document.getElementById("wizIranNode");
+    const selKh = document.getElementById("wizKharejNode");
+    const optsHtml = cachedNodes.map(n =>
+        `<option value="${escapeHtml(n.id)}">${escapeHtml(n.label)} (${escapeHtml(n.host)})</option>`
+    ).join("");
+    if (selIr) {
+        selIr.innerHTML = optsHtml;
+        selIr.value = cachedNodes[0].id;
+    }
+    if (selKh) {
+        selKh.innerHTML = optsHtml;
+        const remote = cachedNodes.find(n => !n.is_primary) || cachedNodes[1];
+        if (remote) selKh.value = remote.id;
+    }
+
+    document.getElementById("wizFormPane").style.display = "block";
+    document.getElementById("wizProgressPane").style.display = "none";
+    document.getElementById("wizErrorBox").style.display = "none";
+    document.getElementById("wizLabel").value = "";
+    selectWizardProtocol("ipip_fou");
+    modal.classList.add("show");
+}
+
+export function closeTunnelWizardModal() {
+    if (wizardJobPollTimer) {
+        clearTimeout(wizardJobPollTimer);
+        wizardJobPollTimer = null;
+    }
+    document.getElementById("tunnelWizardModal")?.classList.remove("show");
+}
+
+export function selectWizardProtocol(proto) {
+    if (!PROTOCOL_META[proto]) return;
+    wizardProto = proto;
+    document.querySelectorAll(".wiz-proto-card").forEach(card => {
+        card.classList.toggle("active", card.getAttribute("data-proto") === proto);
+    });
+    const isGre = proto === "gre_fou";
+    const isEsp = proto === "esp_direct";
+    const isTcp = proto === "tcp_tun";
+    const isFou = proto === "gre_fou" || proto === "ipip_fou";
+
+    document.getElementById("wizPortGroup").style.display = isEsp ? "none" : "block";
+    document.getElementById("wizGreKeyGroup").style.display = isGre ? "block" : "none";
+    document.getElementById("wizSpoofGroup").style.display = isFou ? "grid" : "none";
+    document.getElementById("wizEspModeGroup").style.display = isEsp ? "block" : "none";
+    document.getElementById("wizTcpTunGroup").style.display = isTcp ? "grid" : "none";
+    document.getElementById("wizPskGroup").style.display = (isEsp || isTcp) ? "block" : "none";
+    refreshTunnelRecommendation();
+}
+
+async function refreshTunnelRecommendation() {
+    const iranId = document.getElementById("wizIranNode")?.value || "";
+    const kharejId = document.getElementById("wizKharejNode")?.value || "";
+    const warnBox = document.getElementById("wizAdvisoryBox");
+    const btnDeploy = document.getElementById("btnWizDeploy");
+    if (!iranId || !kharejId) return;
+
+    const existingEndpoints = [];
+    cachedTunnels.forEach(pair => {
+        if (pair.iran) existingEndpoints.push(pair.iran);
+        if (pair.kharej) existingEndpoints.push(pair.kharej);
+    });
+    const seq = ++recRequestSeq;
+
+    try {
+        const res = await fetch(`${API_BASE}/tunnels/recommend`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                protocol: wizardProto,
+                iran_node_id: iranId,
+                kharej_node_id: kharejId,
+                existing_endpoints: existingEndpoints,
+            }),
+        });
+        const data = await res.json();
+        if (seq !== recRequestSeq || !res.ok || !data.ok) return;
+        const rec = data.recommendation || {};
+
+        document.getElementById("wizTunnelId").value = String(rec.tunnel_id || 1);
+        document.getElementById("wizSubnet").value = rec.subnet_prefix || "";
+        document.getElementById("wizMtu").value = String(rec.mtu || 1400);
+        document.getElementById("wizIranIp").value = rec.iran_public_ip || "";
+        document.getElementById("wizKharejIp").value = rec.kharej_public_ip || "";
+        if (rec.port) document.getElementById("wizPort").value = String(rec.port);
+        if (rec.gre_key) document.getElementById("wizGreKey").value = String(rec.gre_key);
+        if (rec.psk) document.getElementById("wizPsk").value = rec.psk;
+        if (rec.mode) document.getElementById("wizEspMode").value = rec.mode;
+        if (rec.streams) document.getElementById("wizStreams").value = String(rec.streams);
+        if (rec.race) document.getElementById("wizRace").value = String(rec.race);
+        if (rec.race_small) document.getElementById("wizRaceSmall").value = String(rec.race_small);
+
+        const bn = rec.bottleneck || {};
+        const hwInfo = document.getElementById("wizHardwareSummary");
+        if (hwInfo) {
+            hwInfo.textContent = t(
+                "tunnels.hw_tuned_note",
+                { cores: bn.min_cpu_cores || 1, ram: bn.min_ram_mb || 1024, mtu: rec.mtu || 1400 },
+                `Auto-tuned for bottleneck (${bn.min_cpu_cores || 1} vCPU · ${bn.min_ram_mb || 1024} MB RAM · MTU ${rec.mtu || 1400})`
+            );
+        }
+
+        const blocks = rec.blocking_errors || [];
+        const warns = rec.warnings || [];
+        if (warnBox) {
+            if (blocks.length > 0 || warns.length > 0) {
+                warnBox.style.display = "block";
+                warnBox.className = `wiz-advisory-box ${blocks.length > 0 ? "is-error" : "is-warn"}`;
+                warnBox.innerHTML = [...blocks, ...warns].map(m => `<div>&bull; ${escapeHtml(m)}</div>`).join("");
+            } else {
+                warnBox.style.display = "none";
+            }
+        }
+        if (btnDeploy) btnDeploy.disabled = blocks.length > 0;
+    } catch (_) { }
+}
+
+async function handleDeployTunnelSubmit(e) {
+    e.preventDefault();
+    const errBox = document.getElementById("wizErrorBox");
+    if (errBox) errBox.style.display = "none";
+
+    const iranId = document.getElementById("wizIranNode")?.value || "";
+    const kharejId = document.getElementById("wizKharejNode")?.value || "";
+    if (!iranId || !kharejId || iranId === kharejId) {
+        if (errBox) {
+            errBox.textContent = "Source (Iran) and Destination (Kharej) servers must be different.";
+            errBox.style.display = "block";
+        }
+        return;
+    }
+
+    const payload = {
+        label: (document.getElementById("wizLabel")?.value || "").trim(),
+        protocol: wizardProto,
+        iran_node_id: iranId,
+        kharej_node_id: kharejId,
+        tunnel_id: parseInt(document.getElementById("wizTunnelId")?.value || "1", 10),
+        iran_public_ip: (document.getElementById("wizIranIp")?.value || "").trim(),
+        kharej_public_ip: (document.getElementById("wizKharejIp")?.value || "").trim(),
+        subnet_prefix: (document.getElementById("wizSubnet")?.value || "").trim(),
+        mtu: parseInt(document.getElementById("wizMtu")?.value || "1400", 10),
+        port: parseInt(document.getElementById("wizPort")?.value || "1194", 10),
+        gre_key: parseInt(document.getElementById("wizGreKey")?.value || "1", 10),
+        local_spoof: (document.getElementById("wizLocalSpoof")?.value || "").trim(),
+        remote_spoof: (document.getElementById("wizRemoteSpoof")?.value || "").trim(),
+        mode: document.getElementById("wizEspMode")?.value || "xforwarder",
+        psk: (document.getElementById("wizPsk")?.value || "").trim(),
+        streams: parseInt(document.getElementById("wizStreams")?.value || "6", 10),
+        race: parseInt(document.getElementById("wizRace")?.value || "2", 10),
+        race_small: parseInt(document.getElementById("wizRaceSmall")?.value || "3", 10),
+    };
+
+    try {
+        const res = await fetch(`${API_BASE}/tunnels`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            throw new Error(data.error || "Failed to start tunnel deployment");
+        }
+        document.getElementById("wizFormPane").style.display = "none";
+        document.getElementById("wizProgressPane").style.display = "block";
+        document.getElementById("btnWizDone").style.display = "none";
+        pollTunnelDeploymentJob(data.job_id);
+    } catch (err) {
+        if (errBox) {
+            errBox.textContent = err.message;
+            errBox.style.display = "block";
+        }
+    }
+}
+
+async function pollTunnelDeploymentJob(jobId) {
+    const stepEl = document.getElementById("wizJobStep");
+    const logEl = document.getElementById("wizJobLogs");
+    const doneBtn = document.getElementById("btnWizDone");
+
+    try {
+        const res = await fetch(`${API_BASE}/tunnels/jobs/${encodeURIComponent(jobId)}`);
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || "Job lookup failed");
+        const job = data.job;
+
+        if (stepEl) {
+            stepEl.textContent = job.status === "succeeded"
+                ? t("tunnels.job_done", {}, "Tunnel Pair Active & Verified")
+                : (job.status === "failed" ? `${t("tunnels.job_failed", {}, "Deployment Failed")}: ${job.error}` : `${t("tunnels.job_running", {}, "Deploying")}: ${job.step}`);
+            stepEl.className = `wiz-job-status ${job.status === "succeeded" ? "is-ok" : (job.status === "failed" ? "is-err" : "is-run")}`;
+        }
+        if (logEl) {
+            logEl.innerHTML = (job.logs || []).map(l => `<div>&rsaquo; ${escapeHtml(l.msg)}</div>`).join("");
+            logEl.scrollTop = logEl.scrollHeight;
+        }
+
+        if (job.status === "running") {
+            wizardJobPollTimer = setTimeout(() => pollTunnelDeploymentJob(jobId), 900);
+        } else {
+            if (doneBtn) doneBtn.style.display = "inline-flex";
+            await loadTunnelsWorkspace(false);
+        }
+    } catch (e) {
+        if (stepEl) {
+            stepEl.textContent = e.message;
+            stepEl.className = "wiz-job-status is-err";
+        }
+        if (doneBtn) doneBtn.style.display = "inline-flex";
+    }
+}
+
+// ── Tunnel Actions & End-to-End Testing ─────────────────────────────────────
+
+export async function triggerTunnelAction(idx, action) {
+    const tun = cachedTunnels[idx];
+    if (!tun) return;
+    if (action === "delete") {
+        const ok = await askConfirm({
+            title: t("tunnels.delete_title", {}, "Delete Tunnel?"),
+            message: t("tunnels.delete_msg", { label: tun.label }, `This will stop and uninstall '${tun.label}' from its endpoint server(s).`),
+            confirmText: t("tunnels.btn_delete", {}, "Delete"),
+            danger: true,
+        });
+        if (!ok) return;
+    }
+
+    showToast(t("tunnels.action_running", { action }, `Running '${action}'...`), "info");
+    try {
+        const res = await fetch(`${API_BASE}/tunnels/action`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                action,
+                pair_id: tun.pair_id,
+                protocol: tun.protocol,
+                iran: tun.iran ? { node_id: tun.iran.node_id, id: tun.iran.id } : null,
+                kharej: tun.kharej ? { node_id: tun.kharej.node_id, id: tun.kharej.id } : null,
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || "Tunnel action failed");
+        showToast(t("tunnels.action_done", { action }, `Tunnel '${action}' completed`), "success");
+        await loadTunnelsWorkspace(false);
+    } catch (e) {
+        showToast(e.message, "error");
+    }
+}
+
+export async function runTunnelTest(idx) {
+    const tun = cachedTunnels[idx];
+    if (!tun) return;
+    const modal = document.getElementById("tunnelTestModal");
+    const bodyEl = document.getElementById("tunnelTestBody");
+    const titleEl = document.getElementById("tunnelTestTitle");
+    if (!modal || !bodyEl) return;
+
+    if (titleEl) titleEl.textContent = `${t("tunnels.test_title", {}, "Tunnel Diagnostics")}: ${tun.label}`;
+    bodyEl.innerHTML = `<div class="tunnels-loading-state">${escapeHtml(t("tunnels.testing_msg", {}, "Testing systemd units, kernel handshake, ICMP burst & PMTU..."))}</div>`;
+    modal.classList.add("show");
+
+    try {
+        const res = await fetch(`${API_BASE}/tunnels/test`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                protocol: tun.protocol,
+                iran: tun.iran,
+                kharej: tun.kharej,
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || "Test failed");
+
+        const checksHtml = (data.checks || []).map(c => {
+            if (c.error) {
+                return `<div class="tun-check-card is-fail"><strong>${escapeHtml(c.side)}</strong>: ${escapeHtml(c.error)}</div>`;
+            }
+            const lat = c.latency_ms !== null && c.latency_ms !== undefined ? `${c.latency_ms} ms` : "--";
+            const jit = c.jitter_ms !== null && c.jitter_ms !== undefined ? `${c.jitter_ms} ms` : "--";
+            return `
+            <div class="tun-check-card ${c.ok ? "is-ok" : "is-fail"}">
+                <div class="tun-check-head">
+                    <strong>${escapeHtml(c.side)} (${escapeHtml(c.ifname)})</strong>
+                    <span class="tunnel-state-pill ${c.ok ? "badge-up" : "badge-down"}">${c.ok ? "HEALTHY" : "ISSUE"}</span>
+                </div>
+                <div class="tun-check-metrics font-mono ltr-mono">
+                    <span>Service: ${c.service_active ? "OK" : "DOWN"}</span>
+                    <span>Link: ${c.link_up ? "UP" : "DOWN"}</span>
+                    <span>Handshake: ${c.protocol_ready ? "OK" : "FAIL"}</span>
+                    <span>PMTU ${c.mtu}: ${c.pmtu_ok ? "OK" : "DROP"}</span>
+                    <span>RTT: ${escapeHtml(lat)}</span>
+                    <span>Jitter: ${escapeHtml(jit)}</span>
+                    <span>Loss: ${escapeHtml(String(c.loss_pct))}%</span>
+                </div>
+            </div>`;
+        }).join("");
+
+        const diagHtml = (data.diagnosis || []).length > 0
+            ? `<div class="tun-diag-box">${data.diagnosis.map(d => `<div>&bull; ${escapeHtml(d)}</div>`).join("")}</div>`
+            : `<div class="tun-diag-ok">${escapeHtml(t("tunnels.test_all_good", {}, "All control-plane, tunnel ICMP, and PMTU fragmentation checks passed."))}</div>`;
+
+        bodyEl.innerHTML = checksHtml + diagHtml;
+    } catch (e) {
+        bodyEl.innerHTML = `<div class="tun-diag-box">${escapeHtml(e.message)}</div>`;
+    }
+}
+
+export function closeTunnelTestModal() {
+    document.getElementById("tunnelTestModal")?.classList.remove("show");
+}
+
+export function useTunnelInPortRule(idx) {
+    const tun = cachedTunnels[idx];
+    if (!tun || !tun.iran) return;
+    const ir = tun.iran;
+    const targetIp = (ir.remote_tun || "").trim();
+    const isEsp = tun.protocol === "esp_direct";
+
+    switchSection("rules", { pushHistory: true });
+    openAddRuleModal();
+    prefillRuleModalFromTunnel({
+        type: isEsp ? "nftables_dsr_synack" : "nftables",
+        target: targetIp,
+        tunnel_iface: ir.ifname,
+        spoof_ip: isEsp ? (ir.local_real || "") : "",
+        comment: tun.label || `${tun.protocol} (${ir.ifname})`,
+    });
+}
+
+export function initTunnelsSection() {
+    document.getElementById("btnScanTunnels")?.addEventListener("click", () => loadTunnelsWorkspace(true));
+    document.getElementById("btnAddNode")?.addEventListener("click", openAddNodeModal);
+    document.getElementById("btnCreateTunnel")?.addEventListener("click", openCreateTunnelModal);
+
+    document.getElementById("btnCloseNodeModal")?.addEventListener("click", closeNodeModal);
+    document.getElementById("btnCancelNodeModal")?.addEventListener("click", closeNodeModal);
+    document.getElementById("nodeAuthMode")?.addEventListener("change", syncNodeAuthVisibility);
+    document.getElementById("btnTestNodeSsh")?.addEventListener("click", handleTestNodeConnection);
+    document.getElementById("nodeForm")?.addEventListener("submit", handleSaveNodeForm);
+
+    document.getElementById("btnCloseTunnelWizard")?.addEventListener("click", closeTunnelWizardModal);
+    document.getElementById("btnCancelTunnelWizard")?.addEventListener("click", closeTunnelWizardModal);
+    document.getElementById("btnWizDone")?.addEventListener("click", closeTunnelWizardModal);
+    document.getElementById("tunnelWizardForm")?.addEventListener("submit", handleDeployTunnelSubmit);
+    document.getElementById("wizIranNode")?.addEventListener("change", refreshTunnelRecommendation);
+    document.getElementById("wizKharejNode")?.addEventListener("change", refreshTunnelRecommendation);
+
+    document.querySelectorAll(".wiz-proto-card").forEach(card => {
+        card.addEventListener("click", () => selectWizardProtocol(card.getAttribute("data-proto")));
+    });
+
+    document.getElementById("btnCloseTunnelTest")?.addEventListener("click", closeTunnelTestModal);
+    document.getElementById("btnDoneTunnelTest")?.addEventListener("click", closeTunnelTestModal);
+}

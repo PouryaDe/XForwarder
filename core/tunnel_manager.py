@@ -1,0 +1,638 @@
+#!/usr/bin/env python3
+"""
+XForwarder - Multi-Node Tunnel Lifecycle Orchestration & Diagnostics
+Validates tunnel specifications, executes two-sided atomic deployments with
+automatic rollback, manages lifecycle actions, and runs ICMP/PMTU diagnostics.
+"""
+
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shlex
+import threading
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+try:
+    from core.ssh_nodes import (
+        BASE_DIR,
+        PRIMARY_NODE_ID,
+        _atomic_write_json,
+        _get_storage_dir,
+        run_node_command,
+        sync_directory_to_node,
+    )
+    from core.tunnel_discovery import (
+        TUNNEL_PROTOCOLS,
+        discover_all_tunnels as _discover_all_tunnels_impl,
+        discover_node_tunnels,
+        pair_discovered_tunnels,
+        parse_node_tunnels_output,
+        recommend_tunnel_params,
+    )
+except ImportError:
+    from ssh_nodes import (
+        BASE_DIR,
+        PRIMARY_NODE_ID,
+        _atomic_write_json,
+        _get_storage_dir,
+        run_node_command,
+        sync_directory_to_node,
+    )
+    from tunnel_discovery import (
+        TUNNEL_PROTOCOLS,
+        discover_all_tunnels as _discover_all_tunnels_impl,
+        discover_node_tunnels,
+        pair_discovered_tunnels,
+        parse_node_tunnels_output,
+        recommend_tunnel_params,
+    )
+
+
+_PSK_SAFE_REGEX = re.compile(r"^[a-zA-Z0-9_-]{4,64}$")
+_HEX_64_REGEX = re.compile(r"^[0-9a-fA-F]{64}$")
+_SUBNET_PREFIX_REGEX = re.compile(r"^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$")
+_IFACE_REGEX = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$")
+
+_TUNNELS_LOCK = threading.RLock()
+_JOBS_LOCK = threading.Lock()
+_JOBS: Dict[str, Dict[str, Any]] = {}
+_MAX_JOBS = 30
+
+
+def get_tunnels_file_path(path_override: Optional[str] = None) -> str:
+    """Returns path to managed tunnels.json metadata store."""
+    return path_override or os.path.join(_get_storage_dir(), "tunnels.json")
+
+
+def load_managed_tunnels(path_override: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Loads panel-managed tunnel pair metadata from disk."""
+    path = get_tunnels_file_path(path_override)
+    with _TUNNELS_LOCK:
+        if not os.path.isfile(path):
+            return []
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("tunnels"), list):
+                return [t for t in data["tunnels"] if isinstance(t, dict)]
+        except Exception:
+            pass
+    return []
+
+
+def save_managed_tunnels(tunnels: List[Dict[str, Any]], path_override: Optional[str] = None) -> bool:
+    """Atomically persists managed tunnel pair metadata."""
+    path = get_tunnels_file_path(path_override)
+    with _TUNNELS_LOCK:
+        return _atomic_write_json(path, {"schema_version": 1, "tunnels": tunnels})
+
+
+def discover_all_tunnels(
+    *,
+    nodes_path_override: Optional[str] = None,
+    tunnels_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Dict[str, Any]:
+    """Discovers and pairs tunnels across Primary and all remote nodes."""
+    return _discover_all_tunnels_impl(
+        lambda: load_managed_tunnels(tunnels_path_override),
+        nodes_path_override=nodes_path_override,
+        ssh_dir_override=ssh_dir_override,
+        runner=runner,
+    )
+
+
+def _invalidate_local_network_cache() -> None:
+    try:
+        from core.system_info import invalidate_network_cache
+        invalidate_network_cache()
+    except Exception:
+        try:
+            from system_info import invalidate_network_cache
+            invalidate_network_cache()
+        except Exception:
+            pass
+
+
+def _is_valid_ipv4(val: str) -> bool:
+    try:
+        ipaddress.IPv4Address(str(val or "").strip())
+        return True
+    except ValueError:
+        return False
+
+
+def _is_valid_subnet_prefix(val: str) -> bool:
+    m = _SUBNET_PREFIX_REGEX.fullmatch(str(val or "").strip())
+    return bool(m) and all(0 <= int(g) <= 255 for g in m.groups())
+
+
+def _resolve_local_tunnel_dir(protocol: str) -> str:
+    meta = TUNNEL_PROTOCOLS[protocol]
+    for root in (BASE_DIR, "/opt/xforwarder"):
+        cand = os.path.join(root, "tunnels", meta["dir"])
+        if os.path.isfile(os.path.join(cand, meta["script"])):
+            return cand
+    return os.path.join(BASE_DIR, "tunnels", meta["dir"])
+
+
+def _resolve_node_script_path(node_id: str, protocol: str) -> str:
+    meta = TUNNEL_PROTOCOLS[protocol]
+    if node_id == PRIMARY_NODE_ID:
+        return os.path.join(_resolve_local_tunnel_dir(protocol), meta["script"]).replace("\\", "/")
+    return f"/opt/xforwarder-tunnels/{meta['dir']}/{meta['script']}"
+
+
+def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]:
+    """Validates and normalizes a tunnel creation request payload."""
+    if not isinstance(raw, dict):
+        return False, "Request body must be a JSON object", {}
+    proto = str(raw.get("protocol", "") or "").strip()
+    if proto not in TUNNEL_PROTOCOLS:
+        return False, f"Unsupported protocol '{proto}'", {}
+    meta = TUNNEL_PROTOCOLS[proto]
+
+    iran_node_id = str(raw.get("iran_node_id", "") or "").strip()
+    kharej_node_id = str(raw.get("kharej_node_id", "") or "").strip()
+    if not iran_node_id or not kharej_node_id:
+        return False, "Both iran_node_id and kharej_node_id are required", {}
+    if iran_node_id == kharej_node_id:
+        return False, "Iran and Kharej nodes cannot be the same server", {}
+
+    if isinstance(raw.get("tunnel_id"), bool):
+        return False, "tunnel_id must be an integer between 1 and 254", {}
+    try:
+        tid = int(raw.get("tunnel_id", 1))
+    except (TypeError, ValueError):
+        return False, "tunnel_id must be an integer between 1 and 254", {}
+    if not (1 <= tid <= 254):
+        return False, "tunnel_id must be between 1 and 254", {}
+
+    iran_ip = str(raw.get("iran_public_ip", "") or "").strip()
+    kharej_ip = str(raw.get("kharej_public_ip", "") or "").strip()
+    if not _is_valid_ipv4(iran_ip) or not _is_valid_ipv4(kharej_ip):
+        return False, "Valid IPv4 addresses are required for both Iran and Kharej public IPs", {}
+    if iran_ip == kharej_ip:
+        return False, "Iran and Kharej public IPs cannot be identical", {}
+
+    subnet = str(raw.get("subnet_prefix", f"{meta['subnet_base']}.{tid}") or "").strip()
+    if not _is_valid_subnet_prefix(subnet):
+        return False, "subnet_prefix must be in X.X.X format (e.g. 10.81.1)", {}
+
+    try:
+        mtu = int(raw.get("mtu", meta["default_mtu"]))
+    except (TypeError, ValueError):
+        return False, "mtu must be a valid integer", {}
+    if not (meta["min_mtu"] <= mtu <= meta["max_mtu"]):
+        return False, f"mtu for {meta['name']} must be between {meta['min_mtu']} and {meta['max_mtu']}", {}
+
+    clean: Dict[str, Any] = {
+        "label": str(raw.get("label", "") or "").strip()[:64],
+        "protocol": proto,
+        "iran_node_id": iran_node_id,
+        "kharej_node_id": kharej_node_id,
+        "tunnel_id": tid,
+        "iran_public_ip": iran_ip,
+        "kharej_public_ip": kharej_ip,
+        "subnet_prefix": subnet,
+        "mtu": mtu,
+        "iran_wan_iface": str(raw.get("iran_wan_iface", "") or "").strip(),
+        "kharej_wan_iface": str(raw.get("kharej_wan_iface", "") or "").strip(),
+    }
+    for k in ("iran_wan_iface", "kharej_wan_iface"):
+        if clean[k] and not _IFACE_REGEX.fullmatch(clean[k]):
+            return False, f"Invalid interface name '{clean[k]}'", {}
+
+    if meta["uses_port"]:
+        try:
+            port = int(raw.get("port", meta["default_port"]))
+        except (TypeError, ValueError):
+            return False, "port must be an integer between 1 and 65535", {}
+        if not (1 <= port <= 65535):
+            return False, "port must be between 1 and 65535", {}
+        clean["port"] = port
+
+    if proto == "gre_fou":
+        try:
+            gkey = int(raw.get("gre_key", tid))
+        except (TypeError, ValueError):
+            return False, "gre_key must be a positive integer", {}
+        if not (1 <= gkey <= 4294967295):
+            return False, "gre_key must be between 1 and 4294967295", {}
+        clean["gre_key"] = gkey
+
+    if proto in ("gre_fou", "ipip_fou"):
+        ls = str(raw.get("local_spoof", "") or "").strip()
+        rs = str(raw.get("remote_spoof", "") or "").strip()
+        if ls and not _is_valid_ipv4(ls):
+            return False, "Invalid local_spoof IPv4", {}
+        if rs and not _is_valid_ipv4(rs):
+            return False, "Invalid remote_spoof IPv4", {}
+        clean["local_spoof"], clean["remote_spoof"] = ls, rs
+
+    if proto == "esp_direct":
+        mode = str(raw.get("mode", "xforwarder") or "xforwarder").strip().lower()
+        if mode not in ("xforwarder", "standalone"):
+            return False, "ESP-Direct mode must be 'xforwarder' or 'standalone'", {}
+        psk = str(raw.get("psk", "") or "").strip() or secrets.token_hex(32)
+        if not _HEX_64_REGEX.fullmatch(psk):
+            return False, "ESP-Direct PSK must be exactly 64 hex characters", {}
+        clean["mode"], clean["psk"] = mode, psk
+
+    if proto == "tcp_tun":
+        try:
+            streams = int(raw.get("streams", 6))
+            race = int(raw.get("race", 2))
+            race_small = int(raw.get("race_small", 3))
+        except (TypeError, ValueError):
+            return False, "streams, race, and race_small must be integers", {}
+        if not (1 <= streams <= 16) or not (1 <= race <= 4) or not (1 <= race_small <= 6):
+            return False, "Invalid TCP-TUN stream/race counts", {}
+        psk = str(raw.get("psk", "") or "").strip() or f"xfwd-{secrets.token_hex(8)}"
+        if not _PSK_SAFE_REGEX.fullmatch(psk):
+            return False, "TCP-TUN PSK must be 4-64 alphanumeric, '-' or '_' characters", {}
+        clean["streams"], clean["race"], clean["race_small"], clean["psk"] = streams, race, race_small, psk
+
+    return True, "", clean
+
+
+def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> str:
+    """Builds a shell-quoted non-interactive install command for one tunnel endpoint."""
+    proto = cfg["protocol"]
+    local_ip = cfg["iran_public_ip"] if role == "iran" else cfg["kharej_public_ip"]
+    remote_ip = cfg["kharej_public_ip"] if role == "iran" else cfg["iran_public_ip"]
+    wan = cfg.get("iran_wan_iface") if role == "iran" else cfg.get("kharej_wan_iface")
+
+    args = [
+        "bash", script_path, "--non-interactive", "--action", "install",
+        "--id", str(cfg["tunnel_id"]), "--role", role,
+        "--local-ip", local_ip, "--remote-ip", remote_ip,
+        "--subnet", cfg["subnet_prefix"], "--mtu", str(cfg["mtu"]),
+    ]
+    if wan:
+        args.extend(["--wan", wan])
+
+    if proto in ("gre_fou", "ipip_fou"):
+        args.extend(["--port", str(cfg["port"])])
+        if proto == "gre_fou":
+            args.extend(["--key", str(cfg["gre_key"])])
+        ls, rs = cfg.get("local_spoof", ""), cfg.get("remote_spoof", "")
+        if ls and rs:
+            args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
+    elif proto == "esp_direct":
+        args.extend(["--mode", cfg.get("mode", "xforwarder"), "--psk", cfg["psk"]])
+    elif proto == "tcp_tun":
+        args.extend([
+            "--port", str(cfg["port"]), "--streams", str(cfg["streams"]),
+            "--race", str(cfg["race"]), "--race-small", str(cfg["race_small"]), "--psk", cfg["psk"],
+        ])
+    return " ".join(shlex.quote(a) for a in args)
+
+
+def build_lifecycle_command(script_path: str, action: str, tunnel_id: int) -> str:
+    """Builds a shell-quoted non-interactive lifecycle command."""
+    return " ".join(shlex.quote(a) for a in ("bash", script_path, "--non-interactive", "--action", action, "--id", str(tunnel_id)))
+
+
+def _update_job(job_id: str, **updates: Any) -> None:
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return
+        for k, v in updates.items():
+            if k == "log" and isinstance(v, str):
+                job["logs"].append({"ts": round(time.time(), 2), "msg": v})
+            else:
+                job[k] = v
+
+
+def get_tunnel_job(job_id: str) -> Optional[Dict[str, Any]]:
+    """Returns a snapshot copy of an asynchronous tunnel deployment job."""
+    with _JOBS_LOCK:
+        j = _JOBS.get(job_id)
+        return json.loads(json.dumps(j)) if j else None
+
+
+def deploy_tunnel_pair_sync(
+    cfg: Dict[str, Any],
+    *,
+    job_id: Optional[str] = None,
+    nodes_path_override: Optional[str] = None,
+    tunnels_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """
+    Executes two-sided tunnel deployment (stage -> Kharej -> Iran -> verify)
+    with automatic rollback on Kharej if Iran installation fails.
+    """
+    proto = cfg["protocol"]
+    meta = TUNNEL_PROTOCOLS[proto]
+    iran_id, kharej_id, tid = cfg["iran_node_id"], cfg["kharej_node_id"], cfg["tunnel_id"]
+
+    def _log(step: str, msg: str) -> None:
+        if job_id:
+            _update_job(job_id, step=step, log=msg)
+
+    _log("stage", f"Staging {meta['name']} scripts to endpoints...")
+    local_dir = _resolve_local_tunnel_dir(proto)
+    for nid in (kharej_id, iran_id):
+        if nid != PRIMARY_NODE_ID and runner is None:
+            st_res = sync_directory_to_node(
+                nid, local_dir, f"/opt/xforwarder-tunnels/{meta['dir']}",
+                timeout=30.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+            )
+            if not st_res.get("ok"):
+                return False, f"Failed to stage tunnel scripts on node '{nid}': {st_res.get('error')}", {}
+
+    kh_script = _resolve_node_script_path(kharej_id, proto)
+    ir_script = _resolve_node_script_path(iran_id, proto)
+
+    _log("deploy_kharej", f"Installing {meta['name']} (Kharej/Exit) on {kharej_id}...")
+    kh_res = run_node_command(
+        kharej_id, build_install_command(kh_script, "kharej", cfg), timeout=120.0,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+    if not kh_res.get("ok"):
+        return False, f"Kharej setup failed: {kh_res.get('error') or kh_res.get('stderr') or 'Kharej installation failed'}", {}
+
+    _log("deploy_iran", f"Installing {meta['name']} (Iran/Relay) on {iran_id}...")
+    ir_res = run_node_command(
+        iran_id, build_install_command(ir_script, "iran", cfg), timeout=120.0,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+    if not ir_res.get("ok"):
+        _log("rollback", "Iran installation failed; rolling back Kharej tunnel...")
+        run_node_command(
+            kharej_id, build_lifecycle_command(kh_script, "uninstall", tid), timeout=30.0,
+            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+        )
+        err_detail = ir_res.get("error") or ir_res.get("stderr") or "Iran installation failed"
+        return False, f"Iran setup failed (Kharej rolled back cleanly): {err_detail}", {"rolled_back": True}
+
+    pair_id = f"{proto}:{iran_id}:{tid}->{kharej_id}:{tid}"
+    record = {
+        "pair_id": pair_id,
+        "label": cfg.get("label") or f"{meta['name']} #{tid}",
+        "protocol": proto,
+        "iran_node_id": iran_id,
+        "kharej_node_id": kharej_id,
+        "tunnel_id": tid,
+        "kharej_tunnel_id": tid,
+        "subnet_prefix": cfg["subnet_prefix"],
+        "mtu": cfg["mtu"],
+        "port": cfg.get("port", meta["default_port"]),
+        "created_at": int(time.time()),
+    }
+    with _TUNNELS_LOCK:
+        managed = [m for m in load_managed_tunnels(tunnels_path_override) if m.get("pair_id") != pair_id]
+        managed.append(record)
+        save_managed_tunnels(managed, tunnels_path_override)
+
+    if PRIMARY_NODE_ID in (iran_id, kharej_id):
+        _invalidate_local_network_cache()
+
+    _log("verify", "Verifying tunnel handshake and connectivity...")
+    if runner is None:
+        time.sleep(1.2)
+    diag = test_tunnel_end_to_end(
+        {
+            "protocol": proto,
+            "iran": {"node_id": iran_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}", "remote_tun": f"{cfg['subnet_prefix']}.2", "mtu": cfg["mtu"], "port": cfg.get("port", meta["default_port"])},
+            "kharej": {"node_id": kharej_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}", "remote_tun": f"{cfg['subnet_prefix']}.1", "mtu": cfg["mtu"], "port": cfg.get("port", meta["default_port"])},
+        },
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+    return True, "", {"pair": record, "diagnostics": diag}
+
+
+def start_create_tunnel_job(raw_payload: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any]]:
+    """Queues an asynchronous two-node tunnel deployment job, guarding against duplicate active jobs."""
+    ok, err, clean = validate_create_tunnel_payload(raw_payload)
+    if not ok:
+        return False, err, {}
+
+    target_sig = (clean["protocol"], clean["tunnel_id"], clean["iran_node_id"], clean["kharej_node_id"])
+    job_id = f"job-{secrets.token_hex(6)}"
+    with _JOBS_LOCK:
+        for existing_job in _JOBS.values():
+            if existing_job.get("status") == "running" and existing_job.get("sig") == target_sig:
+                return False, "A deployment job for this exact tunnel ID and server pair is already running.", {}
+        if len(_JOBS) >= _MAX_JOBS:
+            oldest = sorted(_JOBS.keys(), key=lambda k: _JOBS[k].get("created_at", 0))[: len(_JOBS) - _MAX_JOBS + 1]
+            for old_k in oldest:
+                _JOBS.pop(old_k, None)
+        _JOBS[job_id] = {
+            "job_id": job_id,
+            "sig": target_sig,
+            "status": "running",
+            "step": "starting",
+            "error": "",
+            "result": None,
+            "created_at": time.time(),
+            "logs": [{"ts": round(time.time(), 2), "msg": "Deployment job queued"}],
+        }
+
+    def _run() -> None:
+        ok_dep, dep_err, dep_res = deploy_tunnel_pair_sync(clean, job_id=job_id)
+        if ok_dep:
+            _update_job(job_id, status="succeeded", step="done", result=dep_res, log="Tunnel pair active and verified")
+        else:
+            _update_job(job_id, status="failed", step="failed", error=dep_err, log=f"ERROR: {dep_err}")
+
+    threading.Thread(target=_run, daemon=True).start()
+    return True, "", {"job_id": job_id}
+
+
+def execute_tunnel_action(
+    payload: Dict[str, Any],
+    *,
+    nodes_path_override: Optional[str] = None,
+    tunnels_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """Executes start, stop, restart, optimize/upgrade, or delete on one or both tunnel endpoints."""
+    if not isinstance(payload, dict):
+        return False, "Payload must be a JSON object", {}
+    action = str(payload.get("action", "") or "").strip().lower()
+    if action not in ("start", "stop", "restart", "optimize", "upgrade", "delete", "uninstall"):
+        return False, f"Unsupported tunnel action '{action}'", {}
+    cli_action = "uninstall" if action == "delete" else ("optimize" if action == "upgrade" else action)
+
+    proto = str(payload.get("protocol", "") or "").strip()
+    if proto not in TUNNEL_PROTOCOLS:
+        return False, f"Unsupported protocol '{proto}'", {}
+    meta = TUNNEL_PROTOCOLS[proto]
+
+    targets: List[Tuple[str, int]] = []
+    for side in ("iran", "kharej"):
+        ep = payload.get(side)
+        if isinstance(ep, dict) and ep.get("node_id") and ep.get("id") is not None:
+            try:
+                tid = int(ep["id"])
+                if not (1 <= tid <= 254):
+                    raise ValueError()
+                targets.append((str(ep["node_id"]), tid))
+            except (TypeError, ValueError):
+                return False, f"Invalid {side} tunnel endpoint ID (must be 1-254)", {}
+    if not targets and payload.get("node_id") and payload.get("id") is not None:
+        try:
+            tid = int(payload["id"])
+            if not (1 <= tid <= 254):
+                raise ValueError()
+            targets.append((str(payload["node_id"]), tid))
+        except (TypeError, ValueError):
+            return False, "Invalid tunnel ID (must be 1-254)", {}
+    if not targets:
+        return False, "At least one tunnel endpoint is required", {}
+
+    errors: List[str] = []
+    results: Dict[str, Any] = {}
+    local_dir = _resolve_local_tunnel_dir(proto)
+
+    for nid, tid in targets:
+        script_path = _resolve_node_script_path(nid, proto)
+        if nid != PRIMARY_NODE_ID and runner is None:
+            chk = run_node_command(
+                nid, f"test -f {shlex.quote(script_path)}", timeout=10.0,
+                nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+            )
+            if not chk.get("ok"):
+                sync_directory_to_node(
+                    nid, local_dir, f"/opt/xforwarder-tunnels/{meta['dir']}",
+                    timeout=30.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+                )
+        res = run_node_command(
+            nid, build_lifecycle_command(script_path, cli_action, tid), timeout=45.0,
+            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+        )
+        results[f"{nid}:{tid}"] = res
+        if not res.get("ok"):
+            errors.append(f"{nid} (#{tid}): {res.get('error', 'failed')}")
+
+    if cli_action == "uninstall" and not errors and payload.get("pair_id"):
+        with _TUNNELS_LOCK:
+            managed = [m for m in load_managed_tunnels(tunnels_path_override) if m.get("pair_id") != payload["pair_id"]]
+            save_managed_tunnels(managed, tunnels_path_override)
+
+    if any(nid == PRIMARY_NODE_ID for nid, _ in targets):
+        _invalidate_local_network_cache()
+
+    return (False, "; ".join(errors), {"results": results}) if errors else (True, "", {"results": results})
+
+
+def _parse_ping_summary(stdout: str) -> Dict[str, Any]:
+    loss_pct = 100.0
+    avg_ms = None
+    jitter_ms = None
+    m_loss = re.search(r"(\d+(?:\.\d+)?)%\s+packet loss", stdout or "")
+    if m_loss:
+        loss_pct = float(m_loss.group(1))
+    m_rtt = re.search(r"=\s*[\d.]+/([\d.]+)/[\d.]+/([\d.]+)\s*ms", stdout or "")
+    if m_rtt:
+        avg_ms = round(float(m_rtt.group(1)), 2)
+        jitter_ms = round(float(m_rtt.group(2)), 2)
+    return {"loss_pct": loss_pct, "avg_ms": avg_ms, "jitter_ms": jitter_ms}
+
+
+def test_tunnel_end_to_end(
+    spec: Dict[str, Any],
+    *,
+    nodes_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Dict[str, Any]:
+    """Runs control-plane, ICMP burst, and PMTU (DF) checks across available tunnel endpoints."""
+    if not isinstance(spec, dict):
+        return {"ok": False, "error": "Payload must be a JSON object"}
+    proto = str(spec.get("protocol", "") or "").strip()
+    if proto not in TUNNEL_PROTOCOLS:
+        return {"ok": False, "error": f"Unsupported protocol '{proto}'"}
+    meta = TUNNEL_PROTOCOLS[proto]
+
+    checks: List[Dict[str, Any]] = []
+    diagnosis: List[str] = []
+    iran_ep = spec.get("iran") if isinstance(spec.get("iran"), dict) else None
+    kharej_ep = spec.get("kharej") if isinstance(spec.get("kharej"), dict) else None
+
+    for side_label, ep in (("Iran", iran_ep), ("Kharej", kharej_ep)):
+        if not ep or not ep.get("node_id") or ep.get("id") is None:
+            continue
+        try:
+            tid = int(ep["id"])
+            mtu = int(ep.get("mtu") or meta["default_mtu"])
+            port = int(ep.get("port") or meta["default_port"])
+        except (TypeError, ValueError):
+            return {"ok": False, "error": f"Invalid numeric parameter in {side_label} endpoint"}
+        if not (1 <= tid <= 254) or not (1 <= port <= 65535) or not (1000 <= mtu <= 1500):
+            return {"ok": False, "error": f"Out-of-range id/port/mtu in {side_label} endpoint"}
+
+        nid = str(ep["node_id"])
+        ifname = str(ep.get("ifname") or f"{meta['if_prefix']}{tid}")
+        remote_tun = str(ep.get("remote_tun") or "").strip()
+        if not _IFACE_REGEX.fullmatch(ifname):
+            return {"ok": False, "error": f"Invalid interface name '{ifname}'"}
+
+        svc_name = f"{meta['svc_prefix']}-{tid}.service"
+        if proto == "esp_direct":
+            extra_cmd = f"swanctl --list-sas --ike {shlex.quote(f'esp-tun-{tid}')} 2>/dev/null | grep -q INSTALLED && echo SA_UP=1 || echo SA_UP=0"
+        elif proto in ("gre_fou", "ipip_fou"):
+            extra_cmd = f"ip fou show 2>/dev/null | awk -v p={port} '$2 == p {{ok=1}} END{{exit !ok}}' && echo FOU_UP=1 || echo FOU_UP=0"
+        else:
+            extra_cmd = f"ss -Htn state established '( sport = :{port} or dport = :{port} )' 2>/dev/null | grep -q . && echo TCP_ESTAB=1 || echo TCP_ESTAB=0"
+
+        pmtu_payload = max(1100, mtu - 28)
+        ping_cmd = f"ping -c 6 -i 0.2 -W 1 -I {shlex.quote(ifname)} {shlex.quote(remote_tun)} 2>&1" if _is_valid_ipv4(remote_tun) else "echo NO_TARGET"
+        pmtu_cmd = f"ping -c 2 -M do -s {pmtu_payload} -W 1 -I {shlex.quote(ifname)} {shlex.quote(remote_tun)} >/dev/null 2>&1 && echo PMTU_OK=1 || echo PMTU_OK=0" if _is_valid_ipv4(remote_tun) else "echo PMTU_OK=0"
+
+        probe_script = (
+            f"SVC=$(systemctl is-active {shlex.quote(svc_name)} 2>/dev/null || echo inactive)\n"
+            f"echo SVC=$SVC\n"
+            f"ip link show dev {shlex.quote(ifname)} 2>/dev/null | grep -q UP && echo LINK=1 || echo LINK=0\n"
+            f"{extra_cmd}\n{pmtu_cmd}\necho ---PING---\n{ping_cmd}\n"
+        )
+        res = run_node_command(nid, probe_script, timeout=15.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner)
+        if not res.get("ok") and not res.get("stdout"):
+            checks.append({"side": side_label, "node_id": nid, "ok": False, "error": res.get("error", "SSH probe failed")})
+            diagnosis.append(f"{side_label} node unreachable over SSH: {res.get('error')}")
+            continue
+
+        head, _, ping_out = (res.get("stdout", "")).partition("---PING---")
+        kv = {k.strip(): v.strip() for line in head.splitlines() if "=" in line for k, v in [line.split("=", 1)]}
+        ping_stats = _parse_ping_summary(ping_out) if _is_valid_ipv4(remote_tun) else {"loss_pct": 100.0, "avg_ms": None, "jitter_ms": None}
+        svc_ok, link_ok, pmtu_ok = kv.get("SVC") == "active", kv.get("LINK") == "1", kv.get("PMTU_OK") == "1"
+
+        proto_ok = True
+        if proto == "esp_direct":
+            proto_ok = kv.get("SA_UP") == "1"
+            if svc_ok and not proto_ok:
+                diagnosis.append(f"{side_label}: IKEv2/ESP SA not established — ensure UDP 500 and IP Proto 50 (ESP) are open between both servers.")
+        elif proto in ("gre_fou", "ipip_fou"):
+            proto_ok = kv.get("FOU_UP") == "1"
+            if svc_ok and not proto_ok:
+                diagnosis.append(f"{side_label}: Kernel FOU listener on UDP/{port} is missing.")
+            elif svc_ok and ping_stats["loss_pct"] == 100.0:
+                diagnosis.append(f"{side_label}: FOU listener active but peer unreachable — verify UDP/{port} firewall & matching GRE/FOU settings.")
+        else:
+            proto_ok = kv.get("TCP_ESTAB") == "1"
+            if svc_ok and not proto_ok:
+                diagnosis.append(f"{side_label}: No established TCP-TUN streams on TCP/{port} — check firewall, PSK match, and server listener.")
+
+        if link_ok and ping_stats["loss_pct"] < 100.0 and not pmtu_ok:
+            diagnosis.append(f"{side_label}: Tunnel responds to small pings, but DF MTU={mtu} test failed (risk of TCP blackhole). Lower tunnel MTU by 20-40 bytes.")
+
+        checks.append({
+            "side": side_label, "node_id": nid, "ifname": ifname, "remote_tun": remote_tun,
+            "service_active": svc_ok, "link_up": link_ok, "protocol_ready": proto_ok, "pmtu_ok": pmtu_ok,
+            "mtu": mtu, "latency_ms": ping_stats["avg_ms"], "jitter_ms": ping_stats["jitter_ms"],
+            "loss_pct": ping_stats["loss_pct"], "ok": svc_ok and link_ok and proto_ok and (ping_stats["loss_pct"] < 50.0),
+        })
+
+    if not checks:
+        return {"ok": False, "error": "At least one valid tunnel endpoint is required"}
+    return {"ok": True, "healthy": all(c.get("ok") for c in checks), "protocol": proto, "checks": checks, "diagnosis": diagnosis}

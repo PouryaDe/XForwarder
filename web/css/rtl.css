@@ -1038,3 +1038,21 @@
 [dir="rtl"] .bulk-preview-port {
     text-align: left !important;
 }
+
+/* 19. Nodes & Tunnels RTL Alignment */
+[dir="rtl"] .wiz-proto-card,
+[dir="rtl"] .node-card,
+[dir="rtl"] .tunnel-pair-card,
+[dir="rtl"] .tun-check-card,
+[dir="rtl"] .wiz-advisory-box {
+    text-align: right !important;
+}
+
+[dir="rtl"] .node-host,
+[dir="rtl"] .ep-iface,
+[dir="rtl"] .bridge-tag,
+[dir="rtl"] .tun-check-metrics,
+[dir="rtl"] .node-specs-row {
+    direction: ltr !important;
+    unicode-bidi: embed !important;
+}

@@ -408,6 +408,27 @@ export function openAddRuleModal() {
     }, 50);
 }
 
+export function prefillRuleModalFromTunnel({ type = "nftables", target = "", tunnel_iface = "", ingress_iface = "", spoof_ip = "", comment = "" } = {}) {
+    currentModalDestinations = [
+        {
+            priority: 1,
+            type,
+            target,
+            port: "",
+            tunnel_iface,
+            ingress_iface,
+            spoof_ip,
+            comment,
+            proxy_protocol: false,
+            is_relay: false,
+            enabled: true,
+        },
+        { priority: 2, type: "haproxy", target: "", port: "", comment: "", proxy_protocol: false, is_relay: false, enabled: true }
+    ];
+    renderDestinationsList();
+    refreshRangeConstraintUI();
+}
+
 export function openEditRuleModal(ruleId) {
     currentEditingRuleId = String(ruleId);
     const rule = (currentRules || []).find(r => getRuleId(r) === currentEditingRuleId);

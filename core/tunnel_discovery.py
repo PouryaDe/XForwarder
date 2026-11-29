@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+"""
+XForwarder - Tunnel Protocol Registry, Discovery & Hardware-Aware Recommendation
+Discovers managed and pre-existing CLI tunnels across Primary and remote SSH nodes,
+correlates Iran/Kharej endpoints, and recommends bottleneck-safe tunnel parameters.
+"""
+
+import ipaddress
+import json
+import secrets
+import sys
+import threading
+from typing import Any, Callable, Dict, List, Optional, Set
+
+try:
+    from core.ssh_nodes import PRIMARY_NODE_ID, list_all_nodes, run_node_command
+except ImportError:
+    from ssh_nodes import PRIMARY_NODE_ID, list_all_nodes, run_node_command
+
+
+TUNNEL_PROTOCOLS: Dict[str, Dict[str, Any]] = {
+    "ipip_fou": {
+        "name": "IPIP over FOU",
+        "dir": "IPIP-FOU",
+        "script": "ipip-fou.sh",
+        "if_prefix": "ipip",
+        "svc_prefix": "ipip-tunnel",
+        "subnet_base": "10.81",
+        "overhead": 28,
+        "default_mtu": 1400,
+        "min_mtu": 1280,
+        "max_mtu": 1472,
+        "default_port": 1194,
+        "uses_port": True,
+        "transport": "UDP",
+    },
+    "gre_fou": {
+        "name": "GRE over FOU",
+        "dir": "GRE-FOU",
+        "script": "fou.sh",
+        "if_prefix": "gre",
+        "svc_prefix": "gre-tunnel",
+        "subnet_base": "10.80",
+        "overhead": 36,
+        "default_mtu": 1392,
+        "min_mtu": 1280,
+        "max_mtu": 1464,
+        "default_port": 3478,
+        "uses_port": True,
+        "transport": "UDP",
+    },
+    "esp_direct": {
+        "name": "ESP-Direct (XFRM)",
+        "dir": "ESP-Direct",
+        "script": "esp-tunnel.sh",
+        "if_prefix": "esp",
+        "svc_prefix": "esp-tunnel",
+        "subnet_base": "10.87",
+        "overhead": 60,
+        "default_mtu": 1400,
+        "min_mtu": 1200,
+        "max_mtu": 1440,
+        "default_port": 500,
+        "uses_port": False,
+        "transport": "ESP+UDP500",
+    },
+    "tcp_tun": {
+        "name": "TCP-TUN (Multi-Stream)",
+        "dir": "TCP-TUN",
+        "script": "tcptun.sh",
+        "if_prefix": "tcptun",
+        "svc_prefix": "tcptun-tunnel",
+        "subnet_base": "10.88",
+        "overhead": 60,
+        "default_mtu": 1400,
+        "min_mtu": 1200,
+        "max_mtu": 1460,
+        "default_port": 4433,
+        "uses_port": True,
+        "transport": "TCP",
+    },
+}
+
+_NODE_DISCOVERY_SCRIPT = r"""
+set +e
+python3 - <<'PY' 2>/dev/null || true
+import glob, json, re, subprocess
+
+def extract_vars(path):
+    vals = {}
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = re.match(r"^\s*([A-Z0-9_]+)\s*=\s*(.+?)\s*$", line)
+                if m:
+                    vals[m.group(1)] = m.group(2).split("#", 1)[0].strip().strip('"').strip("'")
+    except Exception:
+        pass
+    return vals
+
+def svc_active(name):
+    try:
+        r = subprocess.run(["systemctl", "is-active", name], capture_output=True, text=True, timeout=2)
+        return (r.stdout or "").strip() or "inactive"
+    except Exception:
+        return "unknown"
+
+def link_info(ifname):
+    try:
+        r = subprocess.run(["ip", "-j", "link", "show", "dev", ifname], capture_output=True, text=True, timeout=2)
+        if r.returncode == 0 and r.stdout.strip():
+            arr = json.loads(r.stdout)
+            if arr:
+                flags = arr[0].get("flags", [])
+                return ("UP" in flags) or (arr[0].get("operstate", "").upper() == "UP"), int(arr[0].get("mtu", 0) or 0)
+    except Exception:
+        pass
+    return False, 0
+
+def derive_remote(ltun):
+    parts = ltun.split("/")[0].strip().split(".")
+    if len(parts) == 4 and parts[3].isdigit():
+        last = int(parts[3])
+        if last % 4 == 1:
+            return f"{parts[0]}.{parts[1]}.{parts[2]}.{last + 1}"
+        if last % 4 == 2:
+            return f"{parts[0]}.{parts[1]}.{parts[2]}.{last - 1}"
+    return ""
+
+results = []
+
+for up in sorted(glob.glob("/usr/local/bin/esp*-up.sh")):
+    m = re.search(r"/esp(\d+)-up\.sh$", up)
+    if not m:
+        continue
+    tid = int(m.group(1))
+    v = extract_vars(up)
+    ifn = f"esp{tid}"
+    up_ok, live_mtu = link_info(ifn)
+    ltun = v.get("LOCAL_TUN", "")
+    results.append({
+        "id": tid, "protocol": "esp_direct", "ifname": ifn,
+        "role": v.get("ROLE") or ("kharej" if ltun.split("/")[0].endswith(".2") else "iran"),
+        "mode": v.get("DSR_MODE", "xforwarder"),
+        "local_real": v.get("LOCAL_REAL", ""), "remote_real": v.get("REMOTE_REAL", ""),
+        "local_tun": ltun, "remote_tun": v.get("REMOTE_TUN") or derive_remote(ltun),
+        "mtu": int(v.get("TUN_MTU") or live_mtu or 1400), "port": 500,
+        "service": f"esp-tunnel-{tid}.service", "status": svc_active(f"esp-tunnel-{tid}.service"), "link_up": up_ok,
+    })
+
+for proto, prefix, default_mtu in (("gre_fou", "gre", 1392), ("ipip_fou", "ipip", 1400)):
+    for up in sorted(glob.glob(f"/usr/local/bin/{prefix}*-up.sh")):
+        m = re.search(rf"/{prefix}(\d+)-up\.sh$", up)
+        if not m:
+            continue
+        tid = int(m.group(1))
+        v = extract_vars(up)
+        ifn = f"{prefix}{tid}"
+        up_ok, live_mtu = link_info(ifn)
+        ltun = v.get("LOCAL_TUN", "")
+        item = {
+            "id": tid, "protocol": proto, "ifname": ifn,
+            "role": "kharej" if ltun.split("/")[0].endswith(".2") else "iran",
+            "local_real": v.get("LOCAL_REAL", ""), "remote_real": v.get("REMOTE_REAL", ""),
+            "local_tun": ltun, "remote_tun": derive_remote(ltun),
+            "mtu": int(v.get("TUN_MTU") or live_mtu or default_mtu), "port": int(v.get("FOU_PORT") or 4500),
+            "local_spoof": v.get("LOCAL_SPOOF", ""), "remote_spoof": v.get("REMOTE_SPOOF", ""),
+            "service": f"{prefix}-tunnel-{tid}.service", "status": svc_active(f"{prefix}-tunnel-{tid}.service"), "link_up": up_ok,
+        }
+        if proto == "gre_fou":
+            item["gre_key"] = int(v.get("GRE_KEY") or tid)
+        results.append(item)
+
+for cfg in sorted(glob.glob("/etc/tcptun/tcptun-*.conf")):
+    m = re.search(r"/tcptun-(\d+)\.conf$", cfg)
+    if not m:
+        continue
+    tid = int(m.group(1))
+    v = extract_vars(cfg)
+    ifn = v.get("IFNAME") or f"tcptun{tid}"
+    up_ok, live_mtu = link_info(ifn)
+    ltun = v.get("LOCAL_TUN", "")
+    mode = v.get("MODE", "client")
+    results.append({
+        "id": tid, "protocol": "tcp_tun", "ifname": ifn,
+        "role": "kharej" if mode == "server" else "iran", "mode": mode,
+        "local_real": v.get("LOCAL_REAL", ""), "remote_real": v.get("REMOTE_REAL", ""),
+        "local_tun": ltun, "remote_tun": v.get("REMOTE_TUN") or derive_remote(ltun),
+        "mtu": int(v.get("MTU") or live_mtu or 1400), "port": int(v.get("PORT") or 4433),
+        "streams": int(v.get("STREAMS") or 8), "race": int(v.get("RACE_DATA") or 2), "race_small": int(v.get("RACE_SMALL") or 3),
+        "service": f"tcptun-tunnel-{tid}.service", "status": svc_active(f"tcptun-tunnel-{tid}.service"), "link_up": up_ok,
+    })
+
+print(json.dumps(results))
+PY
+""".strip()
+
+
+def _subnet_prefix_from_cidr(local_tun: str) -> str:
+    parts = str(local_tun or "").split("/", 1)[0].strip().split(".")
+    return ".".join(parts[:3]) if len(parts) == 4 else ""
+
+
+def _is_valid_ipv4(val: str) -> bool:
+    try:
+        ipaddress.IPv4Address(str(val or "").strip())
+        return True
+    except ValueError:
+        return False
+
+
+def parse_node_tunnels_output(stdout: str, node_id: str, node_label: str = "") -> List[Dict[str, Any]]:
+    """Parses JSON discovery output into normalized per-endpoint tunnel records."""
+    raw = (stdout or "").strip()
+    if not raw:
+        return []
+    parsed = None
+    for line in reversed(raw.splitlines()):
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            try:
+                parsed = json.loads(s)
+                break
+            except Exception:
+                continue
+    if not isinstance(parsed, list):
+        return []
+
+    items: List[Dict[str, Any]] = []
+    for entry in parsed:
+        if not isinstance(entry, dict):
+            continue
+        proto = str(entry.get("protocol", "")).strip()
+        if proto not in TUNNEL_PROTOCOLS:
+            continue
+        tid = int(entry.get("id", 0) or 0)
+        if tid <= 0:
+            continue
+        meta = TUNNEL_PROTOCOLS[proto]
+        items.append({
+            "node_id": node_id,
+            "node_label": node_label or node_id,
+            "id": tid,
+            "protocol": proto,
+            "ifname": str(entry.get("ifname", f"{meta['if_prefix']}{tid}")),
+            "role": str(entry.get("role", "iran")).lower(),
+            "mode": str(entry.get("mode", "")),
+            "local_real": str(entry.get("local_real", "")),
+            "remote_real": str(entry.get("remote_real", "")),
+            "local_tun": str(entry.get("local_tun", "")),
+            "remote_tun": str(entry.get("remote_tun", "")),
+            "subnet_prefix": _subnet_prefix_from_cidr(str(entry.get("local_tun", ""))),
+            "mtu": int(entry.get("mtu", meta["default_mtu"]) or meta["default_mtu"]),
+            "port": int(entry.get("port", meta["default_port"]) or meta["default_port"]),
+            "gre_key": entry.get("gre_key"),
+            "streams": entry.get("streams"),
+            "race": entry.get("race"),
+            "race_small": entry.get("race_small"),
+            "local_spoof": entry.get("local_spoof", ""),
+            "remote_spoof": entry.get("remote_spoof", ""),
+            "service": str(entry.get("service", "")),
+            "status": str(entry.get("status", "unknown")),
+            "link_up": bool(entry.get("link_up", False)),
+        })
+    return items
+
+
+def discover_node_tunnels(
+    node_id: str,
+    node_label: str = "",
+    *,
+    nodes_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Dict[str, Any]:
+    """Runs read-only tunnel discovery on a single Primary or remote node."""
+    if node_id == PRIMARY_NODE_ID and sys.platform == "win32" and runner is None:
+        return {"ok": True, "node_id": node_id, "tunnels": []}
+    res = run_node_command(
+        node_id, _NODE_DISCOVERY_SCRIPT, timeout=12.0,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+    if not res.get("ok"):
+        return {"ok": False, "node_id": node_id, "error": res.get("error", "Discovery failed"), "tunnels": []}
+    return {"ok": True, "node_id": node_id, "tunnels": parse_node_tunnels_output(res.get("stdout", ""), node_id, node_label)}
+
+
+def pair_discovered_tunnels(
+    endpoints: List[Dict[str, Any]],
+    managed_records: Optional[List[Dict[str, Any]]] = None,
+    nodes_by_id: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Correlates Iran and Kharej endpoints across registered nodes and merges managed metadata."""
+    managed_map: Dict[tuple, Dict[str, Any]] = {}
+    for mr in (managed_records or []):
+        if isinstance(mr, dict):
+            key = (
+                str(mr.get("protocol", "")), str(mr.get("iran_node_id", "")),
+                int(mr.get("tunnel_id", 0) or 0), str(mr.get("kharej_node_id", "")),
+                int(mr.get("kharej_tunnel_id", mr.get("tunnel_id", 0)) or 0),
+            )
+            managed_map[key] = mr
+
+    irans = [e for e in endpoints if e.get("role") == "iran"]
+    kharejs = [e for e in endpoints if e.get("role") != "iran"]
+    used_kharej: Set[tuple] = set()
+    paired_list: List[Dict[str, Any]] = []
+
+    def _node_ips(nid: str) -> Set[str]:
+        n = (nodes_by_id or {}).get(nid, {})
+        ips = set(n.get("profile", {}).get("wan_ips", []) or [])
+        if n.get("host"):
+            ips.add(str(n["host"]))
+        return ips
+
+    def _match_score(ir: Dict[str, Any], kh: Dict[str, Any]) -> int:
+        if ir.get("protocol") != kh.get("protocol") or ir.get("node_id") == kh.get("node_id"):
+            return -1
+        if not ir.get("subnet_prefix") or ir.get("subnet_prefix") != kh.get("subnet_prefix"):
+            return -1
+        score = 50
+        if ir.get("remote_real") and ir["remote_real"] in _node_ips(kh["node_id"]):
+            score += 30
+        if kh.get("remote_real") and kh["remote_real"] in _node_ips(ir["node_id"]):
+            score += 20
+        if ir.get("id") == kh.get("id"):
+            score += 10
+        if TUNNEL_PROTOCOLS[ir["protocol"]]["uses_port"] and ir.get("port") == kh.get("port"):
+            score += 10
+        return score
+
+    for ir in irans:
+        best_kh = None
+        best_score = -1
+        for kh in kharejs:
+            kkey = (kh["node_id"], kh["protocol"], kh["id"])
+            if kkey in used_kharej:
+                continue
+            sc = _match_score(ir, kh)
+            if sc > best_score:
+                best_score, best_kh = sc, kh
+
+        if best_kh is not None:
+            used_kharej.add((best_kh["node_id"], best_kh["protocol"], best_kh["id"]))
+            mrec = managed_map.get((ir["protocol"], ir["node_id"], ir["id"], best_kh["node_id"], best_kh["id"]))
+            both_up = ir.get("status") == "active" and best_kh.get("status") == "active" and ir.get("link_up") and best_kh.get("link_up")
+            either_up = ir.get("status") == "active" or best_kh.get("status") == "active"
+            paired_list.append({
+                "pair_id": (mrec or {}).get("pair_id") or f"{ir['protocol']}:{ir['node_id']}:{ir['id']}->{best_kh['node_id']}:{best_kh['id']}",
+                "label": (mrec or {}).get("label") or f"{TUNNEL_PROTOCOLS[ir['protocol']]['name']} #{ir['id']}",
+                "protocol": ir["protocol"],
+                "protocol_name": TUNNEL_PROTOCOLS[ir["protocol"]]["name"],
+                "paired": True,
+                "source": "managed" if mrec else "discovered",
+                "status": "up" if both_up else ("degraded" if either_up else "down"),
+                "mtu": ir.get("mtu"), "port": ir.get("port"), "subnet_prefix": ir.get("subnet_prefix"),
+                "iran": ir, "kharej": best_kh, "created_at": (mrec or {}).get("created_at"),
+            })
+        else:
+            mrec = next(
+                (mr for mr in (managed_records or [])
+                 if mr.get("protocol") == ir["protocol"] and mr.get("iran_node_id") == ir["node_id"] and int(mr.get("tunnel_id", 0) or 0) == ir["id"]),
+                None,
+            )
+            paired_list.append({
+                "pair_id": (mrec or {}).get("pair_id") or f"{ir['protocol']}:{ir['node_id']}:{ir['id']}",
+                "label": (mrec or {}).get("label") or f"{TUNNEL_PROTOCOLS[ir['protocol']]['name']} #{ir['id']}",
+                "protocol": ir["protocol"], "protocol_name": TUNNEL_PROTOCOLS[ir["protocol"]]["name"],
+                "paired": False, "source": "managed" if mrec else "discovered",
+                "status": "up" if (ir.get("status") == "active" and ir.get("link_up")) else "down",
+                "mtu": ir.get("mtu"), "port": ir.get("port"), "subnet_prefix": ir.get("subnet_prefix"),
+                "iran": ir, "kharej": None, "created_at": (mrec or {}).get("created_at"),
+            })
+
+    for kh in kharejs:
+        if (kh["node_id"], kh["protocol"], kh["id"]) in used_kharej:
+            continue
+        paired_list.append({
+            "pair_id": f"{kh['protocol']}:{kh['node_id']}:{kh['id']}",
+            "label": f"{TUNNEL_PROTOCOLS[kh['protocol']]['name']} #{kh['id']} (Kharej)",
+            "protocol": kh["protocol"], "protocol_name": TUNNEL_PROTOCOLS[kh["protocol"]]["name"],
+            "paired": False, "source": "discovered",
+            "status": "up" if (kh.get("status") == "active" and kh.get("link_up")) else "down",
+            "mtu": kh.get("mtu"), "port": kh.get("port"), "subnet_prefix": kh.get("subnet_prefix"),
+            "iran": None, "kharej": kh, "created_at": None,
+        })
+
+    return paired_list
+
+
+def discover_all_tunnels(
+    managed_loader: Callable[[], List[Dict[str, Any]]],
+    *,
+    nodes_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Dict[str, Any]:
+    """Discovers tunnels in parallel across Primary and all registered remote nodes."""
+    nodes = list_all_nodes(probe_primary=True, nodes_path_override=nodes_path_override, runner=runner)
+    nodes_by_id = {n["id"]: n for n in nodes}
+    node_results: Dict[str, Dict[str, Any]] = {}
+    lock = threading.Lock()
+
+    def _worker(n: Dict[str, Any]) -> None:
+        res = discover_node_tunnels(
+            n["id"], n.get("label", n["id"]),
+            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+        )
+        with lock:
+            node_results[n["id"]] = res
+
+    threads = [threading.Thread(target=_worker, args=(n,), daemon=True) for n in nodes]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(timeout=14.0)
+
+    all_endpoints: List[Dict[str, Any]] = []
+    node_errors: Dict[str, str] = {}
+    for nid, res in node_results.items():
+        if res.get("ok"):
+            all_endpoints.extend(res.get("tunnels", []))
+        else:
+            node_errors[nid] = res.get("error", "Discovery failed")
+
+    paired = pair_discovered_tunnels(all_endpoints, managed_loader(), nodes_by_id)
+    return {"ok": True, "nodes": nodes, "tunnels": paired, "raw_endpoints": all_endpoints, "node_errors": node_errors}
+
+
+def _find_next_free_tunnel_id(protocol: str, endpoints: List[Dict[str, Any]], iran_id: str, kharej_id: str) -> int:
+    used_ids: Set[int] = set()
+    used_subnets: Set[str] = set()
+    base = TUNNEL_PROTOCOLS[protocol]["subnet_base"]
+    for ep in endpoints:
+        if ep.get("node_id") in (iran_id, kharej_id):
+            if ep.get("protocol") == protocol:
+                used_ids.add(int(ep.get("id", 0) or 0))
+            if ep.get("subnet_prefix"):
+                used_subnets.add(str(ep["subnet_prefix"]))
+    for tid in range(1, 250):
+        if tid not in used_ids and f"{base}.{tid}" not in used_subnets:
+            return tid
+    return 1
+
+
+def _find_next_free_port(protocol: str, endpoints: List[Dict[str, Any]], iran_id: str, kharej_id: str) -> int:
+    used_ports = {
+        int(ep.get("port", 0) or 0)
+        for ep in endpoints
+        if ep.get("node_id") in (iran_id, kharej_id) and int(ep.get("port", 0) or 0) > 0
+    }
+    candidates = [4433, 8443, 2096, 2087, 443, 9443] if protocol == "tcp_tun" else [1194, 3478, 8443, 2083, 2096, 4500]
+    return next((c for c in candidates if c not in used_ports), 14000 + (len(used_ports) % 1000))
+
+
+def recommend_tunnel_params(
+    protocol: str,
+    iran_node: Dict[str, Any],
+    kharej_node: Dict[str, Any],
+    existing_endpoints: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Computes bottleneck-scaled, conflict-free tunnel parameters from both nodes' hardware profiles."""
+    if protocol not in TUNNEL_PROTOCOLS:
+        raise ValueError(f"Unsupported protocol '{protocol}'")
+
+    meta = TUNNEL_PROTOCOLS[protocol]
+    prof_ir = iran_node.get("profile") or {}
+    prof_kh = kharej_node.get("profile") or {}
+
+    min_ram = min(int(prof_ir.get("ram_mb", 1024) or 1024), int(prof_kh.get("ram_mb", 1024) or 1024))
+    min_cores = min(int(prof_ir.get("cpu_cores", 1) or 1), int(prof_kh.get("cpu_cores", 1) or 1))
+    min_wan_mtu = min(int(prof_ir.get("wan_mtu", 1500) or 1500), int(prof_kh.get("wan_mtu", 1500) or 1500))
+
+    safe_mtu = meta["default_mtu"]
+    if min_wan_mtu < 1500:
+        safe_mtu = max(meta["min_mtu"], min(meta["default_mtu"], min_wan_mtu - meta["overhead"] - 12))
+
+    endpoints = existing_endpoints or []
+    tid = _find_next_free_tunnel_id(protocol, endpoints, iran_node["id"], kharej_node["id"])
+    port = _find_next_free_port(protocol, endpoints, iran_node["id"], kharej_node["id"])
+
+    warnings: List[str] = []
+    blocking_errors: List[str] = []
+    if iran_node["id"] == kharej_node["id"]:
+        blocking_errors.append("Source (Iran) and Destination (Kharej) nodes must be different servers.")
+
+    for role_name, prof in (("Iran", prof_ir), ("Kharej", prof_kh)):
+        cap = (prof.get("capabilities") or {}).get(protocol)
+        if cap == "unsupported":
+            if protocol == "esp_direct" and prof.get("ipv6_disabled_boot"):
+                blocking_errors.append(f"{role_name} node has 'ipv6.disable=1' at boot; xfrm_interface requires IPv6 enabled in kernel.")
+            elif (prof.get("virt") or "").lower() == "openvz" and protocol != "tcp_tun":
+                blocking_errors.append(f"{role_name} node uses OpenVZ virtualization which blocks kernel {meta['name']}. Use TCP-TUN instead.")
+            else:
+                warnings.append(f"{role_name} node did not confirm kernel module readiness for {meta['name']}; setup will attempt modprobe.")
+        elif cap == "needs_packages":
+            warnings.append(f"{role_name} node will automatically install required packages during deployment.")
+
+    if min_ram < 1000:
+        warnings.append(f"Low-RAM server detected ({min_ram} MB); tuned buffers and stream concurrency conservatively to avoid OOM.")
+    if min_wan_mtu < 1500:
+        warnings.append(f"WAN MTU is {min_wan_mtu} bytes; tunnel MTU adjusted to {safe_mtu} to prevent packet fragmentation.")
+
+    iran_ip = (prof_ir.get("wan_ips") or [iran_node.get("host", "")])[0]
+    kharej_ip = (prof_kh.get("wan_ips") or [kharej_node.get("host", "")])[0]
+    if not _is_valid_ipv4(iran_ip):
+        iran_ip = iran_node.get("host", "")
+    if not _is_valid_ipv4(kharej_ip):
+        kharej_ip = kharej_node.get("host", "")
+
+    rec: Dict[str, Any] = {
+        "protocol": protocol,
+        "tunnel_id": tid,
+        "subnet_prefix": f"{meta['subnet_base']}.{tid}",
+        "mtu": safe_mtu,
+        "port": port,
+        "iran_public_ip": iran_ip,
+        "kharej_public_ip": kharej_ip,
+        "iran_wan_iface": prof_ir.get("wan_iface", ""),
+        "kharej_wan_iface": prof_kh.get("wan_iface", ""),
+        "bottleneck": {"min_ram_mb": min_ram, "min_cpu_cores": min_cores, "min_wan_mtu": min_wan_mtu},
+        "warnings": warnings,
+        "blocking_errors": blocking_errors,
+    }
+    if protocol == "gre_fou":
+        rec["gre_key"] = tid
+    elif protocol == "esp_direct":
+        rec["mode"] = "xforwarder"
+        rec["psk"] = secrets.token_hex(32)
+    elif protocol == "tcp_tun":
+        if min_ram < 1000 or min_cores <= 1:
+            rec["streams"], rec["race"], rec["race_small"] = 4, 1, 2
+        elif min_ram < 2500 or min_cores <= 2:
+            rec["streams"], rec["race"], rec["race_small"] = 6, 2, 3
+        else:
+            rec["streams"], rec["race"], rec["race_small"] = 8, 2, 3
+        rec["psk"] = f"xfwd-{secrets.token_hex(8)}"
+    return rec
