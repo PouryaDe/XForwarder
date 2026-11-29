@@ -66,7 +66,7 @@ XForwarder/
 │   ├── experiences/       # Architectural memory & lessons learned (001+, README.md)
 │   ├── rules/             # Mandatory rules (checklist, blast radius, reverse prompting, relay constraints)
 │   ├── workflows/         # Interactive runbooks (add-port-rule, diagnose-failover, deploy-update, graphify)
-│   ├── skills/            # Specialized operational procedures (xfwd-ops, code-review-audit, systematic-debugging)
+│   ├── skills/            # Specialized operational procedures (xfwd-ops, code-review-audit, systematic-debugging, tunnel-packet-loss-triage)
 │   └── scripts/           # Native Python tools (verify-all, syntax-check, session-state, check-anti-patterns, log-experience)
 └── graphify-out/          # Persistent code knowledge graph (graph.json, graph.html, GRAPH_REPORT.md)
 ```
@@ -239,4 +239,5 @@ This repository has an active graphify knowledge graph at `graphify-out/`:
 - Master Operations Skill: `.agents/skills/xfwd-ops/SKILL.md`
 - Code Review & Audit: `.agents/skills/code-review-audit/SKILL.md`
 - Systematic Debugging: `.agents/skills/systematic-debugging/SKILL.md`
+- Tunnel Packet Loss & Optimize Triage: `.agents/skills/tunnel-packet-loss-triage/SKILL.md`
 - Experiences Catalog: `.agents/experiences/README.md`

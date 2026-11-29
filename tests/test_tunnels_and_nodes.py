@@ -68,6 +68,8 @@ class TestStandaloneTunnelsSuite(unittest.TestCase):
         self.assertIn('nft delete table ip "esp_dsr_${id}"', esp_txt)
         self.assertIn("--encap", esp_txt)
         self.assertIn("encap = ${encap_mode}", esp_txt)
+        self.assertIn('ethtool -K "\\${TUN_IF}" tso off gso off gro off', esp_txt)
+        self.assertIn('ids=("${CLI_ID}")', esp_txt)
         with open(os.path.join(REPO_ROOT, "tunnels", "TCP-TUN", "tcptun.sh"), "r", encoding="utf-8") as tf:
             tcp_txt = tf.read()
         self.assertIn("tcptun${TUN_ID}-up.sh", tcp_txt)

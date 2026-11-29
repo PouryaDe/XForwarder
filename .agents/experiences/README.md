@@ -28,3 +28,4 @@ Records of architectural decisions, critical invariants, and lessons learned dur
 | `022` | [Heterogeneous Multi-Port Bulk Edit and Dry-Run Preflight](022-heterogeneous-multi-port-bulk-edit.md) | `Architecture & UI` | 2026-11-28 |
 | `023` | [XFRM Tunnel disable_policy for Forwarded DSR DNAT](023-xfrm-tunnel-disable-policy-for-forwarded-dsr-dnat.md) | `Networking` | 2026-11-28 |
 | `024` | [ESP-in-UDP Default Encapsulation & Remote Optimize Script Sync](024-esp-in-udp-default-and-remote-optimize-sync.md) | `Networking` | 2026-11-29 |
+| `025` | [ESP XFRM Interface Offload Isolation and Scoped Optimize ID Filtering](025-esp-xfrm-interface-offload-isolation-and-scoped-optimize-id-filtering.md) | `Networking` | 2026-11-29 |

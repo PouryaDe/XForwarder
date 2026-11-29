@@ -6,7 +6,7 @@
 # ║  Supports XForwarder DSR (SYN-ACK/Direct) & Standalone Relay   ║
 # ╚════════════════════════════════════════════════════════════════╝
 
-VERSION="1.1.2"
+VERSION="1.1.3"
 
 # ─── Colors ───────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -423,6 +423,10 @@ apply_live_nic_tuning() {
     if command -v tc &>/dev/null && ip link show "${if_wan}" &>/dev/null; then
         tc qdisc replace dev "${if_wan}" root fq flow_limit 1000 2>/dev/null || tc qdisc replace dev "${if_wan}" root fq 2>/dev/null || true
     fi
+    if command -v ethtool &>/dev/null && ip link show "${if_wan}" &>/dev/null; then
+        ethtool -K "${if_wan}" tso on gso on gro off &>/dev/null || true
+        ethtool -K "${if_wan}" tx-udp_tnl-segmentation off tx-udp_tnl-csum-segmentation off &>/dev/null || true
+    fi
 }
 
 do_optimize_kernel() {
@@ -666,6 +670,11 @@ ip address replace "\${LOCAL_TUN}" dev "\${TUN_IF}"
 ip link set dev "\${TUN_IF}" mtu "\${TUN_MTU}" up
 ip route replace "${tun_subnet}" dev "\${TUN_IF}" proto kernel scope link src "\${LOCAL_TUN%/*}" advmss ${advmss} 2>/dev/null || true
 sysctl -w "net.ipv4.conf.\${TUN_IF}.rp_filter=0" >/dev/null 2>&1 || true
+
+# Disable GRO/GSO/TSO on virtual XFRM device to prevent oversized UDP-ESP bursts & replay-window drops
+if command -v ethtool &>/dev/null; then
+    ethtool -K "\${TUN_IF}" tso off gso off gro off >/dev/null 2>&1 || true
+fi
 
 if command -v tc &>/dev/null; then
     tc qdisc replace dev "\${IF_WAN}" root fq flow_limit 1000 2>/dev/null || tc qdisc replace dev "\${IF_WAN}" root fq 2>/dev/null || true
@@ -1618,8 +1627,16 @@ do_upgrade_tunnels() {
     apply_live_nic_tuning "$def_wan"
     ensure_charon_no_routes
 
-    local ids
-    mapfile -t ids < <(get_all_tunnel_ids)
+    local ids=()
+    if [ -n "${CLI_ID:-}" ]; then
+        if [[ ! "${CLI_ID}" =~ ^[0-9]+$ ]] || [ "${CLI_ID}" -lt 1 ] || [ "${CLI_ID}" -gt 254 ]; then
+            msg_err "Invalid --id '${CLI_ID}' for upgrade/optimize (must be 1-254)."
+            return 1
+        fi
+        ids=("${CLI_ID}")
+    else
+        mapfile -t ids < <(get_all_tunnel_ids)
+    fi
     if [ ${#ids[@]} -eq 0 ]; then
         msg_warn "No numbered ESP tunnels found to upgrade."
         if [ -f "${SCRIPTS_DIR}/esp-up.sh" ]; then
