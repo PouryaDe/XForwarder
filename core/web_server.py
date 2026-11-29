@@ -168,6 +168,7 @@ try:
         discover_all_tunnels,
         recommend_tunnel_params,
         start_create_tunnel_job,
+        start_tunnel_action_job,
         get_tunnel_job,
         execute_tunnel_action,
         test_tunnel_end_to_end,
@@ -186,6 +187,7 @@ except ImportError:
         discover_all_tunnels,
         recommend_tunnel_params,
         start_create_tunnel_job,
+        start_tunnel_action_job,
         get_tunnel_job,
         execute_tunnel_action,
         test_tunnel_end_to_end,
@@ -2349,6 +2351,13 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
 
         elif subpath == "/api/tunnels/action":
             if not _require_scope(self, "write"):
+                return
+            if bool(body.get("async")):
+                ok_job, err_job, job_res = start_tunnel_action_job(body)
+                if ok_job:
+                    self.send_json({"ok": True, **job_res}, 202)
+                else:
+                    self.send_json({"ok": False, "error": err_job}, 400)
                 return
             ok_act, err_act, act_res = execute_tunnel_action(body)
             if ok_act:

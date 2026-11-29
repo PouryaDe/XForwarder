@@ -3071,10 +3071,13 @@ cli_ipip_uninstall() {
     [ -f "$up_script" ] && fou_port=$(extract_up_var "FOU_PORT" "$up_script")
     [ -z "$fou_port" ] && [ -f "$down_script" ] && fou_port=$(extract_up_var "FOU_PORT" "$down_script")
 
-    systemctl stop "ipip-watchdog-${tid}.timer" "ipip-watchdog-${tid}.service" "ipip-keepalive-${tid}.service" "${svc_name}.service" 2>/dev/null || true
     systemctl disable "ipip-watchdog-${tid}.timer" "ipip-watchdog-${tid}.service" "ipip-keepalive-${tid}.service" "${svc_name}.service" 2>/dev/null || true
+    systemctl stop "ipip-watchdog-${tid}.timer" 2>/dev/null || true
     pkill -9 -f "${tun_if}-watchdog\.sh([[:space:]]|$)" 2>/dev/null || true
     pkill -9 -f "ping.*-I ${tun_if}([[:space:]]|$)" 2>/dev/null || true
+    if ! timeout 12 systemctl stop "ipip-watchdog-${tid}.service" "ipip-keepalive-${tid}.service" "${svc_name}.service" 2>/dev/null; then
+        systemctl kill -s SIGKILL "ipip-watchdog-${tid}.service" "ipip-keepalive-${tid}.service" "${svc_name}.service" 2>/dev/null || true
+    fi
     [ -f "$down_script" ] && bash "$down_script" 2>/dev/null || true
     ip link set dev "$tun_if" down 2>/dev/null || true
     ip tunnel del "$tun_if" 2>/dev/null || true

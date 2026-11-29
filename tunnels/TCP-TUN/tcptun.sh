@@ -579,8 +579,12 @@ EOF
 cli_tcptun_uninstall() {
     local TUN_ID="$1"
     [[ "$TUN_ID" =~ ^[0-9]+$ ]] || { msg_err "Invalid Tunnel ID: ${TUN_ID}"; return 1; }
-    systemctl stop "tcptun-watchdog-${TUN_ID}.timer" "tcptun-watchdog-${TUN_ID}.service" "tcptun-keepalive-${TUN_ID}.service" "tcptun-tunnel-${TUN_ID}.service" 2>/dev/null || true
     systemctl disable "tcptun-watchdog-${TUN_ID}.timer" "tcptun-watchdog-${TUN_ID}.service" "tcptun-keepalive-${TUN_ID}.service" "tcptun-tunnel-${TUN_ID}.service" 2>/dev/null || true
+    systemctl stop "tcptun-watchdog-${TUN_ID}.timer" 2>/dev/null || true
+    if ! timeout 12 systemctl stop "tcptun-watchdog-${TUN_ID}.service" "tcptun-keepalive-${TUN_ID}.service" "tcptun-tunnel-${TUN_ID}.service" 2>/dev/null; then
+        systemctl kill -s SIGKILL "tcptun-watchdog-${TUN_ID}.service" "tcptun-keepalive-${TUN_ID}.service" "tcptun-tunnel-${TUN_ID}.service" 2>/dev/null || true
+    fi
+    pkill -9 -f "tcptun.*--ifname tcptun${TUN_ID}([[:space:]]|$)" 2>/dev/null || true
     rm -f "${SYSTEMD_DIR}/tcptun-watchdog-${TUN_ID}.timer" \
           "${SYSTEMD_DIR}/tcptun-watchdog-${TUN_ID}.service" \
           "${SYSTEMD_DIR}/tcptun-keepalive-${TUN_ID}.service" \

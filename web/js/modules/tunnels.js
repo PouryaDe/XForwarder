@@ -22,6 +22,52 @@ let wizardProto = "ipip_fou";
 let wizardJobPollTimer = null;
 let editingNodeId = null;
 let recRequestSeq = 0;
+const pendingTunnelActions = new Set();
+
+/** Safely parses JSON responses without throwing on HTML proxy error pages. */
+async function parseJsonSafe(res) {
+    const text = await res.text();
+    if (!text) return {};
+    try {
+        return JSON.parse(text);
+    } catch (_) {
+        return { ok: false, error: `HTTP ${res.status}: ${text.replace(/<[^>]+>/g, " ").trim().slice(0, 140) || "Invalid server response"}` };
+    }
+}
+
+/** Toggles busy spinner and disabled state on tunnel action buttons across both canvas and card views. */
+function setTunnelActionButtonsBusy(idx, action, busy) {
+    const busyLabel = action === "delete"
+        ? t("tunnels.deleting_btn", {}, "Deleting...")
+        : t("tunnels.action_running", { action }, `Running '${action}'...`);
+
+    const inspBar = document.getElementById("n8nInspectorBar");
+    if (inspBar) {
+        inspBar.querySelectorAll(`button[data-idx="${idx}"]`).forEach(btn => {
+            if (busy && btn.getAttribute("data-act") === "tunnel-op" && btn.getAttribute("data-op") === action) {
+                setButtonBusy(btn, true, busyLabel);
+            } else if (!busy && btn.dataset.idleHtml !== undefined) {
+                setButtonBusy(btn, false);
+            } else {
+                btn.disabled = busy;
+            }
+        });
+    }
+
+    const card = document.querySelector(`.tunnel-pair-card[data-tunnel-idx="${idx}"]`);
+    if (card) {
+        card.querySelectorAll("button").forEach(btn => {
+            const onclickVal = btn.getAttribute("onclick") || "";
+            if (busy && onclickVal.includes(`'${action}'`)) {
+                setButtonBusy(btn, true, busyLabel);
+            } else if (!busy && btn.dataset.idleHtml !== undefined) {
+                setButtonBusy(btn, false);
+            } else {
+                btn.disabled = busy;
+            }
+        });
+    }
+}
 
 function setButtonBusy(btn, busy, busyLabel) {
     if (!btn) return;
@@ -540,12 +586,14 @@ export async function refreshNodeItem(nodeId) {
 
 export async function deleteNodeItem(nodeId) {
     const node = getNodeById(nodeId);
-    const ok = await askConfirm({
-        title: t("nodes.delete_title", {}, "Remove Server Node?"),
-        message: t("nodes.delete_msg", { name: node?.label || nodeId }, `Remove '${node?.label || nodeId}' from XForwarder? Existing tunnels on that server will remain running until uninstalled.`),
-        confirmText: t("nodes.remove", {}, "Remove"),
-        danger: true,
-    });
+    const ok = await askConfirm(
+        t("nodes.delete_title", {}, "Remove Server Node?"),
+        t("nodes.delete_msg", { name: node?.label || nodeId }, `Remove '${node?.label || nodeId}' from XForwarder? Existing tunnels on that server will remain running until uninstalled.`),
+        {
+            confirmText: t("nodes.remove", {}, "Remove"),
+            variant: "danger",
+        }
+    );
     if (!ok) return;
     try {
         const res = await fetch(`${API_BASE}/nodes/${encodeURIComponent(nodeId)}`, { method: "DELETE" });
@@ -807,38 +855,79 @@ async function pollTunnelDeploymentJob(jobId) {
 
 // ── Tunnel Actions & End-to-End Testing ─────────────────────────────────────
 
+/** Polls an asynchronous tunnel action job until completion or bounded deadline. */
+async function pollTunnelActionJob(jobId) {
+    const deadline = Date.now() + 150000;
+    while (Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        const res = await fetch(`${API_BASE}/tunnels/jobs/${encodeURIComponent(jobId)}`);
+        const data = await parseJsonSafe(res);
+        if (!res.ok || !data.ok || !data.job) {
+            throw new Error(data.error || "Failed to read tunnel action status");
+        }
+        const job = data.job;
+        if (job.status === "succeeded") {
+            return job;
+        }
+        if (job.status === "failed") {
+            throw new Error(job.error || "Tunnel action failed");
+        }
+    }
+    throw new Error("Tunnel action timed out while waiting for server response");
+}
+
+/** Executes a lifecycle action (restart, optimize, delete) via async job and refreshes the workspace. */
 export async function triggerTunnelAction(idx, action) {
     const tun = cachedTunnels[idx];
     if (!tun) return;
+    const actionKey = String(tun.pair_id || `${tun.protocol || "tun"}:${idx}`);
+    if (pendingTunnelActions.has(actionKey)) return;
+
     if (action === "delete") {
-        const ok = await askConfirm({
-            title: t("tunnels.delete_title", {}, "Delete Tunnel?"),
-            message: t("tunnels.delete_msg", { label: tun.label }, `This will stop and uninstall '${tun.label}' from its endpoint server(s).`),
-            confirmText: t("tunnels.btn_delete", {}, "Delete"),
-            danger: true,
-        });
-        if (!ok) return;
+        const ok = await askConfirm(
+            t("tunnels.delete_title", {}, "Delete Tunnel?"),
+            t("tunnels.delete_msg", { label: tun.label }, `This will stop and uninstall '${tun.label}' from its endpoint server(s).`),
+            {
+                confirmText: t("tunnels.btn_delete", {}, "Delete"),
+                variant: "danger",
+            }
+        );
+        if (!ok || pendingTunnelActions.has(actionKey)) return;
     }
 
+    pendingTunnelActions.add(actionKey);
+    setTunnelActionButtonsBusy(idx, action, true);
     showToast(t("tunnels.action_running", { action }, `Running '${action}'...`), "info");
+
+    let succeeded = false;
     try {
         const res = await fetch(`${API_BASE}/tunnels/action`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 action,
+                async: true,
                 pair_id: tun.pair_id,
                 protocol: tun.protocol,
                 iran: tun.iran ? { node_id: tun.iran.node_id, id: tun.iran.id } : null,
                 kharej: tun.kharej ? { node_id: tun.kharej.node_id, id: tun.kharej.id } : null,
             }),
         });
-        const data = await res.json();
+        const data = await parseJsonSafe(res);
         if (!res.ok || !data.ok) throw new Error(data.error || "Tunnel action failed");
+        if (res.status === 202 && data.job_id) {
+            await pollTunnelActionJob(data.job_id);
+        }
+        succeeded = true;
         showToast(t("tunnels.action_done", { action }, `Tunnel '${action}' completed`), "success");
-        await loadTunnelsWorkspace(false);
     } catch (e) {
-        showToast(e.message, "error");
+        showToast(e.message || "Tunnel action failed", "error");
+    } finally {
+        pendingTunnelActions.delete(actionKey);
+        setTunnelActionButtonsBusy(idx, action, false);
+        if (succeeded || action === "delete") {
+            await loadTunnelsWorkspace(false);
+        }
     }
 }
 

@@ -416,6 +416,30 @@ def deploy_tunnel_pair_sync(
     return True, "", {"pair": record, "diagnostics": diag}
 
 
+def _enqueue_tunnel_job(sig: tuple, step: str, initial_log: str) -> Tuple[bool, str, str]:
+    """Registers a new background tunnel job if no matching job is running."""
+    job_id = f"job-{secrets.token_hex(6)}"
+    with _JOBS_LOCK:
+        for existing_job in _JOBS.values():
+            if existing_job.get("status") == "running" and existing_job.get("sig") == sig:
+                return False, "A matching tunnel operation is already running.", ""
+        if len(_JOBS) >= _MAX_JOBS:
+            oldest = sorted(_JOBS.keys(), key=lambda k: _JOBS[k].get("created_at", 0))[: len(_JOBS) - _MAX_JOBS + 1]
+            for old_k in oldest:
+                _JOBS.pop(old_k, None)
+        _JOBS[job_id] = {
+            "job_id": job_id,
+            "sig": sig,
+            "status": "running",
+            "step": step,
+            "error": "",
+            "result": None,
+            "created_at": time.time(),
+            "logs": [{"ts": round(time.time(), 2), "msg": initial_log}],
+        }
+    return True, "", job_id
+
+
 def start_create_tunnel_job(raw_payload: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any]]:
     """Queues an asynchronous two-node tunnel deployment job, guarding against duplicate active jobs."""
     ok, err, clean = validate_create_tunnel_payload(raw_payload)
@@ -423,35 +447,117 @@ def start_create_tunnel_job(raw_payload: Dict[str, Any]) -> Tuple[bool, str, Dic
         return False, err, {}
 
     target_sig = (clean["protocol"], clean["tunnel_id"], clean["iran_node_id"], clean["kharej_node_id"])
-    job_id = f"job-{secrets.token_hex(6)}"
-    with _JOBS_LOCK:
-        for existing_job in _JOBS.values():
-            if existing_job.get("status") == "running" and existing_job.get("sig") == target_sig:
-                return False, "A deployment job for this exact tunnel ID and server pair is already running.", {}
-        if len(_JOBS) >= _MAX_JOBS:
-            oldest = sorted(_JOBS.keys(), key=lambda k: _JOBS[k].get("created_at", 0))[: len(_JOBS) - _MAX_JOBS + 1]
-            for old_k in oldest:
-                _JOBS.pop(old_k, None)
-        _JOBS[job_id] = {
-            "job_id": job_id,
-            "sig": target_sig,
-            "status": "running",
-            "step": "starting",
-            "error": "",
-            "result": None,
-            "created_at": time.time(),
-            "logs": [{"ts": round(time.time(), 2), "msg": "Deployment job queued"}],
-        }
+    ok_q, err_q, job_id = _enqueue_tunnel_job(target_sig, "starting", "Deployment job queued")
+    if not ok_q:
+        return False, "A deployment job for this exact tunnel ID and server pair is already running.", {}
 
     def _run() -> None:
-        ok_dep, dep_err, dep_res = deploy_tunnel_pair_sync(clean, job_id=job_id)
-        if ok_dep:
-            _update_job(job_id, status="succeeded", step="done", result=dep_res, log="Tunnel pair active and verified")
-        else:
-            _update_job(job_id, status="failed", step="failed", error=dep_err, log=f"ERROR: {dep_err}")
+        try:
+            ok_dep, dep_err, dep_res = deploy_tunnel_pair_sync(clean, job_id=job_id)
+            if ok_dep:
+                _update_job(job_id, status="succeeded", step="done", result=dep_res, log="Tunnel pair active and verified")
+            else:
+                _update_job(job_id, status="failed", step="failed", error=dep_err, log=f"ERROR: {dep_err}")
+        except Exception as exc:
+            _update_job(job_id, status="failed", step="failed", error=str(exc), log=f"ERROR: {exc}")
 
     threading.Thread(target=_run, daemon=True).start()
     return True, "", {"job_id": job_id}
+
+
+def _parse_tunnel_action_spec(payload: Any) -> Tuple[bool, str, Dict[str, Any]]:
+    """Validates and normalizes a tunnel lifecycle action payload."""
+    if not isinstance(payload, dict):
+        return False, "Payload must be a JSON object", {}
+    action = str(payload.get("action", "") or "").strip().lower()
+    if action not in ("start", "stop", "restart", "optimize", "upgrade", "delete", "uninstall"):
+        return False, f"Unsupported tunnel action '{action}'", {}
+    cli_action = "uninstall" if action == "delete" else ("optimize" if action == "upgrade" else action)
+
+    proto = str(payload.get("protocol", "") or "").strip()
+    if proto not in TUNNEL_PROTOCOLS:
+        return False, f"Unsupported protocol '{proto}'", {}
+
+    targets: List[Tuple[str, int]] = []
+    seen_targets = set()
+
+    def _append_target(raw_nid: Any, raw_tid: Any, label: str) -> Optional[str]:
+        if not isinstance(raw_nid, str) or not raw_nid.strip() or len(raw_nid.strip()) > 64:
+            return f"Invalid {label} node ID"
+        if isinstance(raw_tid, bool):
+            return f"Invalid {label} tunnel endpoint ID (must be 1-254)"
+        try:
+            tid = int(raw_tid)
+            if not (1 <= tid <= 254):
+                raise ValueError()
+        except (TypeError, ValueError):
+            return f"Invalid {label} tunnel endpoint ID (must be 1-254)"
+        pair = (raw_nid.strip(), tid)
+        if pair not in seen_targets:
+            seen_targets.add(pair)
+            targets.append(pair)
+        return None
+
+    for side in ("iran", "kharej"):
+        ep = payload.get(side)
+        if isinstance(ep, dict) and ep.get("node_id") is not None and ep.get("id") is not None:
+            err_ep = _append_target(ep.get("node_id"), ep.get("id"), side)
+            if err_ep:
+                return False, err_ep, {}
+    if not targets and payload.get("node_id") is not None and payload.get("id") is not None:
+        err_single = _append_target(payload.get("node_id"), payload.get("id"), "tunnel")
+        if err_single:
+            return False, err_single, {}
+    if not targets:
+        return False, "At least one tunnel endpoint is required", {}
+
+    return True, "", {
+        "action": action,
+        "cli_action": cli_action,
+        "protocol": proto,
+        "targets": targets,
+        "pair_id": str(payload.get("pair_id", "") or "").strip(),
+    }
+
+
+def _execute_single_tunnel_endpoint(
+    nid: str,
+    tid: int,
+    proto: str,
+    cli_action: str,
+    local_dir: str,
+    *,
+    nodes_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Dict[str, Any]:
+    """Stages scripts when required and runs the lifecycle action on one tunnel endpoint."""
+    meta = TUNNEL_PROTOCOLS[proto]
+    script_path = _resolve_node_script_path(nid, proto)
+    if nid != PRIMARY_NODE_ID and runner is None:
+        # Always re-stage scripts on optimize/uninstall so remote nodes never run stale or interactive scripts
+        need_sync = cli_action in ("optimize", "uninstall")
+        if not need_sync:
+            chk = run_node_command(
+                nid, f"test -f {shlex.quote(script_path)}", timeout=10.0,
+                nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+            )
+            if not chk.get("ok"):
+                # Do not waste 30s attempting tar-over-SSH if SSH connectivity/auth itself failed
+                if chk.get("code") != "command_failed":
+                    return chk
+                need_sync = True
+        if need_sync:
+            sync_res = sync_directory_to_node(
+                nid, local_dir, f"/opt/xforwarder-tunnels/{meta['dir']}",
+                timeout=30.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+            )
+            if not sync_res.get("ok"):
+                return sync_res
+    return run_node_command(
+        nid, build_lifecycle_command(script_path, cli_action, tid), timeout=45.0,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
 
 
 def execute_tunnel_action(
@@ -463,82 +569,104 @@ def execute_tunnel_action(
     runner: Optional[Callable] = None,
 ) -> Tuple[bool, str, Dict[str, Any]]:
     """Executes start, stop, restart, optimize/upgrade, or delete on one or both tunnel endpoints."""
-    if not isinstance(payload, dict):
-        return False, "Payload must be a JSON object", {}
-    action = str(payload.get("action", "") or "").strip().lower()
-    if action not in ("start", "stop", "restart", "optimize", "upgrade", "delete", "uninstall"):
-        return False, f"Unsupported tunnel action '{action}'", {}
-    cli_action = "uninstall" if action == "delete" else ("optimize" if action == "upgrade" else action)
+    ok_spec, err_spec, spec = _parse_tunnel_action_spec(payload)
+    if not ok_spec:
+        return False, err_spec, {}
 
-    proto = str(payload.get("protocol", "") or "").strip()
-    if proto not in TUNNEL_PROTOCOLS:
-        return False, f"Unsupported protocol '{proto}'", {}
-    meta = TUNNEL_PROTOCOLS[proto]
+    cli_action = spec["cli_action"]
+    proto = spec["protocol"]
+    targets = spec["targets"]
+    pair_id = spec["pair_id"]
+    local_dir = _resolve_local_tunnel_dir(proto)
 
-    targets: List[Tuple[str, int]] = []
-    for side in ("iran", "kharej"):
-        ep = payload.get(side)
-        if isinstance(ep, dict) and ep.get("node_id") and ep.get("id") is not None:
-            try:
-                tid = int(ep["id"])
-                if not (1 <= tid <= 254):
-                    raise ValueError()
-                targets.append((str(ep["node_id"]), tid))
-            except (TypeError, ValueError):
-                return False, f"Invalid {side} tunnel endpoint ID (must be 1-254)", {}
-    if not targets and payload.get("node_id") and payload.get("id") is not None:
-        try:
-            tid = int(payload["id"])
-            if not (1 <= tid <= 254):
-                raise ValueError()
-            targets.append((str(payload["node_id"]), tid))
-        except (TypeError, ValueError):
-            return False, "Invalid tunnel ID (must be 1-254)", {}
-    if not targets:
-        return False, "At least one tunnel endpoint is required", {}
+    per_target_res: Dict[int, Dict[str, Any]] = {}
+    if len(targets) == 1:
+        nid, tid = targets[0]
+        per_target_res[0] = _execute_single_tunnel_endpoint(
+            nid, tid, proto, cli_action, local_dir,
+            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+        )
+    else:
+        res_lock = threading.Lock()
+
+        def _worker(idx_t: int, target_nid: str, target_tid: int) -> None:
+            r = _execute_single_tunnel_endpoint(
+                target_nid, target_tid, proto, cli_action, local_dir,
+                nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+            )
+            with res_lock:
+                per_target_res[idx_t] = r
+
+        threads = [
+            threading.Thread(target=_worker, args=(i, nid, tid), daemon=True)
+            for i, (nid, tid) in enumerate(targets)
+        ]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=85.0)
 
     errors: List[str] = []
     results: Dict[str, Any] = {}
-    local_dir = _resolve_local_tunnel_dir(proto)
-
-    for nid, tid in targets:
-        script_path = _resolve_node_script_path(nid, proto)
-        if nid != PRIMARY_NODE_ID and runner is None:
-            # Always re-stage scripts on optimize so remote nodes pick up latest fixes
-            need_sync = cli_action == "optimize"
-            if not need_sync:
-                chk = run_node_command(
-                    nid, f"test -f {shlex.quote(script_path)}", timeout=10.0,
-                    nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
-                )
-                need_sync = not chk.get("ok")
-            if need_sync:
-                sync_res = sync_directory_to_node(
-                    nid, local_dir, f"/opt/xforwarder-tunnels/{meta['dir']}",
-                    timeout=30.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
-                )
-                if not sync_res.get("ok"):
-                    err_msg = sync_res.get("error", "failed to sync tunnel scripts")
-                    results[f"{nid}:{tid}"] = sync_res
-                    errors.append(f"{nid} (#{tid}): {err_msg}")
-                    continue
-        res = run_node_command(
-            nid, build_lifecycle_command(script_path, cli_action, tid), timeout=45.0,
-            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
-        )
+    for i, (nid, tid) in enumerate(targets):
+        res = per_target_res.get(i) or {"ok": False, "code": "timeout", "error": "Endpoint execution timed out"}
         results[f"{nid}:{tid}"] = res
         if not res.get("ok"):
             errors.append(f"{nid} (#{tid}): {res.get('error', 'failed')}")
 
-    if cli_action == "uninstall" and not errors and payload.get("pair_id"):
-        with _TUNNELS_LOCK:
-            managed = [m for m in load_managed_tunnels(tunnels_path_override) if m.get("pair_id") != payload["pair_id"]]
-            save_managed_tunnels(managed, tunnels_path_override)
+    if cli_action == "uninstall" and pair_id:
+        any_ok = any(isinstance(r, dict) and r.get("ok") for r in results.values())
+        if not errors or any_ok:
+            with _TUNNELS_LOCK:
+                managed = [m for m in load_managed_tunnels(tunnels_path_override) if m.get("pair_id") != pair_id]
+                save_managed_tunnels(managed, tunnels_path_override)
 
     if any(nid == PRIMARY_NODE_ID for nid, _ in targets):
         _invalidate_local_network_cache()
 
     return (False, "; ".join(errors), {"results": results}) if errors else (True, "", {"results": results})
+
+
+def start_tunnel_action_job(
+    raw_payload: Dict[str, Any],
+    *,
+    nodes_path_override: Optional[str] = None,
+    tunnels_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """Queues an asynchronous tunnel lifecycle action job so slow SSH operations never block HTTP."""
+    ok_spec, err_spec, spec = _parse_tunnel_action_spec(raw_payload)
+    if not ok_spec:
+        return False, err_spec, {}
+
+    target_sig = ("action", spec["cli_action"], spec["protocol"], tuple(spec["targets"]))
+    ok_q, err_q, job_id = _enqueue_tunnel_job(
+        target_sig,
+        spec["cli_action"],
+        f"Running '{spec['action']}' on {len(spec['targets'])} endpoint(s)...",
+    )
+    if not ok_q:
+        return False, "An action for this tunnel is already in progress.", {}
+
+    def _run() -> None:
+        try:
+            ok_act, err_act, act_res = execute_tunnel_action(
+                raw_payload,
+                nodes_path_override=nodes_path_override,
+                tunnels_path_override=tunnels_path_override,
+                ssh_dir_override=ssh_dir_override,
+                runner=runner,
+            )
+            if ok_act:
+                _update_job(job_id, status="succeeded", step="done", result=act_res, log=f"Action '{spec['action']}' completed")
+            else:
+                _update_job(job_id, status="failed", step="failed", error=err_act, result=act_res, log=f"ERROR: {err_act}")
+        except Exception as exc:
+            _update_job(job_id, status="failed", step="failed", error=str(exc), log=f"ERROR: {exc}")
+
+    threading.Thread(target=_run, daemon=True).start()
+    return True, "", {"job_id": job_id}
 
 
 def _parse_ping_summary(stdout: str) -> Dict[str, Any]:

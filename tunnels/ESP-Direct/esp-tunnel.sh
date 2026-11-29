@@ -1878,16 +1878,21 @@ cli_esp_install() {
 cli_esp_uninstall() {
     local id="$1"
     [[ "$id" =~ ^[0-9]+$ ]] || { msg_err "Invalid Tunnel ID: ${id}"; return 1; }
-    systemctl stop "esp-watchdog-${id}.timer" "esp-watchdog-${id}.service" "esp-keepalive-${id}" "esp-tunnel-${id}" &>/dev/null || true
     systemctl disable "esp-watchdog-${id}.timer" "esp-watchdog-${id}.service" "esp-keepalive-${id}" "esp-tunnel-${id}" &>/dev/null || true
+    systemctl stop "esp-watchdog-${id}.timer" &>/dev/null || true
     pkill -9 -f "esp${id}-watchdog\.sh([[:space:]]|$)" &>/dev/null || true
     pkill -9 -f "ping.*-I esp${id}([[:space:]]|$)" &>/dev/null || true
+    if ! timeout 12 systemctl stop "esp-watchdog-${id}.service" "esp-keepalive-${id}" "esp-tunnel-${id}" &>/dev/null; then
+        systemctl kill -s SIGKILL "esp-watchdog-${id}.service" "esp-keepalive-${id}" "esp-tunnel-${id}" &>/dev/null || true
+    fi
     if [ -f "${SCRIPTS_DIR}/esp${id}-down.sh" ]; then
         bash "${SCRIPTS_DIR}/esp${id}-down.sh" &>/dev/null || true
     fi
     # Failsafe kernel/SA/nftables cleanup if down script was missing or partial
     if command -v swanctl &>/dev/null && systemctl is-active --quiet strongswan; then
-        swanctl --terminate --ike "esp-tun-${id}" --timeout 3 &>/dev/null || true
+        if swanctl --list-sas --ike "esp-tun-${id}" 2>/dev/null | grep -q .; then
+            swanctl --terminate --ike "esp-tun-${id}" --timeout 3 &>/dev/null || true
+        fi
         swanctl --unload-conn --name "esp-tun-${id}" &>/dev/null || true
     fi
     nft delete table ip "esp_dsr_${id}" &>/dev/null || true

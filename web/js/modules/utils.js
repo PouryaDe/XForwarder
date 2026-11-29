@@ -365,6 +365,15 @@ const CONFIRM_ICON_PRIMARY_SVG = `<svg width="26" height="26" viewBox="0 0 24 24
  * @returns {Promise<boolean>} Resolves to true if confirmed, false if cancelled or dismissed.
  */
 export function askConfirm(title, message, options = {}) {
+    let resolvedTitle = title;
+    let resolvedMessage = message;
+    let resolvedOptions = options;
+    if (title && typeof title === "object") {
+        resolvedOptions = title;
+        resolvedTitle = title.title ?? "";
+        resolvedMessage = title.message ?? "";
+    }
+
     const titleEl = document.getElementById("confirmTitle");
     const msgEl = document.getElementById("confirmMessage");
     const modalEl = document.getElementById("confirmModal");
@@ -375,14 +384,16 @@ export function askConfirm(title, message, options = {}) {
 
     if (btnAlt) btnAlt.style.display = "none";
 
-    if (titleEl) titleEl.innerText = title;
-    if (msgEl) msgEl.innerText = message;
+    if (titleEl) titleEl.innerText = resolvedTitle;
+    if (msgEl) msgEl.innerText = resolvedMessage;
 
-    const opts = typeof options === "string" ? { confirmText: options } : (options || {});
-    const titleLower = String(title || "").toLowerCase();
+    const opts = typeof resolvedOptions === "string"
+        ? { confirmText: resolvedOptions }
+        : (resolvedOptions || {});
+    const titleLower = String(resolvedTitle || "").toLowerCase();
 
     let confirmText = opts.confirmText;
-    let variant = opts.variant;
+    let variant = opts.variant || (opts.danger ? "danger" : undefined);
 
     if (!confirmText) {
         if (titleLower.includes("restart") || titleLower.includes("راه‌اندازی")) {

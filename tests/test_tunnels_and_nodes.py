@@ -752,6 +752,142 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
         self.assertIn("SSH upload failed", err_fail)
         self.assertEqual(ran_after_fail, [])
 
+    def test_tunnel_delete_routing_confirm_parallel_and_async_job(self):
+        from pathlib import Path
+        import time
+
+        # 1. Verify /secure/tunnels routing is registered in api.js and askConfirm calls are positional
+        api_js = (Path(REPO_ROOT) / "web" / "js" / "modules" / "api.js").read_text(encoding="utf-8")
+        self.assertIn('"tunnels"', api_js)
+        self.assertIn("tunnels", api_js.split("SECTION_SUFFIX_RE", 1)[1].split(";", 1)[0])
+
+        tunnels_js = (Path(REPO_ROOT) / "web" / "js" / "modules" / "tunnels.js").read_text(encoding="utf-8")
+        self.assertNotIn("askConfirm({", tunnels_js)
+        self.assertIn("async: true", tunnels_js)
+
+        # 2. Parallel uninstall re-syncs remote node and cleans managed pair_id even on partial failure
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tunnels_path = os.path.join(tmpdir, "tunnels.json")
+            pair_id = "ipip_fou:primary:3->node-kh:3"
+            tunnel_manager.save_managed_tunnels([{"pair_id": pair_id, "protocol": "ipip_fou", "tunnel_id": 3}], tunnels_path)
+
+            active_threads = []
+            synced = []
+
+            def fake_sync(nid, local_dir, remote_dir, timeout=30.0, **kwargs):
+                synced.append(nid)
+                return {"ok": True}
+
+            def fake_run(nid, cmd, timeout=45.0, **kwargs):
+                active_threads.append(nid)
+                time.sleep(0.05)
+                if nid == "node-kh":
+                    return {"ok": False, "code": "timeout", "error": "SSH command timed out after 45s"}
+                return {"ok": True, "returncode": 0, "stdout": "", "stderr": ""}
+
+            with patch("core.tunnel_manager.run_node_command", side_effect=fake_run), \
+                 patch("core.tunnel_manager.sync_directory_to_node", side_effect=fake_sync):
+                ok_del, err_del, res_del = tunnel_manager.execute_tunnel_action(
+                    {
+                        "action": "delete",
+                        "pair_id": pair_id,
+                        "protocol": "ipip_fou",
+                        "iran": {"node_id": "primary", "id": 3},
+                        "kharej": {"node_id": "node-kh", "id": 3},
+                    },
+                    tunnels_path_override=tunnels_path,
+                )
+            self.assertFalse(ok_del)
+            self.assertIn("node-kh", err_del)
+            self.assertEqual(synced, ["node-kh"])
+            self.assertEqual(set(active_threads), {"primary", "node-kh"})
+            self.assertTrue(res_del["results"]["primary:3"]["ok"])
+            self.assertEqual(tunnel_manager.load_managed_tunnels(tunnels_path), [])
+
+        # 3. On start/restart, SSH timeout during test -f must NOT waste time calling sync_directory_to_node
+        sync_called = []
+        with patch("core.tunnel_manager.run_node_command", return_value={"ok": False, "code": "timeout", "error": "SSH timed out"}), \
+             patch("core.tunnel_manager.sync_directory_to_node", side_effect=lambda *a, **kw: sync_called.append(a)):
+            ok_rst, err_rst, _ = tunnel_manager.execute_tunnel_action({
+                "action": "restart",
+                "protocol": "ipip_fou",
+                "kharej": {"node_id": "node-kh", "id": 3},
+            })
+        self.assertFalse(ok_rst)
+        self.assertIn("timed out", err_rst.lower())
+        self.assertEqual(sync_called, [])
+
+        # 4. Edge-case validation: boolean id, invalid node_id, duplicate endpoint dedup, job exception safety
+        self.assertFalse(tunnel_manager.execute_tunnel_action({
+            "action": "delete", "protocol": "ipip_fou", "iran": {"node_id": "primary", "id": True},
+        })[0])
+        self.assertFalse(tunnel_manager.execute_tunnel_action({
+            "action": "delete", "protocol": "ipip_fou", "iran": {"node_id": 123, "id": 3},
+        })[0])
+
+        dedup_calls = []
+        with patch("core.tunnel_manager.run_node_command", side_effect=lambda nid, cmd, **kw: dedup_calls.append(nid) or {"ok": True}):
+            ok_dedup, err_dedup, _ = tunnel_manager.execute_tunnel_action({
+                "action": "delete",
+                "protocol": "ipip_fou",
+                "iran": {"node_id": "primary", "id": 4},
+                "kharej": {"node_id": "primary", "id": 4},
+            })
+        self.assertTrue(ok_dedup, err_dedup)
+        self.assertEqual(dedup_calls, ["primary"])
+
+        # 5. Async POST /api/v1/tunnels/action: success, duplicate guard, and exception recovery
+        with patch("core.tunnel_manager.execute_tunnel_action", return_value=(True, "", {"results": {"primary:3": {"ok": True}}})):
+            code, body = self._req("POST", "/api/v1/tunnels/action", self.write_key, {
+                "action": "delete",
+                "async": True,
+                "protocol": "ipip_fou",
+                "iran": {"node_id": "primary", "id": 3},
+            })
+            self.assertEqual(code, 202)
+            self.assertTrue(body["ok"])
+            job_id = body["job_id"]
+            final_job = None
+            for _ in range(30):
+                jcode, jbody = self._req("GET", f"/api/v1/tunnels/jobs/{job_id}", self.read_key)
+                self.assertEqual(jcode, 200)
+                final_job = jbody["job"]
+                if final_job["status"] != "running":
+                    break
+                time.sleep(0.02)
+            self.assertIsNotNone(final_job)
+            self.assertEqual(final_job["status"], "succeeded")
+
+        with patch("core.tunnel_manager.execute_tunnel_action", side_effect=RuntimeError("unexpected crash")):
+            ok_q, err_q, q_res = tunnel_manager.start_tunnel_action_job({
+                "action": "delete",
+                "protocol": "ipip_fou",
+                "iran": {"node_id": "primary", "id": 9},
+            })
+            self.assertTrue(ok_q, err_q)
+            # Duplicate in-flight job guard (only while running; verify exception transitions to failed cleanly)
+            err_job = None
+            for _ in range(30):
+                j = tunnel_manager.get_tunnel_job(q_res["job_id"])
+                if j and j["status"] != "running":
+                    err_job = j
+                    break
+                time.sleep(0.02)
+            self.assertIsNotNone(err_job)
+            self.assertEqual(err_job["status"], "failed")
+            self.assertIn("unexpected crash", err_job["error"])
+
+        # 6. Verify unauthenticated access to /api/v1/tunnels/action is rejected (401)
+        req_unauth = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/v1/tunnels/action",
+            data=json.dumps({"action": "delete", "protocol": "ipip_fou", "iran": {"node_id": "primary", "id": 3}}).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx_unauth:
+            urllib.request.urlopen(req_unauth, timeout=5)
+        self.assertEqual(ctx_unauth.exception.code, 401)
+
 
 if __name__ == "__main__":
     unittest.main()
