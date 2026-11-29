@@ -385,39 +385,53 @@ sanitize_watchdog_gro() {
     done
 }
 
+# Configure Receive Packet Steering (RPS) for a WAN or virtual esp* interface
+# and optionally persist WAN + esp* udev/sysctl rules when is_wan=1.
 configure_rps_for_iface() {
-    local if_wan="$1"
-    [ -d "/sys/class/net/${if_wan}/queues" ] || return 0
+    local target_if="$1"
+    local is_wan="${2:-1}"
+    [[ "$target_if" =~ ^[a-zA-Z0-9_.-]+$ ]] || return 0
+    [ -d "/sys/class/net/${target_if}/queues" ] || return 0
     local cpus
     cpus=$(nproc 2>/dev/null || echo 1)
     [[ "$cpus" =~ ^[0-9]+$ ]] || cpus=1
     [ "$cpus" -le 1 ] && return 0
 
     local rx_cnt=0 cur_mask="" qdir
-    for qdir in /sys/class/net/"${if_wan}"/queues/rx-*; do
+    for qdir in /sys/class/net/"${target_if}"/queues/rx-*; do
         [ -d "$qdir" ] || continue
         rx_cnt=$((rx_cnt + 1))
         [ -z "$cur_mask" ] && cur_mask=$(tr -d '0,\r\n[:space:]' < "${qdir}/rps_cpus" 2>/dev/null || true)
     done
     [ "$rx_cnt" -eq 0 ] && return 0
 
+    local mask_bits=$cpus
+    [ "$mask_bits" -gt 32 ] && mask_bits=32
+    local rps_mask
+    rps_mask=$(python3 -c "print(format((1 << ${mask_bits}) - 1, 'x'))" 2>/dev/null || awk -v n="$mask_bits" 'BEGIN{m=1; for(i=0;i<n;i++) m*=2; printf "%x", m-1}')
+    [ -z "$rps_mask" ] && return 0
+    local flow_per_q=$((32768 / rx_cnt))
+    [ "$flow_per_q" -lt 4096 ] && flow_per_q=4096
+
     # Enable RPS across all CPUs if RX queues < vCPU cores or mask is unset
     if [ "$rx_cnt" -lt "$cpus" ] || [ -z "$cur_mask" ]; then
-        local mask_bits=$cpus
-        [ "$mask_bits" -gt 32 ] && mask_bits=32
-        local rps_mask
-        rps_mask=$(python3 -c "print(format((1 << ${mask_bits}) - 1, 'x'))" 2>/dev/null || awk -v n="$mask_bits" 'BEGIN{m=1; for(i=0;i<n;i++) m*=2; printf "%x", m-1}')
-        [ -z "$rps_mask" ] && return 0
-        local flow_per_q=$((32768 / rx_cnt))
-        [ "$flow_per_q" -lt 4096 ] && flow_per_q=4096
         sysctl -qw net.core.rps_sock_flow_entries=32768 2>/dev/null || true
-        for qdir in /sys/class/net/"${if_wan}"/queues/rx-*; do
+        for qdir in /sys/class/net/"${target_if}"/queues/rx-*; do
             [ -w "${qdir}/rps_cpus" ] && echo "$rps_mask" > "${qdir}/rps_cpus" 2>/dev/null || true
             [ -w "${qdir}/rps_flow_cnt" ] && echo "$flow_per_q" > "${qdir}/rps_flow_cnt" 2>/dev/null || true
         done
+    fi
+
+    if [ "$is_wan" = "1" ]; then
+        if [ -d /etc/sysctl.d ]; then
+            cat > /etc/sysctl.d/99-xfwd-rps.conf <<'SYSCTLRPS'
+net.core.rps_sock_flow_entries = 32768
+SYSCTLRPS
+        fi
         if [ -d /etc/udev/rules.d ]; then
             cat > /etc/udev/rules.d/99-xfwd-rps.rules <<UDEVRPS
-ACTION=="add", SUBSYSTEM=="net", KERNEL=="${if_wan}", ATTR{queues/rx-*/rps_cpus}="${rps_mask}", ATTR{queues/rx-*/rps_flow_cnt}="${flow_per_q}"
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="${target_if}", ATTR{queues/rx-*/rps_cpus}="${rps_mask}", ATTR{queues/rx-*/rps_flow_cnt}="${flow_per_q}", ATTR{tx_queue_len}="10000"
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="esp*", ATTR{queues/rx-*/rps_cpus}="${rps_mask}", ATTR{queues/rx-*/rps_flow_cnt}="32768", ATTR{tx_queue_len}="5000"
 UDEVRPS
         fi
     fi
@@ -492,7 +506,7 @@ apply_live_nic_tuning() {
     sysctl -w net.core.default_qdisc=fq &>/dev/null || true
     sysctl -w net.ipv4.tcp_congestion_control=bbr &>/dev/null || true
     sanitize_watchdog_gro
-    configure_rps_for_iface "${if_wan}"
+    configure_rps_for_iface "${if_wan}" 1
     ip link set dev "${if_wan}" txqueuelen 10000 2>/dev/null || true
     if command -v tc &>/dev/null && ip link show "${if_wan}" &>/dev/null; then
         tc qdisc replace dev "${if_wan}" root fq flow_limit 1000 2>/dev/null || tc qdisc replace dev "${if_wan}" root fq 2>/dev/null || true
@@ -501,12 +515,14 @@ apply_live_nic_tuning() {
         ethtool -K "${if_wan}" tso on gso on gro off &>/dev/null || true
         ethtool -K "${if_wan}" tx-udp_tnl-segmentation off tx-udp_tnl-csum-segmentation off &>/dev/null || true
     fi
-    # Ensure existing virtual espN interfaces also have TSO/GSO/GRO disabled
+    # Ensure existing virtual espN interfaces also have TSO/GSO/GRO disabled, RPS enabled, and qlen 5000
     local vdev
     for vdev in /sys/class/net/esp*; do
         [ -d "$vdev" ] || continue
         vdev="${vdev##*/}"
         command -v ethtool &>/dev/null && ethtool -K "$vdev" tso off gso off gro off &>/dev/null || true
+        ip link set dev "$vdev" txqueuelen 5000 2>/dev/null || true
+        configure_rps_for_iface "$vdev" 0
     done
 }
 
@@ -755,6 +771,21 @@ sysctl -w "net.ipv4.conf.\${TUN_IF}.rp_filter=0" >/dev/null 2>&1 || true
 # Disable GRO/GSO/TSO on virtual XFRM device to prevent oversized UDP-ESP bursts & replay-window drops
 if command -v ethtool &>/dev/null; then
     ethtool -K "\${TUN_IF}" tso off gso off gro off >/dev/null 2>&1 || true
+fi
+# Persist WAN/tunnel txqueuelen and multi-core RPS across reboots and tunnel restarts
+ip link set dev "\${IF_WAN}" txqueuelen 10000 >/dev/null 2>&1 || true
+ip link set dev "\${TUN_IF}" txqueuelen 5000 >/dev/null 2>&1 || true
+_xfwd_cpus=\$(nproc 2>/dev/null || echo 1)
+if [[ "\$_xfwd_cpus" =~ ^[0-9]+$ ]] && [ "\$_xfwd_cpus" -gt 1 ]; then
+    [ "\$_xfwd_cpus" -gt 32 ] && _xfwd_cpus=32
+    _xfwd_mask=\$(python3 -c "print(format((1 << \${_xfwd_cpus}) - 1, 'x'))" 2>/dev/null || awk -v n="\$_xfwd_cpus" 'BEGIN{m=1; for(i=0;i<n;i++) m*=2; printf "%x", m-1}')
+    if [ -n "\$_xfwd_mask" ]; then
+        sysctl -qw net.core.rps_sock_flow_entries=32768 >/dev/null 2>&1 || true
+        for _q in /sys/class/net/"\${TUN_IF}"/queues/rx-*; do
+            [ -w "\${_q}/rps_cpus" ] && echo "\$_xfwd_mask" > "\${_q}/rps_cpus" 2>/dev/null || true
+            [ -w "\${_q}/rps_flow_cnt" ] && echo 32768 > "\${_q}/rps_flow_cnt" 2>/dev/null || true
+        done
+    fi
 fi
 
 if command -v tc &>/dev/null; then

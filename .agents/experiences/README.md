@@ -30,3 +30,4 @@ Records of architectural decisions, critical invariants, and lessons learned dur
 | `024` | [ESP-in-UDP Default Encapsulation & Remote Optimize Script Sync](024-esp-in-udp-default-and-remote-optimize-sync.md) | `Networking` | 2026-11-29 |
 | `025` | [ESP XFRM Interface Offload Isolation and Scoped Optimize ID Filtering](025-esp-xfrm-interface-offload-isolation-and-scoped-optimize-id-filtering.md) | `Networking` | 2026-11-29 |
 | `026` | [Per-Path UDP-4500 Throttling vs Host Offload Drops & Self-Healing ESP Optimize](026-esp-udp4500-throttling-raw-esp-and-auto-remediation.md) | `Networking & Tunnel Automation` | 2026-11-29 |
+| `027` | [DSR Return-Path Saturation, Per-Interface RPS/Offloads, and Dual ESP Transport Throttling](027-dsr-return-path-saturation-per-interface-rpsoffloads-and-dual-esp-transport-throttling.md) | `Networking` | 2026-11-29 |

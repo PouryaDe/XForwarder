@@ -1003,6 +1003,53 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
         self.assertEqual(len(fail_alt_calls), 6)
         self.assertIn("--encap yes", fail_alt_calls[-1][1])
 
+    def test_esp_rps_and_txqueuelen_persistence(self):
+        """Verify esp-tunnel.sh configures RPS, txqueuelen, and persistence for WAN and virtual esp* devices."""
+        from pathlib import Path
+        import re
+        import shutil
+        import subprocess
+
+        esp_path = Path(REPO_ROOT) / "tunnels" / "ESP-Direct" / "esp-tunnel.sh"
+        esp_txt = esp_path.read_text(encoding="utf-8")
+
+        # 1) Input validation & safe guards in configure_rps_for_iface
+        self.assertIn('[[ "$target_if" =~ ^[a-zA-Z0-9_.-]+$ ]] || return 0', esp_txt)
+        self.assertIn('[ "$cpus" -le 1 ] && return 0', esp_txt)
+        self.assertIn('if [ "$is_wan" = "1" ]; then', esp_txt)
+        self.assertIn("/etc/sysctl.d/99-xfwd-rps.conf", esp_txt)
+        self.assertIn("net.core.rps_sock_flow_entries = 32768", esp_txt)
+        self.assertIn('KERNEL=="esp*", ATTR{queues/rx-*/rps_cpus}="${rps_mask}", ATTR{queues/rx-*/rps_flow_cnt}="32768", ATTR{tx_queue_len}="5000"', esp_txt)
+        self.assertIn('ATTR{tx_queue_len}="10000"', esp_txt)
+
+        # 2) apply_live_nic_tuning applies qlen 5000 & non-WAN RPS to all existing esp* devices
+        self.assertIn('configure_rps_for_iface "${if_wan}" 1', esp_txt)
+        self.assertIn('ip link set dev "$vdev" txqueuelen 5000 2>/dev/null || true', esp_txt)
+        self.assertIn('configure_rps_for_iface "$vdev" 0', esp_txt)
+
+        # 3) generate_esp_up embeds safe (|| true) RPS + txqueuelen setup into espN-up.sh
+        m = re.search(r"generate_esp_up\(\)\s*\{.*?^\}", esp_txt, re.S | re.M)
+        self.assertIsNotNone(m, "generate_esp_up function not found")
+        up_fn = m.group(0)
+        for needle in (
+            r'ip link set dev "\${IF_WAN}" txqueuelen 10000 >/dev/null 2>&1 || true',
+            r'ip link set dev "\${TUN_IF}" txqueuelen 5000 >/dev/null 2>&1 || true',
+            r'sysctl -qw net.core.rps_sock_flow_entries=32768 >/dev/null 2>&1 || true',
+            r'[ -w "\${_q}/rps_cpus" ] && echo "\$_xfwd_mask" > "\${_q}/rps_cpus" 2>/dev/null || true',
+            r'[ -w "\${_q}/rps_flow_cnt" ] && echo 32768 > "\${_q}/rps_flow_cnt" 2>/dev/null || true',
+        ):
+            self.assertIn(needle, up_fn)
+
+        # 4) Bash syntax check when bash is available
+        bash_bin = shutil.which("bash")
+        if not bash_bin and os.name == "nt":
+            git_bash = r"C:\Program Files\Git\bin\bash.exe"
+            if os.path.exists(git_bash):
+                bash_bin = git_bash
+        if bash_bin:
+            proc = subprocess.run([bash_bin, "-n", str(esp_path)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, f"bash -n failed: {proc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()
