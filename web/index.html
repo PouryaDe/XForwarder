@@ -1390,7 +1390,6 @@
                 <div class="page-header">
                     <div class="page-header-text">
                         <h1 class="page-title" data-i18n="tunnels.title">Nodes &amp; Tunnels</h1>
-                        <p class="section-desc" data-i18n="tunnels.subtitle">Connect servers over SSH, auto-tune kernel/TCP tunnels for each server's hardware, and test links end-to-end.</p>
                     </div>
                     <div class="page-header-actions">
                         <button type="button" class="btn btn-secondary" id="btnScanTunnels">
@@ -1418,29 +1417,54 @@
                     </div>
                 </div>
 
-                <!-- Summary Strip -->
-                <div class="tunnels-summary-strip">
-                    <div class="tunnels-stat-pill">
-                        <span class="tunnels-stat-label" data-i18n="nodes.stat_count">Connected Nodes</span>
-                        <strong class="font-mono ltr-mono" id="tunnelsNodesCount">1</strong>
+                <!-- Summary KPIs (Consistent with Overview Stat Cards) -->
+                <div class="tunnels-kpi-grid">
+                    <div class="stat-card">
+                        <div class="stat-icon icon-cyan">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <rect x="2" y="2" width="20" height="8" rx="2" />
+                                <rect x="2" y="14" width="20" height="8" rx="2" />
+                                <line x1="6" y1="6" x2="6.01" y2="6" />
+                                <line x1="6" y1="18" x2="6.01" y2="18" />
+                            </svg>
+                        </div>
+                        <div class="stat-content">
+                            <span class="stat-title" data-i18n="nodes.stat_count">Connected Nodes</span>
+                            <span class="stat-number font-mono ltr-mono" id="tunnelsNodesCount">1</span>
+                            <span class="stat-subtext" data-i18n="nodes.section_sub">Primary host + SSH remote servers</span>
+                        </div>
                     </div>
-                    <div class="tunnels-stat-pill">
-                        <span class="tunnels-stat-label" data-i18n="tunnels.stat_active">Active / Total Tunnels</span>
-                        <strong class="font-mono ltr-mono" id="tunnelsActiveCount">0/0</strong>
+
+                    <div class="stat-card">
+                        <div class="stat-icon icon-emerald">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                            </svg>
+                        </div>
+                        <div class="stat-content">
+                            <span class="stat-title" data-i18n="tunnels.stat_active">Active / Total Tunnels</span>
+                            <span class="stat-number font-mono ltr-mono text-emerald" id="tunnelsActiveCount">0/0</span>
+                            <span class="stat-subtext" data-i18n="tunnels.board_sub">Panel-created &amp; auto-discovered CLI tunnels</span>
+                        </div>
                     </div>
                 </div>
 
                 <!-- Server Nodes Section -->
                 <div class="tunnels-block-header">
-                    <h2 data-i18n="nodes.section_title">Server Nodes (SSH)</h2>
-                    <span class="overview-card-sub" data-i18n="nodes.section_sub">Primary host + remote servers connected via automatic Ed25519 SSH key enrollment</span>
+                    <div class="tunnels-block-title">
+                        <h2 data-i18n="nodes.section_title">Server Nodes (SSH)</h2>
+                        <span class="tunnels-block-sub" data-i18n="nodes.section_sub">Primary host + remote servers connected via automatic Ed25519 SSH key enrollment</span>
+                    </div>
                 </div>
                 <div class="nodes-grid" id="nodesGrid"></div>
 
                 <!-- Active & Discovered Tunnels Board -->
-                <div class="tunnels-block-header" style="margin-top:26px;">
-                    <h2 data-i18n="tunnels.board_title">Active &amp; Discovered Tunnels</h2>
-                    <span class="overview-card-sub" data-i18n="tunnels.board_sub">Automatically pairs panel-created tunnels and pre-existing CLI tunnels (tunnels/)</span>
+                <div class="tunnels-block-header">
+                    <div class="tunnels-block-title">
+                        <h2 data-i18n="tunnels.board_title">Active &amp; Discovered Tunnels</h2>
+                        <span class="tunnels-block-sub" data-i18n="tunnels.board_sub">Automatically pairs panel-created tunnels and pre-existing CLI tunnels (tunnels/)</span>
+                    </div>
                 </div>
                 <div class="tunnels-board-grid" id="tunnelsGrid"></div>
             </section>

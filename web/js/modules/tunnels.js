@@ -16,6 +16,38 @@ let wizardJobPollTimer = null;
 let editingNodeId = null;
 let recRequestSeq = 0;
 
+function setButtonBusy(btn, busy, busyLabel) {
+    if (!btn) return;
+    if (busy) {
+        if (btn.dataset.idleHtml === undefined) {
+            btn.dataset.idleHtml = btn.innerHTML;
+        }
+        btn.disabled = true;
+        btn.classList.add("is-loading");
+        btn.setAttribute("aria-busy", "true");
+        btn.innerHTML = `<span class="btn-spinner"></span> <span>${escapeHtml(busyLabel)}</span>`;
+    } else {
+        btn.disabled = false;
+        btn.classList.remove("is-loading");
+        btn.removeAttribute("aria-busy");
+        if (btn.dataset.idleHtml !== undefined) {
+            btn.innerHTML = btn.dataset.idleHtml;
+            delete btn.dataset.idleHtml;
+        }
+    }
+}
+
+function resetNodeModalButtons() {
+    const saveBtn = document.getElementById("btnSaveNode");
+    const testBtn = document.getElementById("btnTestNodeSsh");
+    const cancelBtn = document.getElementById("btnCancelNodeModal");
+    setButtonBusy(saveBtn, false);
+    setButtonBusy(testBtn, false);
+    if (saveBtn) saveBtn.textContent = t("nodes.btn_save", {}, "Connect & Save");
+    if (testBtn) testBtn.textContent = t("nodes.btn_test", {}, "Test & Inspect");
+    if (cancelBtn) cancelBtn.disabled = false;
+}
+
 const PROTOCOL_META = {
     ipip_fou: {
         id: "ipip_fou",
@@ -112,7 +144,9 @@ function renderNodesGrid() {
         const caps = prof.capabilities || {};
         const ramText = prof.ram_mb ? (prof.ram_mb >= 1024 ? `${(prof.ram_mb / 1024).toFixed(1)} GB` : `${prof.ram_mb} MB`) : "--";
         const cpuText = prof.cpu_cores ? `${prof.cpu_cores} vCPU` : "--";
-        const mtuText = prof.wan_mtu ? `MTU ${prof.wan_mtu}` : "";
+        const mtuText = prof.wan_mtu ? String(prof.wan_mtu) : "--";
+        const osText = prof.os_pretty || (node.status === "online" ? "Linux" : t("nodes.offline_label", {}, "Unreachable"));
+        const virtTag = prof.virt && prof.virt !== "none" ? ` (${prof.virt})` : "";
         const isOnline = node.status === "online";
         const errMsg = cachedNodeErrors[node.id] || node.last_error || "";
         const authBadge = node.is_primary
@@ -124,38 +158,51 @@ function renderNodesGrid() {
             <div class="node-card-head">
                 <div class="node-title-wrap">
                     <span class="node-status-dot ${isOnline ? "dot-up" : "dot-down"}"></span>
-                    <div>
+                    <div class="node-title-text">
                         <div class="node-name">${escapeHtml(node.label || node.host)}</div>
                         <div class="node-host font-mono ltr-mono">${escapeHtml(node.username || "root")}@${escapeHtml(node.host)}:${node.port || 22}</div>
                     </div>
                 </div>
                 <span class="node-auth-badge">${escapeHtml(authBadge)}</span>
             </div>
-            <div class="node-specs-row font-mono ltr-mono">
-                <span>${escapeHtml(cpuText)}</span>
-                <span>&middot;</span>
-                <span>${escapeHtml(ramText)}</span>
-                ${mtuText ? `<span>&middot;</span><span>${escapeHtml(mtuText)}</span>` : ""}
-                ${prof.virt && prof.virt !== "none" ? `<span>&middot;</span><span>${escapeHtml(prof.virt)}</span>` : ""}
+
+            <div class="node-spec-grid">
+                <div class="node-spec-cell">
+                    <span class="node-spec-label">CPU</span>
+                    <strong class="node-spec-val font-mono ltr-mono">${escapeHtml(cpuText)}</strong>
+                </div>
+                <div class="node-spec-cell">
+                    <span class="node-spec-label">RAM</span>
+                    <strong class="node-spec-val font-mono ltr-mono">${escapeHtml(ramText)}</strong>
+                </div>
+                <div class="node-spec-cell">
+                    <span class="node-spec-label">WAN MTU</span>
+                    <strong class="node-spec-val font-mono ltr-mono">${escapeHtml(mtuText)}</strong>
+                </div>
+                <div class="node-spec-cell">
+                    <span class="node-spec-label">OS</span>
+                    <strong class="node-spec-val" title="${escapeHtml(osText + virtTag)}">${escapeHtml(osText)}${escapeHtml(virtTag)}</strong>
+                </div>
             </div>
-            <div class="node-os-line">${escapeHtml(prof.os_pretty || (isOnline ? "Linux" : t("nodes.offline_label", {}, "Unreachable")))}</div>
+
             ${errMsg ? `<div class="node-err-banner">${escapeHtml(errMsg)}</div>` : ""}
-            <div class="node-caps-row">
-                ${getCapBadgeHtml(caps.ipip_fou, "IPIP-FOU")}
-                ${getCapBadgeHtml(caps.gre_fou, "GRE-FOU")}
-                ${getCapBadgeHtml(caps.esp_direct, "ESP")}
-                ${getCapBadgeHtml(caps.tcp_tun, "TCP-TUN")}
-            </div>
-            <div class="node-card-actions">
-                <button type="button" class="btn btn-secondary btn-xs" onclick="window.refreshNodeItem('${escapeHtml(node.id)}')" title="${escapeHtml(t("nodes.refresh", {}, "Refresh"))}">
-                    ${escapeHtml(t("nodes.refresh", {}, "Refresh"))}
-                </button>
-                ${!node.is_primary ? `
-                    <button type="button" class="btn btn-secondary btn-xs" onclick="window.openEditNodeModal('${escapeHtml(node.id)}')">${escapeHtml(t("nodes.edit", {}, "Edit"))}</button>
-                    <button type="button" class="btn btn-danger-soft btn-xs" onclick="window.deleteNodeItem('${escapeHtml(node.id)}')">${escapeHtml(t("nodes.remove", {}, "Remove"))}</button>
-                ` : `
-                    <button type="button" class="btn btn-primary btn-xs" onclick="window.openAddNodeModal()">+ ${escapeHtml(t("nodes.add_remote_short", {}, "Add Remote"))}</button>
-                `}
+
+            <div class="node-card-footer">
+                <div class="node-caps-row">
+                    ${getCapBadgeHtml(caps.ipip_fou, "IPIP")}
+                    ${getCapBadgeHtml(caps.gre_fou, "GRE")}
+                    ${getCapBadgeHtml(caps.esp_direct, "ESP")}
+                    ${getCapBadgeHtml(caps.tcp_tun, "TCP-TUN")}
+                </div>
+                <div class="node-card-actions">
+                    <button type="button" class="btn btn-secondary btn-xs" onclick="window.refreshNodeItem('${escapeHtml(node.id)}')" title="${escapeHtml(t("nodes.refresh", {}, "Refresh"))}">
+                        ${escapeHtml(t("nodes.refresh", {}, "Refresh"))}
+                    </button>
+                    ${!node.is_primary ? `
+                        <button type="button" class="btn btn-secondary btn-xs" onclick="window.openEditNodeModal('${escapeHtml(node.id)}')">${escapeHtml(t("nodes.edit", {}, "Edit"))}</button>
+                        <button type="button" class="btn btn-danger-soft btn-xs" onclick="window.deleteNodeItem('${escapeHtml(node.id)}')">${escapeHtml(t("nodes.remove", {}, "Remove"))}</button>
+                    ` : ""}
+                </div>
             </div>
         </div>`;
     }).join("");
@@ -170,7 +217,7 @@ function renderTunnelsGrid() {
         <div class="tunnels-empty-card">
             <div class="empty-title">${escapeHtml(t("tunnels.empty_title", {}, "No tunnels active or discovered yet"))}</div>
             <div class="empty-desc">${escapeHtml(t("tunnels.empty_desc", {}, "Add a remote server via SSH and create a tunnel, or click Scan if you already installed one via CLI."))}</div>
-            <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:14px;">
+            <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:16px;">
                 <button type="button" class="btn btn-secondary" onclick="window.openAddNodeModal()">${escapeHtml(t("nodes.add_btn", {}, "+ Add Server Node"))}</button>
                 <button type="button" class="btn btn-primary" onclick="window.openCreateTunnelModal()">${escapeHtml(t("tunnels.create_btn", {}, "+ Create Tunnel"))}</button>
             </div>
@@ -188,6 +235,12 @@ function renderTunnelsGrid() {
             : t("tunnels.src_discovered", {}, "Discovered");
         const protoName = PROTOCOL_META[tun.protocol]?.transport || "";
         const portBadge = tun.port && tun.protocol !== "esp_direct" ? `${protoName}:${tun.port}` : protoName;
+        const rawLabel = String(tun.label || "").trim();
+        const protoDisplay = tun.protocol_name || tun.protocol;
+        const shortId = ir?.id || kh?.id || "";
+        const displayTitle = (!rawLabel || rawLabel.startsWith(protoDisplay))
+            ? `#${shortId || idx + 1}`
+            : rawLabel;
 
         const irLabel = ir ? (getNodeById(ir.node_id)?.label || ir.node_label || ir.node_id) : t("tunnels.unpaired_side", {}, "External / Unpaired");
         const khLabel = kh ? (getNodeById(kh.node_id)?.label || kh.node_label || kh.node_id) : t("tunnels.unpaired_side", {}, "External / Unpaired");
@@ -199,12 +252,11 @@ function renderTunnelsGrid() {
         <div class="tunnel-pair-card" data-tunnel-idx="${idx}">
             <div class="tunnel-pair-head">
                 <div class="tunnel-pair-title-group">
-                    <span class="tunnel-proto-tag">${escapeHtml(tun.protocol_name || tun.protocol)}</span>
-                    <strong class="tunnel-pair-label">${escapeHtml(tun.label || "")}</strong>
-                    <span class="tunnel-source-tag ${tun.source === "managed" ? "src-managed" : "src-discovered"}">${escapeHtml(sourceLabel)}</span>
+                    <span class="tunnel-proto-tag">${escapeHtml(protoDisplay)}</span>
+                    <strong class="tunnel-pair-label">${escapeHtml(displayTitle)}</strong>
                 </div>
                 <div class="tunnel-pair-badges">
-                    <span class="tunnel-meta-pill font-mono ltr-mono">${escapeHtml(portBadge)} &middot; MTU ${escapeHtml(String(tun.mtu || "--"))}</span>
+                    <span class="tunnel-source-tag ${tun.source === "managed" ? "src-managed" : "src-discovered"}">${escapeHtml(sourceLabel)}</span>
                     <span class="tunnel-state-pill ${statusCls}">${escapeHtml(statusLabel)}</span>
                 </div>
             </div>
@@ -212,26 +264,44 @@ function renderTunnelsGrid() {
             <div class="tunnel-link-visual">
                 <div class="tunnel-ep-box">
                     <div class="ep-role">${escapeHtml(t("tunnels.role_iran", {}, "Iran / Relay"))}</div>
-                    <div class="ep-node">${escapeHtml(irLabel)}</div>
-                    <div class="ep-iface font-mono ltr-mono">${escapeHtml(ir ? ir.ifname : "--")} &middot; ${escapeHtml(irIp)}</div>
+                    <div class="ep-node" title="${escapeHtml(irLabel)}">${escapeHtml(irLabel)}</div>
+                    <div class="ep-meta-row font-mono ltr-mono">
+                        <span class="ep-iface-pill">${escapeHtml(ir ? ir.ifname : "--")}</span>
+                        <span class="ep-ip-text">${escapeHtml(irIp)}</span>
+                    </div>
                 </div>
+
                 <div class="tunnel-link-bridge">
-                    <div class="bridge-line"></div>
                     <span class="bridge-tag font-mono ltr-mono">${escapeHtml(tun.subnet_prefix ? `${tun.subnet_prefix}.0/30` : "--")}</span>
+                    <div class="bridge-arrow" aria-hidden="true">
+                        <span class="bridge-line"></span>
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                            <polyline points="9 6 15 12 9 18" />
+                        </svg>
+                    </div>
+                    <span class="bridge-proto-pill font-mono ltr-mono">${escapeHtml(portBadge)} &middot; MTU ${escapeHtml(String(tun.mtu || "--"))}</span>
                 </div>
+
                 <div class="tunnel-ep-box">
                     <div class="ep-role">${escapeHtml(t("tunnels.role_kharej", {}, "Kharej / Exit"))}</div>
-                    <div class="ep-node">${escapeHtml(khLabel)}</div>
-                    <div class="ep-iface font-mono ltr-mono">${escapeHtml(kh ? kh.ifname : "--")} &middot; ${escapeHtml(khIp)}</div>
+                    <div class="ep-node" title="${escapeHtml(khLabel)}">${escapeHtml(khLabel)}</div>
+                    <div class="ep-meta-row font-mono ltr-mono">
+                        <span class="ep-iface-pill">${escapeHtml(kh ? kh.ifname : "--")}</span>
+                        <span class="ep-ip-text">${escapeHtml(khIp)}</span>
+                    </div>
                 </div>
             </div>
 
-            <div class="tunnel-pair-actions">
-                <button type="button" class="btn btn-primary btn-xs" onclick="window.runTunnelTest(${idx})">${escapeHtml(t("tunnels.btn_test", {}, "Test Tunnel"))}</button>
-                ${ir ? `<button type="button" class="btn btn-secondary btn-xs" onclick="window.useTunnelInPortRule(${idx})">${escapeHtml(t("tunnels.btn_use_rule", {}, "Use in Port Rule"))}</button>` : ""}
-                <button type="button" class="btn btn-secondary btn-xs" onclick="window.triggerTunnelAction(${idx}, 'restart')">${escapeHtml(t("tunnels.btn_restart", {}, "Restart"))}</button>
-                <button type="button" class="btn btn-secondary btn-xs" onclick="window.triggerTunnelAction(${idx}, 'optimize')">${escapeHtml(t("tunnels.btn_optimize", {}, "Optimize"))}</button>
-                <button type="button" class="btn btn-danger-soft btn-xs" onclick="window.triggerTunnelAction(${idx}, 'delete')">${escapeHtml(t("tunnels.btn_delete", {}, "Delete"))}</button>
+            <div class="tunnel-pair-footer">
+                <div class="tunnel-actions-primary">
+                    <button type="button" class="btn btn-primary btn-xs" onclick="window.runTunnelTest(${idx})">${escapeHtml(t("tunnels.btn_test", {}, "Test Tunnel"))}</button>
+                    ${ir ? `<button type="button" class="btn btn-secondary btn-xs" onclick="window.useTunnelInPortRule(${idx})">${escapeHtml(t("tunnels.btn_use_rule", {}, "Use in Port Rule"))}</button>` : ""}
+                </div>
+                <div class="tunnel-actions-secondary">
+                    <button type="button" class="btn btn-ghost-subtle btn-xs" onclick="window.triggerTunnelAction(${idx}, 'restart')">${escapeHtml(t("tunnels.btn_restart", {}, "Restart"))}</button>
+                    <button type="button" class="btn btn-ghost-subtle btn-xs" onclick="window.triggerTunnelAction(${idx}, 'optimize')">${escapeHtml(t("tunnels.btn_optimize", {}, "Optimize"))}</button>
+                    <button type="button" class="btn btn-danger-soft btn-xs" onclick="window.triggerTunnelAction(${idx}, 'delete')">${escapeHtml(t("tunnels.btn_delete", {}, "Delete"))}</button>
+                </div>
             </div>
         </div>`;
     }).join("");
@@ -254,6 +324,7 @@ export function openAddNodeModal() {
     document.getElementById("nodeTestPreview").style.display = "none";
     document.getElementById("nodeModalError").style.display = "none";
     syncNodeAuthVisibility();
+    resetNodeModalButtons();
     modal.classList.add("show");
 }
 
@@ -275,6 +346,7 @@ export function openEditNodeModal(nodeId) {
     document.getElementById("nodeTestPreview").style.display = "none";
     document.getElementById("nodeModalError").style.display = "none";
     syncNodeAuthVisibility();
+    resetNodeModalButtons();
     modal.classList.add("show");
 }
 
@@ -312,12 +384,15 @@ async function handleTestNodeConnection() {
     const errBox = document.getElementById("nodeModalError");
     const preview = document.getElementById("nodeTestPreview");
     const btn = document.getElementById("btnTestNodeSsh");
+    const saveBtn = document.getElementById("btnSaveNode");
+    if (btn?.disabled || saveBtn?.disabled) return;
     if (errBox) errBox.style.display = "none";
     if (preview) preview.style.display = "none";
 
     const payload = collectNodeFormPayload();
     if (!payload.label) payload.label = payload.host || "Test Node";
-    if (btn) btn.disabled = true;
+    setButtonBusy(btn, true, t("nodes.btn_testing", {}, "Testing..."));
+    if (saveBtn) saveBtn.disabled = true;
 
     try {
         const res = await fetch(`${API_BASE}/nodes/test`, {
@@ -356,7 +431,9 @@ async function handleTestNodeConnection() {
             errBox.style.display = "block";
         }
     } finally {
-        if (btn) btn.disabled = false;
+        setButtonBusy(btn, false);
+        if (btn) btn.textContent = t("nodes.btn_test", {}, "Test & Inspect");
+        if (saveBtn) saveBtn.disabled = false;
     }
 }
 
@@ -364,8 +441,13 @@ async function handleSaveNodeForm(e) {
     e.preventDefault();
     const errBox = document.getElementById("nodeModalError");
     const btn = document.getElementById("btnSaveNode");
+    const testBtn = document.getElementById("btnTestNodeSsh");
+    const cancelBtn = document.getElementById("btnCancelNodeModal");
+    if (btn?.disabled || testBtn?.disabled) return;
     if (errBox) errBox.style.display = "none";
-    if (btn) btn.disabled = true;
+    setButtonBusy(btn, true, t("nodes.btn_saving", {}, "Connecting & Saving..."));
+    if (testBtn) testBtn.disabled = true;
+    if (cancelBtn) cancelBtn.disabled = true;
 
     const payload = collectNodeFormPayload();
     try {
@@ -390,7 +472,10 @@ async function handleSaveNodeForm(e) {
             errBox.style.display = "block";
         }
     } finally {
-        if (btn) btn.disabled = false;
+        setButtonBusy(btn, false);
+        if (btn) btn.textContent = t("nodes.btn_save", {}, "Connect & Save");
+        if (testBtn) testBtn.disabled = false;
+        if (cancelBtn) cancelBtn.disabled = false;
     }
 }
 
@@ -595,6 +680,12 @@ async function handleDeployTunnelSubmit(e) {
         race_small: parseInt(document.getElementById("wizRaceSmall")?.value || "3", 10),
     };
 
+    const deployBtn = document.getElementById("btnWizDeploy");
+    const cancelBtn = document.getElementById("btnCancelTunnelWizard");
+    if (deployBtn?.disabled) return;
+    setButtonBusy(deployBtn, true, t("tunnels.wiz_deploying", {}, "Starting Deployment..."));
+    if (cancelBtn) cancelBtn.disabled = true;
+
     try {
         const res = await fetch(`${API_BASE}/tunnels`, {
             method: "POST",
@@ -614,6 +705,10 @@ async function handleDeployTunnelSubmit(e) {
             errBox.textContent = err.message;
             errBox.style.display = "block";
         }
+    } finally {
+        setButtonBusy(deployBtn, false);
+        if (deployBtn) deployBtn.textContent = t("tunnels.wiz_deploy", {}, "Deploy & Verify Tunnel");
+        if (cancelBtn) cancelBtn.disabled = false;
     }
 }
 
@@ -773,7 +868,16 @@ export function useTunnelInPortRule(idx) {
 }
 
 export function initTunnelsSection() {
-    document.getElementById("btnScanTunnels")?.addEventListener("click", () => loadTunnelsWorkspace(true));
+    document.getElementById("btnScanTunnels")?.addEventListener("click", async () => {
+        const scanBtn = document.getElementById("btnScanTunnels");
+        if (scanBtn?.disabled) return;
+        setButtonBusy(scanBtn, true, t("tunnels.scanning_btn", {}, "Scanning..."));
+        try {
+            await loadTunnelsWorkspace(true);
+        } finally {
+            setButtonBusy(scanBtn, false);
+        }
+    });
     document.getElementById("btnAddNode")?.addEventListener("click", openAddNodeModal);
     document.getElementById("btnCreateTunnel")?.addEventListener("click", openCreateTunnelModal);
 

@@ -1049,10 +1049,14 @@
 }
 
 [dir="rtl"] .node-host,
-[dir="rtl"] .ep-iface,
+[dir="rtl"] .ep-meta-row,
 [dir="rtl"] .bridge-tag,
-[dir="rtl"] .tun-check-metrics,
-[dir="rtl"] .node-specs-row {
+[dir="rtl"] .bridge-proto-pill,
+[dir="rtl"] .tun-check-metrics {
     direction: ltr !important;
     unicode-bidi: embed !important;
+}
+
+[dir="rtl"] .bridge-arrow svg {
+    transform: rotate(180deg);
 }
