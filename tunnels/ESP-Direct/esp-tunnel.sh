@@ -6,7 +6,7 @@
 # ║  Supports XForwarder DSR (SYN-ACK/Direct) & Standalone Relay   ║
 # ╚════════════════════════════════════════════════════════════════╝
 
-VERSION="1.1.1"
+VERSION="1.1.2"
 
 # ─── Colors ───────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -521,7 +521,8 @@ CHARON
 
 generate_swanctl_conf() {
     local tid="$1" role="$2" local_real="$3" remote_real="$4" outside_tun_ip="$5"
-    local if_id="$6" reqid="$7" psk="$8"
+    local if_id="$6" reqid="$7" psk="$8" encap_mode="${9:-yes}"
+    [ "$encap_mode" = "no" ] || encap_mode="yes"
     local conn_name="esp-tun-${tid}"
     local child_name="esp-tun-${tid}-child"
     local conf_file="${SWANCTL_DIR}/${conn_name}.conf"
@@ -547,7 +548,7 @@ connections {
         remote_addrs = ${remote_real}
         proposals = aes256-sha256-modp2048
         mobike = no
-        encap = no
+        encap = ${encap_mode}
         unique = replace
         keyingtries = 0
         dpd_delay = 20s
@@ -615,6 +616,7 @@ TUN_MTU="${TUN_MTU}"
 IF_ID="${IF_ID}"
 REQ_ID="${REQ_ID}"
 DSR_MODE="${DSR_MODE}"
+ENCAP_MODE="${ENCAP_MODE:-yes}"
 CLIENT_PORT="${CLIENT_PORT}"
 BACKEND_PORT="${BACKEND_PORT}"
 ROUTE_TABLE="${ROUTE_TABLE}"
@@ -1066,6 +1068,15 @@ setup_role() {
     read_mtu "XFRM interface MTU" "1400" tun_mtu
 
     echo ""
+    msg_info "ESP encapsulation / transport mode:"
+    echo -e "   ${GREEN}1)${NC} ESP-in-UDP (UDP 4500 NAT-T, encap=yes — Recommended, avoids ISP Proto 50 drops)"
+    echo -e "   ${CYAN}2)${NC} Raw ESP (IP Protocol 50, encap=no)"
+    local emode="" encap_mode="yes"
+    read -r -p "  Select [1]: " emode
+    emode=$(echo "${emode:-1}" | tr -d '\r\n[:space:]')
+    [ "$emode" = "2" ] && encap_mode="no"
+
+    echo ""
     msg_info "Forwarding integration mode:"
     echo -e "   ${GREEN}1)${NC} Pure ESP interface only — manage forwarding in XForwarder (Recommended)"
     echo -e "      (Use 'nftables_dsr_synack' on Iran and 'nftables_dsr_direct' on Outside)"
@@ -1102,6 +1113,7 @@ setup_role() {
     echo -e "  Local Tunnel IP  : ${YELLOW}${local_tun}${NC}"
     echo -e "  Peer Tunnel IP   : ${YELLOW}${remote_tun}${NC}"
     echo -e "  MTU              : ${WHITE}${tun_mtu}${NC}"
+    echo -e "  Encap Mode       : ${CYAN}${encap_mode}${NC}"
     echo -e "  Forward Mode     : ${MAGENTA}${dsr_mode}${NC}"
     if [ "$dsr_mode" = "standalone" ]; then
         echo -e "  Client/Backend   : ${CYAN}${client_port} -> ${outside_tun_ip}:${backend_port}${NC} (table ${route_table}, mark ${route_mark})"
@@ -1128,6 +1140,7 @@ setup_role() {
     IF_ID="$if_id"
     REQ_ID="$reqid"
     DSR_MODE="$dsr_mode"
+    ENCAP_MODE="$encap_mode"
     CLIENT_PORT="$client_port"
     BACKEND_PORT="$backend_port"
     ROUTE_TABLE="$route_table"
@@ -1140,7 +1153,7 @@ setup_role() {
 
     persist_sysctl_tuning
     ensure_charon_no_routes
-    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val"
+    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode"
     generate_esp_up "$up_script"
     generate_esp_down "$down_script"
     generate_watchdog "$wd_script"
@@ -1158,6 +1171,7 @@ setup_role() {
         echo -e " ${YELLOW}${BOLD}Copy these settings to your Kharej server (Step 4):${NC}"
         echo -e "  Tunnel ID     : ${WHITE}${tid}${NC}"
         echo -e "  Subnet Prefix : ${WHITE}${custom_sub}${NC}"
+        echo -e "  Encap Mode    : ${WHITE}${encap_mode}${NC}"
         echo -e "  64-hex PSK    : ${YELLOW}${BOLD}${psk_val}${NC}"
         echo -e "  ${DIM}(Saved at ${psk_file}, chmod 600)${NC}"
         print_double_line
@@ -1169,7 +1183,7 @@ setup_role() {
            ping -c 2 -W 1 -I "${tun_if}" "${remote_tun}" >/dev/null 2>&1; then
             msg_ok "ESP IPsec SA is INSTALLED and peer ${remote_tun} is reachable over ${tun_if}!"
         else
-            msg_warn "Tunnel started; waiting for Iran to initiate or allow UDP 500 + IP Proto 50 (ESP)."
+            msg_warn "Tunnel started; waiting for Iran to initiate or allow UDP 500 + UDP 4500 (ESP-in-UDP) / IP Proto 50."
         fi
     fi
     if [ "$dsr_mode" = "xforwarder" ]; then
@@ -1457,7 +1471,7 @@ upgrade_single_tunnel() {
     fi
 
     local role tun_if if_wan local_real remote_real local_tun remote_tun
-    local tun_mtu if_id reqid dsr_mode client_port backend_port route_table rule_prio route_mark
+    local tun_mtu if_id reqid dsr_mode encap_mode client_port backend_port route_table rule_prio route_mark
     role=$(extract_up_var "ROLE" "$up_f")
     tun_if=$(extract_up_var "TUN_IF" "$up_f")
     if_wan=$(extract_up_var "IF_WAN" "$up_f")
@@ -1469,6 +1483,7 @@ upgrade_single_tunnel() {
     if_id=$(extract_up_var "IF_ID" "$up_f")
     reqid=$(extract_up_var "REQ_ID" "$up_f")
     dsr_mode=$(extract_up_var "DSR_MODE" "$up_f")
+    encap_mode=$(extract_up_var "ENCAP_MODE" "$up_f")
     client_port=$(extract_up_var "CLIENT_PORT" "$up_f")
     backend_port=$(extract_up_var "BACKEND_PORT" "$up_f")
     route_table=$(extract_up_var "ROUTE_TABLE" "$up_f")
@@ -1482,6 +1497,15 @@ upgrade_single_tunnel() {
     [ -z "$if_id" ] && if_id=$(printf '0x%x' $((0x4250 + tid)))
     [ -z "$reqid" ] && reqid=$((4251000 + tid))
     [ -z "$dsr_mode" ] && dsr_mode="xforwarder"
+    if [ -n "${CLI_UPGRADE_ENCAP:-}" ]; then
+        if [ "${CLI_UPGRADE_ENCAP}" != "yes" ] && [ "${CLI_UPGRADE_ENCAP}" != "no" ]; then
+            msg_err "Invalid --encap '${CLI_UPGRADE_ENCAP}'. Must be 'yes' or 'no'."
+            return 1
+        fi
+        encap_mode="${CLI_UPGRADE_ENCAP}"
+    fi
+    [ -z "$encap_mode" ] && encap_mode="yes"
+    [ "$encap_mode" = "no" ] || encap_mode="yes"
     [ -z "$client_port" ] && client_port="1036"
     [ -z "$backend_port" ] && backend_port="24443"
     [ -z "$route_table" ] && route_table=$((42500 + tid))
@@ -1533,13 +1557,14 @@ upgrade_single_tunnel() {
     IF_ID="$if_id"
     REQ_ID="$reqid"
     DSR_MODE="$dsr_mode"
+    ENCAP_MODE="$encap_mode"
     CLIENT_PORT="$client_port"
     BACKEND_PORT="$backend_port"
     ROUTE_TABLE="$route_table"
     RULE_PRIORITY="$rule_prio"
     ROUTE_MARK="$route_mark"
 
-    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val"
+    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode"
     generate_esp_up "$up_f"
     generate_esp_down "$down_f"
     generate_watchdog "$wd_f"
@@ -1568,7 +1593,7 @@ upgrade_single_tunnel() {
         systemctl restart "esp-watchdog-${tid}.timer" || true
     fi
 
-    msg_ok "Upgraded esp${tid} (${role}, ${dsr_mode}) to v${VERSION}: replay_window=1024, unique=replace, smart watchdog, XForwarder route sync."
+    msg_ok "Upgraded esp${tid} (${role}, ${dsr_mode}, encap=${encap_mode}) to v${VERSION}: replay_window=1024, unique=replace, smart watchdog, XForwarder route sync."
     return 0
 }
 
@@ -1578,6 +1603,7 @@ do_upgrade_tunnels() {
     echo -e " ${CYAN}${BOLD}Upgrade Existing ESP Tunnels to v${VERSION}${NC}"
     print_line
     msg_info "Preserves all IPs, subnets, ports, and PSKs while applying:"
+    echo -e "   - ${GREEN}encap = yes (ESP-in-UDP / UDP 4500)${NC} (fixes ISP Proto 50 packet loss)"
     echo -e "   - ${GREEN}replay_window = 1024${NC} (fixes XfrmInStateSeqError packet drops)"
     echo -e "   - ${GREEN}unique = replace${NC} + ${GREEN}rekey_time = 2h${NC} + clean single CHILD_SA"
     echo -e "   - ${GREEN}Smart 2-stage watchdog${NC} (avoids deleting espN netdev on Kharej)"
@@ -1715,7 +1741,7 @@ cli_esp_ensure_prereqs() {
 }
 
 cli_esp_list_json() {
-    local ids=() tid up_f tun_if role lreal rreal ltun rtun mtu dmode st link_up
+    local ids=() tid up_f tun_if role lreal rreal ltun rtun mtu dmode emode st link_up
     mapfile -t ids < <(get_all_tunnel_ids)
     printf '['
     local first=1
@@ -1729,17 +1755,23 @@ cli_esp_list_json() {
         rtun=$(extract_up_var "REMOTE_TUN" "$up_f")
         mtu=$(extract_up_var "TUN_MTU" "$up_f")
         dmode=$(extract_up_var "DSR_MODE" "$up_f")
+        emode=$(extract_up_var "ENCAP_MODE" "$up_f")
+        if [ -z "$emode" ] && [ -f "${SWANCTL_DIR}/esp-tun-${tid}.conf" ]; then
+            emode=$(grep -E '^[[:space:]]*encap[[:space:]]*=' "${SWANCTL_DIR}/esp-tun-${tid}.conf" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
+        fi
+        [ "$emode" = "no" ] || emode="yes"
         [ -z "$rtun" ] && [ -n "$ltun" ] && rtun=$(derive_remote_tun_from_local "$ltun")
         st=$(systemctl is-active "esp-tunnel-${tid}.service" 2>/dev/null || echo "inactive")
         link_up="false"
         ip link show dev "$tun_if" 2>/dev/null | grep -q "UP" && link_up="true"
         [ $first -eq 0 ] && printf ','
         first=0
-        printf '{"id":%s,"protocol":"esp_direct","ifname":"%s","role":"%s","local_real":"%s","remote_real":"%s","local_tun":"%s","remote_tun":"%s","mtu":%s,"mode":"%s","service":"esp-tunnel-%s.service","status":"%s","link_up":%s}' \
+        printf '{"id":%s,"protocol":"esp_direct","ifname":"%s","role":"%s","local_real":"%s","remote_real":"%s","local_tun":"%s","remote_tun":"%s","mtu":%s,"mode":"%s","encap":"%s","service":"esp-tunnel-%s.service","status":"%s","link_up":%s}' \
             "$tid" "$(esp_json_escape "$tun_if")" "$(esp_json_escape "$role")" \
             "$(esp_json_escape "$lreal")" "$(esp_json_escape "$rreal")" \
             "$(esp_json_escape "$ltun")" "$(esp_json_escape "$rtun")" \
             "${mtu:-1400}" "$(esp_json_escape "${dmode:-xforwarder}")" \
+            "$(esp_json_escape "$emode")" \
             "$tid" "$(esp_json_escape "$st")" "$link_up"
     done
     printf ']\n'
@@ -1748,11 +1780,16 @@ cli_esp_list_json() {
 cli_esp_install() {
     local tid="$1" role="$2" dsr_mode="$3" local_real="$4" remote_real="$5"
     local custom_sub="$6" tun_mtu="$7" psk_val="$8" if_wan="$9"
-    local client_port="${10:-1036}" backend_port="${11:-24443}"
+    local client_port="${10:-1036}" backend_port="${11:-24443}" encap_mode="${12:-yes}"
 
     [[ "$tid" =~ ^[0-9]+$ ]] && [ "$tid" -ge 1 ] && [ "$tid" -le 254 ] || { msg_err "Invalid Tunnel ID: ${tid}"; return 1; }
     [ "$role" = "iran" ] || [ "$role" = "kharej" ] || { msg_err "Invalid role: ${role}"; return 1; }
     [ "$dsr_mode" = "xforwarder" ] || [ "$dsr_mode" = "standalone" ] || dsr_mode="xforwarder"
+    [ -z "$encap_mode" ] && encap_mode="yes"
+    if [ "$encap_mode" != "yes" ] && [ "$encap_mode" != "no" ]; then
+        msg_err "Invalid --encap '${encap_mode}'. Must be 'yes' or 'no'."
+        return 1
+    fi
 
     cli_esp_ensure_prereqs || return 1
 
@@ -1817,7 +1854,7 @@ cli_esp_install() {
     TUNNEL_ID="$tid"; ROLE="$role"; TUN_IF="$tun_if"; IF_WAN="$if_wan"
     LOCAL_REAL="$local_real"; REMOTE_REAL="$remote_real"
     LOCAL_TUN="$local_tun"; REMOTE_TUN="$remote_tun"; TUN_MTU="$tun_mtu"
-    IF_ID="$if_id"; REQ_ID="$reqid"; DSR_MODE="$dsr_mode"
+    IF_ID="$if_id"; REQ_ID="$reqid"; DSR_MODE="$dsr_mode"; ENCAP_MODE="$encap_mode"
     CLIENT_PORT="$client_port"; BACKEND_PORT="$backend_port"
     ROUTE_TABLE="$route_table"; RULE_PRIORITY="$rule_prio"; ROUTE_MARK="$route_mark"
 
@@ -1827,7 +1864,7 @@ cli_esp_install() {
 
     persist_sysctl_tuning
     ensure_charon_no_routes
-    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val"
+    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode"
     generate_esp_up "$up_script"
     generate_esp_down "$down_script"
     generate_watchdog "$wd_script"
@@ -1883,17 +1920,13 @@ fi
 
 check_root
 
-if [ "${1:-}" = "--upgrade" ] || [ "${1:-}" = "upgrade" ]; then
-    do_upgrade_tunnels
-    exit 0
-fi
-
 if [ $# -gt 0 ]; then
     CLI_ACTION="" CLI_NONINTERACTIVE=0 CLI_JSON=0 CLI_ID="" CLI_ROLE="" CLI_MODE="xforwarder"
     CLI_LOCAL_IP="" CLI_REMOTE_IP="" CLI_SUBNET="" CLI_MTU="" CLI_PSK="" CLI_WAN=""
-    CLI_CLIENT_PORT="1036" CLI_BACKEND_PORT="24443"
+    CLI_CLIENT_PORT="1036" CLI_BACKEND_PORT="24443" CLI_ENCAP="yes" CLI_UPGRADE_ENCAP=""
     while [ $# -gt 0 ]; do
         case "$1" in
+            --upgrade|upgrade) CLI_ACTION="upgrade"; shift ;;
             --non-interactive) CLI_NONINTERACTIVE=1; shift ;;
             --json) CLI_JSON=1; shift ;;
             --action) CLI_ACTION="${2:-}"; shift 2 ;;
@@ -1908,6 +1941,7 @@ if [ $# -gt 0 ]; then
             --wan) CLI_WAN="${2:-}"; shift 2 ;;
             --client-port) CLI_CLIENT_PORT="${2:-}"; shift 2 ;;
             --backend-port) CLI_BACKEND_PORT="${2:-}"; shift 2 ;;
+            --encap) CLI_ENCAP="${2:-}"; CLI_UPGRADE_ENCAP="${2:-}"; shift 2 ;;
             *) msg_err "Unknown argument: $1"; exit 2 ;;
         esac
     done
@@ -1916,7 +1950,7 @@ if [ $# -gt 0 ]; then
             cli_esp_list_json
             exit 0 ;;
         install)
-            cli_esp_install "$CLI_ID" "$CLI_ROLE" "$CLI_MODE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_SUBNET" "$CLI_MTU" "$CLI_PSK" "$CLI_WAN" "$CLI_CLIENT_PORT" "$CLI_BACKEND_PORT"
+            cli_esp_install "$CLI_ID" "$CLI_ROLE" "$CLI_MODE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_SUBNET" "$CLI_MTU" "$CLI_PSK" "$CLI_WAN" "$CLI_CLIENT_PORT" "$CLI_BACKEND_PORT" "$CLI_ENCAP"
             rc=$?
             [ "$CLI_JSON" -eq 1 ] && [ $rc -eq 0 ] && cli_esp_list_json
             exit $rc ;;

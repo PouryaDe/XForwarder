@@ -238,10 +238,16 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
         mode = str(raw.get("mode", "xforwarder") or "xforwarder").strip().lower()
         if mode not in ("xforwarder", "standalone"):
             return False, "ESP-Direct mode must be 'xforwarder' or 'standalone'", {}
+        raw_encap = raw.get("encap")
+        if isinstance(raw_encap, bool):
+            return False, "ESP-Direct encap must be 'yes' or 'no'", {}
+        encap = "yes" if raw_encap is None or raw_encap == "" else str(raw_encap).strip().lower()
+        if encap not in ("yes", "no"):
+            return False, "ESP-Direct encap must be 'yes' or 'no'", {}
         psk = str(raw.get("psk", "") or "").strip() or secrets.token_hex(32)
         if not _HEX_64_REGEX.fullmatch(psk):
             return False, "ESP-Direct PSK must be exactly 64 hex characters", {}
-        clean["mode"], clean["psk"] = mode, psk
+        clean["mode"], clean["encap"], clean["psk"] = mode, encap, psk
 
     if proto == "tcp_tun":
         try:
@@ -284,7 +290,7 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
         if ls and rs:
             args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
     elif proto == "esp_direct":
-        args.extend(["--mode", cfg.get("mode", "xforwarder"), "--psk", cfg["psk"]])
+        args.extend(["--mode", cfg.get("mode", "xforwarder"), "--encap", cfg.get("encap", "yes"), "--psk", cfg["psk"]])
     elif proto == "tcp_tun":
         args.extend([
             "--port", str(cfg["port"]), "--streams", str(cfg["streams"]),
@@ -498,15 +504,24 @@ def execute_tunnel_action(
     for nid, tid in targets:
         script_path = _resolve_node_script_path(nid, proto)
         if nid != PRIMARY_NODE_ID and runner is None:
-            chk = run_node_command(
-                nid, f"test -f {shlex.quote(script_path)}", timeout=10.0,
-                nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
-            )
-            if not chk.get("ok"):
-                sync_directory_to_node(
+            # Always re-stage scripts on optimize so remote nodes pick up latest fixes
+            need_sync = cli_action == "optimize"
+            if not need_sync:
+                chk = run_node_command(
+                    nid, f"test -f {shlex.quote(script_path)}", timeout=10.0,
+                    nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+                )
+                need_sync = not chk.get("ok")
+            if need_sync:
+                sync_res = sync_directory_to_node(
                     nid, local_dir, f"/opt/xforwarder-tunnels/{meta['dir']}",
                     timeout=30.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
                 )
+                if not sync_res.get("ok"):
+                    err_msg = sync_res.get("error", "failed to sync tunnel scripts")
+                    results[f"{nid}:{tid}"] = sync_res
+                    errors.append(f"{nid} (#{tid}): {err_msg}")
+                    continue
         res = run_node_command(
             nid, build_lifecycle_command(script_path, cli_action, tid), timeout=45.0,
             nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
@@ -611,7 +626,7 @@ def test_tunnel_end_to_end(
         if proto == "esp_direct":
             proto_ok = kv.get("SA_UP") == "1"
             if svc_ok and not proto_ok:
-                diagnosis.append(f"{side_label}: IKEv2/ESP SA not established — ensure UDP 500 and IP Proto 50 (ESP) are open between both servers.")
+                diagnosis.append(f"{side_label}: IKEv2/ESP SA not established — ensure UDP 500/4500 (ESP-in-UDP) or IP Proto 50 (ESP) are open between both servers.")
         elif proto in ("gre_fou", "ipip_fou"):
             proto_ok = kv.get("FOU_UP") == "1"
             if svc_ok and not proto_ok:

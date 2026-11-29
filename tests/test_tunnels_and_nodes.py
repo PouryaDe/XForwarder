@@ -66,6 +66,8 @@ class TestStandaloneTunnelsSuite(unittest.TestCase):
             esp_txt = ef.read()
         self.assertIn('ip link del dev "esp${id}"', esp_txt)
         self.assertIn('nft delete table ip "esp_dsr_${id}"', esp_txt)
+        self.assertIn("--encap", esp_txt)
+        self.assertIn("encap = ${encap_mode}", esp_txt)
         with open(os.path.join(REPO_ROOT, "tunnels", "TCP-TUN", "tcptun.sh"), "r", encoding="utf-8") as tf:
             tcp_txt = tf.read()
         self.assertIn("tcptun${TUN_ID}-up.sh", tcp_txt)
@@ -473,6 +475,14 @@ class TestTunnelManagerAndDiscovery(unittest.TestCase):
             "tunnel_id": 1, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.2",
             "psk": "short-psk",
         })[0])
+        ok_esp, err_esp, clean_esp = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "esp_direct", "iran_node_id": "primary", "kharej_node_id": "n2",
+            "tunnel_id": 8, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.2",
+        })
+        self.assertTrue(ok_esp, err_esp)
+        self.assertEqual(clean_esp["encap"], "yes")
+        esp_cmd = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/ESP-Direct/esp-tunnel.sh", "iran", clean_esp)
+        self.assertIn("--encap yes", esp_cmd)
         self.assertFalse(tunnel_manager.validate_create_tunnel_payload({
             "protocol": "tcp_tun", "iran_node_id": "primary", "kharej_node_id": "n2",
             "tunnel_id": 1, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.2",
@@ -667,6 +677,80 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
         self.assertEqual(out["khOnly"]["dst"], "node:primary")
         self.assertEqual(out["bothRoles"]["sources"], ["primary"])
         self.assertEqual(out["bothRoles"]["exits"], ["primary", "n2"])
+
+    def test_esp_encap_validation_recommendation_and_remote_optimize_sync(self):
+        # 1. Strict encap validation (bools & invalid strings rejected, empty defaults to 'yes')
+        for bad_encap in (True, False, "invalid", "off", 1):
+            ok, err, _ = tunnel_manager.validate_create_tunnel_payload({
+                "protocol": "esp_direct", "iran_node_id": "primary", "kharej_node_id": "n2",
+                "tunnel_id": 8, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.2",
+                "encap": bad_encap,
+            })
+            self.assertFalse(ok, f"Expected failure for encap={bad_encap!r}")
+            self.assertIn("encap", err.lower())
+
+        ok_no, err_no, clean_no = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "esp_direct", "iran_node_id": "primary", "kharej_node_id": "n2",
+            "tunnel_id": 8, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.2",
+            "encap": "NO",
+        })
+        self.assertTrue(ok_no, err_no)
+        self.assertEqual(clean_no["encap"], "no")
+        self.assertIn("--encap no", tunnel_manager.build_install_command("/opt/xforwarder/tunnels/ESP-Direct/esp-tunnel.sh", "kharej", clean_no))
+
+        # 2. recommend_tunnel_params for esp_direct should return default_port=4500 & encap='yes' without claiming GRE port 1194
+        from core import tunnel_discovery
+        fake_iran = {"id": "primary", "host": "198.51.100.1", "profile": {"ram_mb": 4096, "cpu_cores": 4, "wan_mtu": 1500, "capabilities": {"esp_direct": "ready"}}}
+        fake_kh = {"id": "n2", "host": "203.0.113.2", "profile": {"ram_mb": 4096, "cpu_cores": 4, "wan_mtu": 1500, "capabilities": {"esp_direct": "ready"}}}
+        rec = tunnel_discovery.recommend_tunnel_params("esp_direct", fake_iran, fake_kh, existing_endpoints=[])
+        self.assertEqual(rec["port"], 4500)
+        self.assertEqual(rec["encap"], "yes")
+
+        # 3. execute_tunnel_action('optimize') must re-sync scripts on remote nodes even if old script exists
+        synced = []
+        ran = []
+
+        def fake_run(nid, cmd, timeout=45.0, **kwargs):
+            ran.append((nid, cmd))
+            return {"ok": True, "returncode": 0, "stdout": "", "stderr": ""}
+
+        def fake_sync(nid, local_dir, remote_dir, timeout=30.0, **kwargs):
+            synced.append((nid, local_dir, remote_dir))
+            return {"ok": True}
+
+        with patch("core.tunnel_manager.run_node_command", side_effect=fake_run), \
+             patch("core.tunnel_manager.sync_directory_to_node", side_effect=fake_sync):
+            ok_opt, err_opt, _ = tunnel_manager.execute_tunnel_action({
+                "action": "optimize",
+                "protocol": "esp_direct",
+                "iran": {"node_id": "primary", "id": 8},
+                "kharej": {"node_id": "node-kh", "id": 8},
+            })
+        self.assertTrue(ok_opt, err_opt)
+        self.assertEqual(len(synced), 1)
+        self.assertEqual(synced[0][0], "node-kh")
+        self.assertEqual(synced[0][2], "/opt/xforwarder-tunnels/ESP-Direct")
+        self.assertEqual(len(ran), 2)
+        self.assertIn("--action optimize", ran[0][1])
+        self.assertIn("--action optimize", ran[1][1])
+
+        # 4. Sync failure on remote optimize must abort cleanly without executing stale remote script
+        ran_after_fail = []
+
+        def fake_run_fail(nid, cmd, timeout=45.0, **kwargs):
+            ran_after_fail.append((nid, cmd))
+            return {"ok": True, "returncode": 0, "stdout": "", "stderr": ""}
+
+        with patch("core.tunnel_manager.run_node_command", side_effect=fake_run_fail), \
+             patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": False, "error": "SSH upload failed"}):
+            ok_fail, err_fail, _ = tunnel_manager.execute_tunnel_action({
+                "action": "optimize",
+                "protocol": "esp_direct",
+                "kharej": {"node_id": "node-kh", "id": 8},
+            })
+        self.assertFalse(ok_fail)
+        self.assertIn("SSH upload failed", err_fail)
+        self.assertEqual(ran_after_fail, [])
 
 
 if __name__ == "__main__":

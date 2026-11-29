@@ -60,9 +60,9 @@ TUNNEL_PROTOCOLS: Dict[str, Dict[str, Any]] = {
         "default_mtu": 1400,
         "min_mtu": 1200,
         "max_mtu": 1440,
-        "default_port": 500,
+        "default_port": 4500,
         "uses_port": False,
-        "transport": "ESP+UDP500",
+        "transport": "ESP-in-UDP (500/4500)",
     },
     "tcp_tun": {
         "name": "TCP-TUN (Multi-Stream)",
@@ -664,7 +664,11 @@ def recommend_tunnel_params(
 
     endpoints = existing_endpoints or []
     tid = _find_next_free_tunnel_id(protocol, endpoints, iran_node["id"], kharej_node["id"])
-    port = _find_next_free_port(protocol, endpoints, iran_node["id"], kharej_node["id"])
+    port = (
+        meta["default_port"]
+        if not meta.get("uses_port", True)
+        else _find_next_free_port(protocol, endpoints, iran_node["id"], kharej_node["id"])
+    )
 
     warnings: List[str] = []
     blocking_errors: List[str] = []
@@ -713,6 +717,7 @@ def recommend_tunnel_params(
         rec["gre_key"] = tid
     elif protocol == "esp_direct":
         rec["mode"] = "xforwarder"
+        rec["encap"] = "yes"
         rec["psk"] = secrets.token_hex(32)
     elif protocol == "tcp_tun":
         if min_ram < 1000 or min_cores <= 1:
