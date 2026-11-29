@@ -7,6 +7,7 @@ import { showToast, escapeHtml, askConfirm } from "./utils.js";
 import { t } from "./i18n.js";
 import { switchSection } from "./navigation.js";
 import { openAddRuleModal, prefillRuleModalFromTunnel } from "./rule_modal.js";
+import { initTunnelsCanvas, renderTunnelsCanvas } from "./tunnels_canvas.js";
 
 let cachedNodes = [];
 let cachedTunnels = [];
@@ -83,6 +84,19 @@ function getNodeById(nodeId) {
     return cachedNodes.find(n => n.id === nodeId) || null;
 }
 
+function getPairedTunnelEntries() {
+    const nodeIds = new Set(cachedNodes.map(n => n.id));
+    const entries = [];
+    cachedTunnels.forEach((tun, idx) => {
+        const irId = tun?.iran?.node_id;
+        const khId = tun?.kharej?.node_id;
+        if (irId && khId && irId !== khId && nodeIds.has(irId) && nodeIds.has(khId)) {
+            entries.push({ tun, idx });
+        }
+    });
+    return entries;
+}
+
 function getCapBadgeHtml(capStatus, label) {
     const cls = capStatus === "ready" ? "cap-ready" : (capStatus === "needs_packages" ? "cap-pkg" : "cap-unsupported");
     const title = capStatus === "ready"
@@ -107,11 +121,13 @@ export async function loadTunnelsWorkspace(showFeedback = false) {
         cachedTunnels = Array.isArray(data.tunnels) ? data.tunnels : [];
         cachedNodeErrors = data.node_errors || {};
 
+        const pairedEntries = getPairedTunnelEntries();
         renderNodesGrid();
-        renderTunnelsGrid();
-        updateTunnelsSummaryBadges();
+        renderTunnelsGrid(pairedEntries);
+        renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
+        updateTunnelsSummaryBadges(pairedEntries);
         if (showFeedback) {
-            showToast(t("tunnels.refreshed", { count: cachedTunnels.length }, `Synced ${cachedNodes.length} server(s) & ${cachedTunnels.length} tunnel(s)`), "success");
+            showToast(t("tunnels.refreshed", { count: pairedEntries.length }, `Synced ${cachedNodes.length} server(s) & ${pairedEntries.length} tunnel(s)`), "success");
         }
     } catch (e) {
         if (tunnelsGrid) {
@@ -121,14 +137,14 @@ export async function loadTunnelsWorkspace(showFeedback = false) {
     }
 }
 
-function updateTunnelsSummaryBadges() {
+function updateTunnelsSummaryBadges(pairedEntries = getPairedTunnelEntries()) {
     const elNodes = document.getElementById("tunnelsNodesCount");
     const elActive = document.getElementById("tunnelsActiveCount");
     const elNavBadge = document.getElementById("navTunnelsCount");
-    const upCount = cachedTunnels.filter(x => x.status === "up").length;
+    const upCount = pairedEntries.filter(x => x.tun.status === "up").length;
     if (elNodes) elNodes.textContent = String(cachedNodes.length);
-    if (elActive) elActive.textContent = `${upCount}/${cachedTunnels.length}`;
-    if (elNavBadge) elNavBadge.textContent = String(cachedTunnels.length);
+    if (elActive) elActive.textContent = `${upCount}/${pairedEntries.length}`;
+    if (elNavBadge) elNavBadge.textContent = String(pairedEntries.length);
 }
 
 function renderNodesGrid() {
@@ -208,15 +224,15 @@ function renderNodesGrid() {
     }).join("");
 }
 
-function renderTunnelsGrid() {
+function renderTunnelsGrid(pairedEntries = getPairedTunnelEntries()) {
     const grid = document.getElementById("tunnelsGrid");
     if (!grid) return;
 
-    if (cachedTunnels.length === 0) {
+    if (pairedEntries.length === 0) {
         grid.innerHTML = `
         <div class="tunnels-empty-card">
-            <div class="empty-title">${escapeHtml(t("tunnels.empty_title", {}, "No tunnels active or discovered yet"))}</div>
-            <div class="empty-desc">${escapeHtml(t("tunnels.empty_desc", {}, "Add a remote server via SSH and create a tunnel, or click Scan if you already installed one via CLI."))}</div>
+            <div class="empty-title">${escapeHtml(t("tunnels.empty_title", {}, "No inter-server tunnels active yet"))}</div>
+            <div class="empty-desc">${escapeHtml(t("tunnels.empty_desc", {}, "Add a remote SSH server node and connect a tunnel between your registered servers."))}</div>
             <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:16px;">
                 <button type="button" class="btn btn-secondary" onclick="window.openAddNodeModal()">${escapeHtml(t("nodes.add_btn", {}, "+ Add Server Node"))}</button>
                 <button type="button" class="btn btn-primary" onclick="window.openCreateTunnelModal()">${escapeHtml(t("tunnels.create_btn", {}, "+ Create Tunnel"))}</button>
@@ -225,7 +241,7 @@ function renderTunnelsGrid() {
         return;
     }
 
-    grid.innerHTML = cachedTunnels.map((tun, idx) => {
+    grid.innerHTML = pairedEntries.map(({ tun, idx }) => {
         const ir = tun.iran;
         const kh = tun.kharej;
         const statusCls = tun.status === "up" ? "badge-up" : (tun.status === "degraded" ? "badge-warn" : "badge-down");
@@ -309,18 +325,20 @@ function renderTunnelsGrid() {
 
 // ── Node Modal Management ───────────────────────────────────────────────────
 
-export function openAddNodeModal() {
+export function openAddNodeModal(opts = {}) {
     editingNodeId = null;
     const modal = document.getElementById("nodeModal");
     const form = document.getElementById("nodeForm");
     if (!modal || !form) return;
     form.reset();
     document.getElementById("nodeModalTitle").textContent = t("nodes.modal_add_title", {}, "Add Remote Server (SSH)");
+    document.getElementById("nodeHost").value = (opts && typeof opts.host === "string") ? opts.host : "";
+    document.getElementById("nodeLabel").value = (opts && typeof opts.label === "string") ? opts.label : "";
     document.getElementById("nodePort").value = "22";
     document.getElementById("nodeUsername").value = "root";
     document.getElementById("nodeAuthMode").value = "password";
     document.getElementById("nodeKeepPassword").checked = false;
-    document.getElementById("nodeRoleHint").value = "auto";
+    document.getElementById("nodeRoleHint").value = (opts && typeof opts.roleHint === "string") ? opts.roleHint : "auto";
     document.getElementById("nodeTestPreview").style.display = "none";
     document.getElementById("nodeModalError").style.display = "none";
     syncNodeAuthVisibility();
@@ -517,7 +535,7 @@ export async function deleteNodeItem(nodeId) {
 
 // ── Create Tunnel Wizard Modal ──────────────────────────────────────────────
 
-export function openCreateTunnelModal() {
+export function openCreateTunnelModal(opts = {}) {
     if (cachedNodes.length < 2) {
         showToast(t("tunnels.need_remote_node", {}, "Add at least one remote SSH server node first."), "warning");
         openAddNodeModal();
@@ -531,14 +549,17 @@ export function openCreateTunnelModal() {
     const optsHtml = cachedNodes.map(n =>
         `<option value="${escapeHtml(n.id)}">${escapeHtml(n.label)} (${escapeHtml(n.host)})</option>`
     ).join("");
+    const preferredIr = (opts && typeof opts.iranNodeId === "string" && getNodeById(opts.iranNodeId)) ? opts.iranNodeId : cachedNodes[0].id;
+    const preferredKh = (opts && typeof opts.kharejNodeId === "string" && getNodeById(opts.kharejNodeId))
+        ? opts.kharejNodeId
+        : ((cachedNodes.find(n => !n.is_primary && n.id !== preferredIr) || cachedNodes.find(n => n.id !== preferredIr) || cachedNodes[1]).id);
     if (selIr) {
         selIr.innerHTML = optsHtml;
-        selIr.value = cachedNodes[0].id;
+        selIr.value = preferredIr;
     }
     if (selKh) {
         selKh.innerHTML = optsHtml;
-        const remote = cachedNodes.find(n => !n.is_primary) || cachedNodes[1];
-        if (remote) selKh.value = remote.id;
+        selKh.value = preferredKh;
     }
 
     document.getElementById("wizFormPane").style.display = "block";
@@ -878,8 +899,19 @@ export function initTunnelsSection() {
             setButtonBusy(scanBtn, false);
         }
     });
-    document.getElementById("btnAddNode")?.addEventListener("click", openAddNodeModal);
-    document.getElementById("btnCreateTunnel")?.addEventListener("click", openCreateTunnelModal);
+    document.getElementById("btnAddNode")?.addEventListener("click", () => openAddNodeModal());
+    document.getElementById("btnCreateTunnel")?.addEventListener("click", () => openCreateTunnelModal());
+
+    initTunnelsCanvas({
+        onAddNode: opts => openAddNodeModal(opts),
+        onCreateTunnel: opts => openCreateTunnelModal(opts),
+        onEditNode: nodeId => openEditNodeModal(nodeId),
+        onRefreshNode: nodeId => refreshNodeItem(nodeId),
+        onDeleteNode: nodeId => deleteNodeItem(nodeId),
+        onTestTunnel: idx => runTunnelTest(idx),
+        onUseTunnelRule: idx => useTunnelInPortRule(idx),
+        onTunnelAction: (idx, op) => triggerTunnelAction(idx, op),
+    });
 
     document.getElementById("btnCloseNodeModal")?.addEventListener("click", closeNodeModal);
     document.getElementById("btnCancelNodeModal")?.addEventListener("click", closeNodeModal);

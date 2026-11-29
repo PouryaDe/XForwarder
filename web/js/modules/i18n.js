@@ -838,7 +838,22 @@ export const TRANSLATIONS = {
         "nodes.refreshed": "Node status updated",
         "nodes.delete_title": "Remove Server Node?",
         "nodes.delete_msg": "Remove '{name}' from XForwarder? Existing tunnels on that server will remain running until uninstalled.",
-        "nodes.deleted": "Server node removed"
+        "nodes.deleted": "Server node removed",
+        "tunnels.view_canvas": "Workflow Canvas",
+        "tunnels.view_cards": "Cards View",
+        "tunnels.canvas_hint": "Click any node or wire to inspect · Use + on a server to connect a new tunnel",
+        "tunnels.stage_source": "1 · Relay Source (Iran)",
+        "tunnels.stage_bridge": "2 · Tunnel Bridge",
+        "tunnels.stage_exit": "3 · Exit Destination (Kharej)",
+        "tunnels.unpaired_node": "External / Unpaired",
+        "tunnels.unpaired_title": "Unpaired Target",
+        "tunnels.unpaired_desc": "Detected from a local CLI tunnel without an enrolled remote SSH server.",
+        "tunnels.enroll_hint": "Click to link via SSH",
+        "tunnels.enroll_ssh": "+ Enroll SSH Server",
+        "tunnels.connect_from_btn": "+ Connect Tunnel",
+        "tunnels.ghost_add_exit": "+ Add Exit Server",
+        "tunnels.ghost_add_tunnel": "Deploy First Tunnel",
+        "tunnels.inspector_idle": "Select any server or tunnel node on the canvas to inspect metrics and run actions."
     },
     fa: {
         // App & Brand
@@ -1674,7 +1689,22 @@ export const TRANSLATIONS = {
         "nodes.refreshed": "وضعیت سرور بروزرسانی شد",
         "nodes.delete_title": "حذف نود سرور؟",
         "nodes.delete_msg": "سرور «{name}» از لیست پنل حذف شود؟ تونل‌های فعال روی آن سرور همچنان باقی می‌مانند.",
-        "nodes.deleted": "نود سرور حذف شد"
+        "nodes.deleted": "نود سرور حذف شد",
+        "tunnels.view_canvas": "بوم جریانی (n8n)",
+        "tunnels.view_cards": "نمای کارتی",
+        "tunnels.canvas_hint": "برای بررسی و مدیریت روی هر گره یا خط اتصال کلیک کنید · با + از سرور به تونل جدید وصل شوید",
+        "tunnels.stage_source": "۱ · سرور مبدأ (ایران)",
+        "tunnels.stage_bridge": "۲ · پل ارتباطی تونل",
+        "tunnels.stage_exit": "۳ · سرور مقصد (خارج)",
+        "tunnels.unpaired_node": "سرور خارجی / بدون SSH",
+        "tunnels.unpaired_title": "مقصد متصل‌نشده",
+        "tunnels.unpaired_desc": "از یک تونل CLI محلی شناسایی شده و هنوز سرور ریموت آن با SSH ثبت نشده است.",
+        "tunnels.enroll_hint": "برای اتصال SSH کلیک کنید",
+        "tunnels.enroll_ssh": "+ ثبت سرور ریموت (SSH)",
+        "tunnels.connect_from_btn": "+ اتصال تونل جدید",
+        "tunnels.ghost_add_exit": "+ افزودن سرور مقصد",
+        "tunnels.ghost_add_tunnel": "ایجاد اولین تونل",
+        "tunnels.inspector_idle": "برای مشاهده مشخصات و انجام عملیات، روی یکی از گره‌ها یا خط اتصال کلیک کنید."
     }
 };
 

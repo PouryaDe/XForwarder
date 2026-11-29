@@ -1450,23 +1450,57 @@
                     </div>
                 </div>
 
-                <!-- Server Nodes Section -->
-                <div class="tunnels-block-header">
-                    <div class="tunnels-block-title">
-                        <h2 data-i18n="nodes.section_title">Server Nodes (SSH)</h2>
-                        <span class="tunnels-block-sub" data-i18n="nodes.section_sub">Primary host + remote servers connected via automatic Ed25519 SSH key enrollment</span>
+                <!-- View Mode Switcher & Workspace Hint -->
+                <div class="tunnels-workspace-bar">
+                    <div class="n8n-view-switch" role="tablist" aria-label="Workspace View">
+                        <button type="button" class="n8n-view-tab is-active" id="btnTunnelsViewCanvas" data-i18n="tunnels.view_canvas">Workflow Canvas</button>
+                        <button type="button" class="n8n-view-tab" id="btnTunnelsViewCards" data-i18n="tunnels.view_cards">Cards View</button>
                     </div>
+                    <span class="tunnels-workspace-hint" data-i18n="tunnels.canvas_hint">Click any node or wire to inspect · Use + on a server to connect a new tunnel</span>
                 </div>
-                <div class="nodes-grid" id="nodesGrid"></div>
 
-                <!-- Active & Discovered Tunnels Board -->
-                <div class="tunnels-block-header">
-                    <div class="tunnels-block-title">
-                        <h2 data-i18n="tunnels.board_title">Active &amp; Discovered Tunnels</h2>
-                        <span class="tunnels-block-sub" data-i18n="tunnels.board_sub">Automatically pairs panel-created tunnels and pre-existing CLI tunnels (tunnels/)</span>
+                <!-- n8n-Inspired Workflow Topology Canvas -->
+                <div id="tunnelsCanvasPane">
+                    <div class="n8n-canvas-shell">
+                        <div class="n8n-canvas-topbar">
+                            <span class="n8n-stage-pill" data-i18n="tunnels.stage_source">1 · Relay Source (Iran)</span>
+                            <span class="n8n-stage-arrow" aria-hidden="true">&rarr;</span>
+                            <span class="n8n-stage-pill" data-i18n="tunnels.stage_bridge">2 · Tunnel Bridge</span>
+                            <span class="n8n-stage-arrow" aria-hidden="true">&rarr;</span>
+                            <span class="n8n-stage-pill" data-i18n="tunnels.stage_exit">3 · Exit Destination (Kharej)</span>
+                        </div>
+                        <div class="n8n-stage-viewport">
+                            <div class="n8n-flow-stage" id="n8nFlowStage">
+                                <svg class="n8n-wires-svg" id="n8nWiresSvg" aria-hidden="true"></svg>
+                                <div class="n8n-stage-col n8n-col-sources" id="n8nColSources"></div>
+                                <div class="n8n-stage-col n8n-col-tunnels" id="n8nColTunnels"></div>
+                                <div class="n8n-stage-col n8n-col-exits" id="n8nColExits"></div>
+                            </div>
+                        </div>
+                        <div class="n8n-inspector-bar" id="n8nInspectorBar"></div>
                     </div>
                 </div>
-                <div class="tunnels-board-grid" id="tunnelsGrid"></div>
+
+                <!-- Classic Cards Fallback Pane -->
+                <div id="tunnelsCardsPane" style="display:none;">
+                    <!-- Server Nodes Section -->
+                    <div class="tunnels-block-header">
+                        <div class="tunnels-block-title">
+                            <h2 data-i18n="nodes.section_title">Server Nodes (SSH)</h2>
+                            <span class="tunnels-block-sub" data-i18n="nodes.section_sub">Primary host + remote servers connected via automatic Ed25519 SSH key enrollment</span>
+                        </div>
+                    </div>
+                    <div class="nodes-grid" id="nodesGrid"></div>
+
+                    <!-- Active & Discovered Tunnels Board -->
+                    <div class="tunnels-block-header">
+                        <div class="tunnels-block-title">
+                            <h2 data-i18n="tunnels.board_title">Active &amp; Discovered Tunnels</h2>
+                            <span class="tunnels-block-sub" data-i18n="tunnels.board_sub">Automatically pairs panel-created tunnels and pre-existing CLI tunnels (tunnels/)</span>
+                        </div>
+                    </div>
+                    <div class="tunnels-board-grid" id="tunnelsGrid"></div>
+                </div>
             </section>
 
             <!-- SECTION 3: Relay Services -->

@@ -579,15 +579,16 @@
     display: flex !important;
     flex-direction: row !important;
     align-items: center !important;
-    justify-content: flex-start !important;
+    justify-content: space-between !important;
     text-align: left !important;
     direction: ltr !important;
-    gap: 8px !important;
+    gap: 12px !important;
 }
 
 [dir="rtl"] .rule-card .path-meta {
     display: flex !important;
     flex-direction: row !important;
+    flex-wrap: wrap !important;
     justify-content: space-between !important;
     align-items: center !important;
     width: 100% !important;
@@ -1052,11 +1053,21 @@
 [dir="rtl"] .ep-meta-row,
 [dir="rtl"] .bridge-tag,
 [dir="rtl"] .bridge-proto-pill,
-[dir="rtl"] .tun-check-metrics {
+[dir="rtl"] .tun-check-metrics,
+[dir="rtl"] .n8n-node-sub,
+[dir="rtl"] .n8n-node-meta,
+[dir="rtl"] .n8n-insp-host,
+[dir="rtl"] .n8n-insp-route {
     direction: ltr !important;
     unicode-bidi: embed !important;
 }
 
-[dir="rtl"] .bridge-arrow svg {
+[dir="rtl"] .bridge-arrow svg,
+[dir="rtl"] .n8n-stage-arrow {
     transform: rotate(180deg);
+    display: inline-block;
+}
+
+[dir="rtl"] .n8n-node-top {
+    text-align: right;
 }
