@@ -8,7 +8,7 @@ import { t, onLanguageChanged } from "./i18n.js";
 const VIEW_STORAGE_KEY = "xfwd_tunnels_view";
 
 let currentView = "canvas";
-let selectedItem = null; // { kind: "tunnel" | "node" | "external", id: string }
+let selectedItem = null; // { kind: "tunnel" | "node" | "unreg", id: string }
 let hoveredItem = null;
 let lastState = { nodes: [], tunnels: [], nodeErrors: {}, protoMeta: {} };
 let actionHandlers = {};
@@ -23,6 +23,9 @@ const PROTO_ICONS = {
 };
 
 const SERVER_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>`;
+const UNREG_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a14 14 0 0 0 0 18"/><path d="M12 3a14 14 0 0 1 0 18"/></svg>`;
+const PLUS_ICON_SM = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+const PLUS_ICON_MD = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
 
 function getStoredView() {
     try {
@@ -62,10 +65,16 @@ function getTunnelKey(tun, idx) {
     return String(tun.pair_id || `${tun.protocol || "tun"}:${idx}`);
 }
 
+function stripBtnLeadingPlus(label) {
+    return String(label || "").replace(/^\+\s*/, "").trim();
+}
+
 function buildCanvasTopology(nodes, tunnels) {
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
     const sourceIds = new Set();
     const exitIds = new Set();
+    const unregSources = new Map();
+    const unregExits = new Map();
 
     nodes.forEach(n => {
         if (n.is_primary || n.role_hint === "iran") {
@@ -73,31 +82,66 @@ function buildCanvasTopology(nodes, tunnels) {
         }
     });
 
-    const pairedTunnels = [];
+    const tunnelItems = [];
     const edgeSpecs = [];
 
     tunnels.forEach((tun, idx) => {
         const ir = tun?.iran;
         const kh = tun?.kharej;
-        if (!ir?.node_id || !kh?.node_id || ir.node_id === kh.node_id) return;
-        if (!nodeMap.has(ir.node_id) || !nodeMap.has(kh.node_id)) return;
+        const irReg = Boolean(ir?.node_id && nodeMap.has(ir.node_id));
+        const khReg = Boolean(kh?.node_id && nodeMap.has(kh.node_id));
+        if (!irReg && !khReg) return;
 
-        sourceIds.add(ir.node_id);
-        if (!nodeMap.get(kh.node_id).is_primary) {
-            exitIds.add(kh.node_id);
+        const isRegistered = irReg && khReg && ir.node_id !== kh.node_id;
+        const tunKey = getTunnelKey(tun, idx);
+
+        let srcDomId = "";
+        if (irReg) {
+            sourceIds.add(ir.node_id);
+            srcDomId = `node:${ir.node_id}`;
+        } else {
+            const peerIp = (kh?.remote_real || kh?.remote_tun || "").trim() || `peer-${idx}`;
+            srcDomId = `unreg:src:${peerIp}`;
+            if (!unregSources.has(srcDomId)) {
+                unregSources.set(srcDomId, {
+                    id: srcDomId,
+                    host: (kh?.remote_real || "").trim(),
+                    tunIp: (kh?.remote_tun || "").trim(),
+                    roleHint: "iran",
+                });
+            }
         }
 
-        const tunKey = getTunnelKey(tun, idx);
-        pairedTunnels.push({ tun, idx, key: tunKey });
+        let dstDomId = "";
+        if (khReg) {
+            if (!nodeMap.get(kh.node_id).is_primary) exitIds.add(kh.node_id);
+            dstDomId = `node:${kh.node_id}`;
+        } else {
+            const peerIp = (ir?.remote_real || ir?.remote_tun || "").trim() || `peer-${idx}`;
+            dstDomId = `unreg:dst:${peerIp}`;
+            if (!unregExits.has(dstDomId)) {
+                unregExits.set(dstDomId, {
+                    id: dstDomId,
+                    host: (ir?.remote_real || "").trim(),
+                    tunIp: (ir?.remote_tun || "").trim(),
+                    roleHint: "kharej",
+                });
+            }
+        }
+
+        tunnelItems.push({ tun, idx, key: tunKey, isRegistered });
         edgeSpecs.push({
             tunKey,
             idx,
+            isRegistered,
             status: tun.status || "down",
-            srcDomId: `node:${ir.node_id}`,
+            srcDomId,
             tunDomId: `tun:${tunKey}`,
-            dstDomId: `node:${kh.node_id}`,
+            dstDomId,
         });
     });
+
+    tunnelItems.sort((a, b) => Number(b.isRegistered) - Number(a.isRegistered));
 
     nodes.forEach(n => {
         if (!sourceIds.has(n.id)) exitIds.add(n.id);
@@ -106,18 +150,23 @@ function buildCanvasTopology(nodes, tunnels) {
     return {
         sources: nodes.filter(n => sourceIds.has(n.id)),
         exits: nodes.filter(n => exitIds.has(n.id)),
-        pairedTunnels,
+        unregSources: Array.from(unregSources.values()),
+        unregExits: Array.from(unregExits.values()),
+        unregAll: [...unregSources.values(), ...unregExits.values()],
+        tunnelItems,
         edges: edgeSpecs,
     };
 }
 
 function ensureValidSelection(layout) {
     if (selectedItem) {
-        if (selectedItem.kind === "tunnel" && layout.pairedTunnels.some(p => p.key === selectedItem.id)) return;
+        if (selectedItem.kind === "tunnel" && layout.tunnelItems.some(p => p.key === selectedItem.id)) return;
         if (selectedItem.kind === "node" && lastState.nodes.some(n => n.id === selectedItem.id)) return;
+        if (selectedItem.kind === "unreg" && layout.unregAll.some(u => u.id === selectedItem.id)) return;
     }
-    if (layout.pairedTunnels.length > 0) {
-        selectedItem = { kind: "tunnel", id: layout.pairedTunnels[0].key };
+    const firstRegistered = layout.tunnelItems.find(p => p.isRegistered) || layout.tunnelItems[0];
+    if (firstRegistered) {
+        selectedItem = { kind: "tunnel", id: firstRegistered.key };
     } else if (layout.sources.length > 0) {
         selectedItem = { kind: "node", id: layout.sources[0].id };
     } else if (lastState.nodes.length > 0) {
@@ -155,35 +204,60 @@ function renderServerCanvasNode(node, columnKind) {
         </div>
         ${columnKind === "source" ? `
         <span class="n8n-port n8n-port-out" data-port-out="node:${escapeHtml(node.id)}">
-            <button type="button" class="n8n-port-add-btn" data-add-from-node="${escapeHtml(node.id)}" title="${escapeHtml(t("tunnels.connect_from_btn", {}, "+ Connect Tunnel"))}" aria-label="${escapeHtml(t("tunnels.connect_from_btn", {}, "+ Connect Tunnel"))}">+</button>
+            <button type="button" class="n8n-port-add-btn" data-add-from-node="${escapeHtml(node.id)}" title="${escapeHtml(t("tunnels.connect_from_btn", {}, "+ Connect Tunnel"))}" aria-label="${escapeHtml(t("tunnels.connect_from_btn", {}, "+ Connect Tunnel"))}">${PLUS_ICON_SM}</button>
         </span>` : ""}
     </div>`;
 }
 
-function renderTunnelCanvasNode(tun, idx) {
-    const key = getTunnelKey(tun, idx);
+function renderUnregisteredPeerNode(unreg, columnKind) {
+    const isSel = selectedItem?.kind === "unreg" && selectedItem.id === unreg.id;
+    const ipText = unreg.host || unreg.tunIp || "--";
+    return `
+    <div class="n8n-node n8n-node-unregistered is-unregistered ${isSel ? "is-selected" : ""}"
+         data-entity-kind="unreg" data-entity-id="${escapeHtml(unreg.id)}" data-wire-node="${escapeHtml(unreg.id)}" tabindex="0">
+        ${columnKind === "exit" ? `<span class="n8n-port n8n-port-in" data-port-in="${escapeHtml(unreg.id)}" aria-hidden="true"></span>` : ""}
+        <div class="n8n-node-icon tone-muted">
+            ${UNREG_ICON}
+        </div>
+        <div class="n8n-node-body">
+            <div class="n8n-node-top">
+                <span class="n8n-node-title font-mono ltr-mono">${escapeHtml(ipText)}</span>
+                <span class="n8n-node-badge badge-muted">${escapeHtml(t("tunnels.unreg_badge", {}, "Unregistered"))}</span>
+            </div>
+            <div class="n8n-node-sub">${escapeHtml(t("tunnels.unreg_hint", {}, "Remote node not connected via SSH"))}</div>
+        </div>
+        ${columnKind === "source" ? `<span class="n8n-port n8n-port-out" data-port-out="${escapeHtml(unreg.id)}" aria-hidden="true"></span>` : ""}
+    </div>`;
+}
+
+function renderTunnelCanvasNode(item) {
+    const { tun, isRegistered, key } = item;
     const meta = lastState.protoMeta[tun.protocol] || { nameKey: tun.protocol };
     const protoTitle = t(meta.nameKey, {}, tun.protocol).replace(/\s*\(.*?\)\s*/g, "").trim() || tun.protocol;
     const labelText = tun.label || protoTitle;
     const isSel = selectedItem?.kind === "tunnel" && selectedItem.id === key;
     const st = tun.status || "down";
-    const statusCls = st === "up" ? "badge-up" : (st === "degraded" ? "badge-warn" : "badge-down");
+    const statusCls = !isRegistered
+        ? "badge-muted"
+        : (st === "up" ? "badge-up" : (st === "degraded" ? "badge-warn" : "badge-down"));
+    const statusText = !isRegistered ? t("tunnels.unreg_short", {}, "UNLINKED") : st.toUpperCase();
     const ir = tun.iran;
     const ifaceText = ir?.ifname || tun.kharej?.ifname || "--";
     const subnetText = tun.subnet_prefix ? `${tun.subnet_prefix}.0/30` : "--";
     const toneMap = { ipip_fou: "tone-emerald", gre_fou: "tone-cyan", esp_direct: "tone-indigo", tcp_tun: "tone-amber" };
+    const iconTone = isRegistered ? (toneMap[tun.protocol] || "tone-emerald") : "tone-muted";
 
     return `
-    <div class="n8n-node n8n-node-tunnel ${isSel ? "is-selected" : ""}"
+    <div class="n8n-node n8n-node-tunnel ${isRegistered ? "" : "is-unregistered"} ${isSel ? "is-selected" : ""}"
          data-entity-kind="tunnel" data-entity-id="${escapeHtml(key)}" data-wire-node="tun:${escapeHtml(key)}" tabindex="0">
         <span class="n8n-port n8n-port-in" data-port-in="tun:${escapeHtml(key)}" aria-hidden="true"></span>
-        <div class="n8n-node-icon ${toneMap[tun.protocol] || "tone-emerald"}">
+        <div class="n8n-node-icon ${iconTone}">
             ${PROTO_ICONS[tun.protocol] || PROTO_ICONS.ipip_fou}
         </div>
         <div class="n8n-node-body">
             <div class="n8n-node-top">
                 <span class="n8n-node-title" title="${escapeHtml(labelText)}">${escapeHtml(labelText)}</span>
-                <span class="tunnel-state-pill ${statusCls}">${escapeHtml(st.toUpperCase())}</span>
+                <span class="tunnel-state-pill ${statusCls}">${escapeHtml(statusText)}</span>
             </div>
             <div class="n8n-node-sub font-mono ltr-mono">${escapeHtml(ifaceText)} &middot; ${escapeHtml(subnetText)}</div>
             <div class="n8n-node-meta font-mono ltr-mono">MTU ${escapeHtml(String(tun.mtu || "--"))}${tun.source === "discovered" ? " · CLI" : ""}</div>
@@ -192,7 +266,7 @@ function renderTunnelCanvasNode(tun, idx) {
     </div>`;
 }
 
-function renderInspector() {
+function renderInspector(layout) {
     const bar = document.getElementById("n8nInspectorBar");
     if (!bar) return;
 
@@ -202,25 +276,28 @@ function renderInspector() {
     }
 
     if (selectedItem.kind === "tunnel") {
-        const idx = lastState.tunnels.findIndex((x, i) => getTunnelKey(x, i) === selectedItem.id);
-        const tun = lastState.tunnels[idx];
-        if (!tun) {
+        const entry = layout.tunnelItems.find(p => p.key === selectedItem.id);
+        if (!entry) {
             bar.innerHTML = `<div class="n8n-inspector-empty">${escapeHtml(t("tunnels.inspector_idle", {}, "Select any server or tunnel node on the canvas to inspect metrics and run actions."))}</div>`;
             return;
         }
+        const { tun, idx, isRegistered } = entry;
         const ir = tun.iran;
         const kh = tun.kharej;
         const st = tun.status || "down";
-        const statusCls = st === "up" ? "badge-up" : (st === "degraded" ? "badge-warn" : "badge-down");
-        const irLabel = ir ? (ir.node_label || "Relay") : "Unpaired";
-        const khLabel = kh ? (kh.node_label || "Exit") : (ir?.remote_real || t("tunnels.unpaired_title", {}, "Unpaired Target"));
+        const statusCls = !isRegistered
+            ? "badge-muted"
+            : (st === "up" ? "badge-up" : (st === "degraded" ? "badge-warn" : "badge-down"));
+        const irLabel = ir ? (ir.node_label || "Relay") : (kh?.remote_real || t("tunnels.unreg_badge", {}, "Unregistered"));
+        const khLabel = kh ? (kh.node_label || "Exit") : (ir?.remote_real || t("tunnels.unreg_badge", {}, "Unregistered"));
+        const missingHost = (!kh && ir?.remote_real) ? ir.remote_real : ((!ir && kh?.remote_real) ? kh.remote_real : "");
 
         bar.innerHTML = `
         <div class="n8n-insp-info">
             <div class="n8n-insp-head">
                 <span class="tunnel-proto-tag">${escapeHtml(lastState.protoMeta[tun.protocol]?.id?.toUpperCase() || tun.protocol)}</span>
                 <strong class="n8n-insp-title">${escapeHtml(tun.label || tun.protocol)}</strong>
-                <span class="tunnel-state-pill ${statusCls}">${escapeHtml(st.toUpperCase())}</span>
+                <span class="tunnel-state-pill ${statusCls}">${escapeHtml(isRegistered ? st.toUpperCase() : t("tunnels.unreg_badge", {}, "Unregistered"))}</span>
                 <span class="tunnel-source-tag ${tun.source === "discovered" ? "src-discovered" : "src-managed"}">${escapeHtml(tun.source === "discovered" ? t("tunnels.src_discovered", {}, "Discovered") : t("tunnels.src_panel", {}, "Panel"))}</span>
             </div>
             <div class="n8n-insp-route font-mono ltr-mono">
@@ -232,11 +309,12 @@ function renderInspector() {
             </div>
         </div>
         <div class="n8n-insp-actions">
-            <button type="button" class="btn btn-primary btn-xs" data-act="test-tunnel" data-idx="${idx}">${escapeHtml(t("tunnels.btn_test", {}, "Test Tunnel"))}</button>
-            ${ir ? `<button type="button" class="btn btn-secondary btn-xs" data-act="use-rule" data-idx="${idx}">${escapeHtml(t("tunnels.btn_use_rule", {}, "Use in Port Rule"))}</button>` : ""}
-            <button type="button" class="btn btn-ghost-subtle btn-xs" data-act="tunnel-op" data-op="restart" data-idx="${idx}">${escapeHtml(t("tunnels.btn_restart", {}, "Restart"))}</button>
-            <button type="button" class="btn btn-ghost-subtle btn-xs" data-act="tunnel-op" data-op="optimize" data-idx="${idx}">${escapeHtml(t("tunnels.btn_optimize", {}, "Optimize"))}</button>
-            <button type="button" class="btn btn-danger-soft btn-xs" data-act="tunnel-op" data-op="delete" data-idx="${idx}">${escapeHtml(t("tunnels.btn_delete", {}, "Delete"))}</button>
+            ${!isRegistered && missingHost ? `<button type="button" class="btn btn-secondary btn-xs" data-act="enroll-unreg" data-host="${escapeHtml(missingHost)}" data-role="kharej">${PLUS_ICON_SM}<span>${escapeHtml(t("tunnels.enroll_ssh", {}, "Register Server (SSH)"))}</span></button>` : ""}
+            <button type="button" class="btn btn-primary btn-xs" data-act="test-tunnel" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_test", {}, "Test Tunnel"))}</span></button>
+            ${ir ? `<button type="button" class="btn btn-secondary btn-xs" data-act="use-rule" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_use_rule", {}, "Use in Port Rule"))}</span></button>` : ""}
+            <button type="button" class="btn btn-ghost-subtle btn-xs" data-act="tunnel-op" data-op="restart" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_restart", {}, "Restart"))}</span></button>
+            <button type="button" class="btn btn-ghost-subtle btn-xs" data-act="tunnel-op" data-op="optimize" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_optimize", {}, "Optimize"))}</span></button>
+            <button type="button" class="btn btn-danger-soft btn-xs" data-act="tunnel-op" data-op="delete" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_delete", {}, "Delete"))}</span></button>
         </div>`;
         return;
     }
@@ -269,10 +347,29 @@ function renderInspector() {
             ${errMsg ? `<div class="node-err-banner">${escapeHtml(errMsg)}</div>` : ""}
         </div>
         <div class="n8n-insp-actions">
-            <button type="button" class="btn btn-primary btn-xs" data-act="connect-node" data-node-id="${escapeHtml(node.id)}" data-is-primary="${node.is_primary ? "1" : "0"}">${escapeHtml(t("tunnels.connect_from_btn", {}, "+ Connect Tunnel"))}</button>
-            <button type="button" class="btn btn-secondary btn-xs" data-act="refresh-node" data-node-id="${escapeHtml(node.id)}">${escapeHtml(t("nodes.refresh", {}, "Refresh"))}</button>
-            ${!node.is_primary ? `<button type="button" class="btn btn-ghost-subtle btn-xs" data-act="edit-node" data-node-id="${escapeHtml(node.id)}">${escapeHtml(t("nodes.edit", {}, "Edit"))}</button>` : ""}
-            ${!node.is_primary ? `<button type="button" class="btn btn-danger-soft btn-xs" data-act="delete-node" data-node-id="${escapeHtml(node.id)}">${escapeHtml(t("nodes.remove", {}, "Remove"))}</button>` : ""}
+            <button type="button" class="btn btn-primary btn-xs" data-act="connect-node" data-node-id="${escapeHtml(node.id)}" data-is-primary="${node.is_primary ? "1" : "0"}">${PLUS_ICON_SM}<span>${escapeHtml(t("tunnels.connect_from_btn", {}, "Connect Tunnel"))}</span></button>
+            <button type="button" class="btn btn-secondary btn-xs" data-act="refresh-node" data-node-id="${escapeHtml(node.id)}"><span>${escapeHtml(t("nodes.refresh", {}, "Refresh"))}</span></button>
+            ${!node.is_primary ? `<button type="button" class="btn btn-ghost-subtle btn-xs" data-act="edit-node" data-node-id="${escapeHtml(node.id)}"><span>${escapeHtml(t("nodes.edit", {}, "Edit"))}</span></button>` : ""}
+            ${!node.is_primary ? `<button type="button" class="btn btn-danger-soft btn-xs" data-act="delete-node" data-node-id="${escapeHtml(node.id)}"><span>${escapeHtml(t("nodes.remove", {}, "Remove"))}</span></button>` : ""}
+        </div>`;
+        return;
+    }
+
+    if (selectedItem.kind === "unreg") {
+        const unreg = layout.unregAll.find(u => u.id === selectedItem.id);
+        if (!unreg) return;
+        bar.innerHTML = `
+        <div class="n8n-insp-info">
+            <div class="n8n-insp-head">
+                <strong class="n8n-insp-title">${escapeHtml(t("tunnels.unreg_title", {}, "Unregistered Server Node"))}</strong>
+                <span class="n8n-insp-host font-mono ltr-mono">${escapeHtml(unreg.host || unreg.tunIp || "--")}</span>
+            </div>
+            <div class="n8n-insp-route">
+                <span>${escapeHtml(t("tunnels.unreg_desc", {}, "This endpoint was detected from an existing tunnel, but has not been added/connected via SSH yet."))}</span>
+            </div>
+        </div>
+        <div class="n8n-insp-actions">
+            <button type="button" class="btn btn-primary btn-xs" data-act="enroll-unreg" data-host="${escapeHtml(unreg.host || "")}" data-role="${escapeHtml(unreg.roleHint || "kharej")}">${PLUS_ICON_SM}<span>${escapeHtml(t("tunnels.enroll_ssh", {}, "Register Server (SSH)"))}</span></button>
         </div>`;
     }
 }
@@ -297,9 +394,13 @@ export function drawCanvasWires() {
     const paths = [];
     layout.edges.forEach(edge => {
         const isHighlighted = activeTunKey === edge.tunKey
-            || (selectedItem?.kind === "node" && (edge.srcDomId === `node:${selectedItem.id}` || edge.dstDomId === `node:${selectedItem.id}`));
+            || (selectedItem?.kind === "node" && (edge.srcDomId === `node:${selectedItem.id}` || edge.dstDomId === `node:${selectedItem.id}`))
+            || (selectedItem?.kind === "unreg" && (edge.srcDomId === selectedItem.id || edge.dstDomId === selectedItem.id));
 
-        const stCls = edge.status === "up" ? "is-up" : (edge.status === "degraded" ? "is-warn" : "is-down");
+        const stCls = !edge.isRegistered
+            ? "is-unregistered"
+            : (edge.status === "up" ? "is-up" : (edge.status === "degraded" ? "is-warn" : "is-down"));
+
         const pairs = [
             [stage.querySelector(`[data-port-out="${CSS.escape(edge.srcDomId)}"]`), stage.querySelector(`[data-port-in="${CSS.escape(edge.tunDomId)}"]`)],
             [stage.querySelector(`[data-port-out="${CSS.escape(edge.tunDomId)}"]`), stage.querySelector(`[data-port-in="${CSS.escape(edge.dstDomId)}"]`)],
@@ -318,7 +419,7 @@ export function drawCanvasWires() {
             const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx * dir).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx * dir).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
             paths.push(`<path class="n8n-wire-hit" data-wire-tun="${escapeHtml(edge.tunKey)}" d="${d}"/>`);
             paths.push(`<path class="n8n-wire ${stCls} ${isHighlighted ? "is-active" : ""}" d="${d}"/>`);
-            if (edge.status === "up") {
+            if (edge.isRegistered && edge.status === "up") {
                 paths.push(`<path class="n8n-wire-flow ${isHighlighted ? "is-active" : ""}" d="${d}"/>`);
             }
         });
@@ -351,21 +452,23 @@ export function renderTunnelsCanvas(nodes, tunnels, nodeErrors, protoMeta) {
     const layout = buildCanvasTopology(lastState.nodes, lastState.tunnels);
     ensureValidSelection(layout);
 
-    colSources.innerHTML = layout.sources.length > 0
-        ? layout.sources.map(n => renderServerCanvasNode(n, "source")).join("")
-        : `<button type="button" class="n8n-ghost-node" data-ghost-action="add-node">+ ${escapeHtml(t("nodes.add_btn", {}, "+ Add Server Node"))}</button>`;
+    const sourcesHtml = layout.sources.map(n => renderServerCanvasNode(n, "source")).join("")
+        + layout.unregSources.map(u => renderUnregisteredPeerNode(u, "source")).join("");
+    colSources.innerHTML = sourcesHtml
+        || `<button type="button" class="n8n-ghost-node" data-ghost-action="add-node">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("nodes.add_btn", {}, "+ Add Server Node")))}</span></button>`;
 
-    colTunnels.innerHTML = layout.pairedTunnels.length > 0
-        ? layout.pairedTunnels.map(({ tun, idx }) => renderTunnelCanvasNode(tun, idx)).join("")
-        : `<button type="button" class="n8n-ghost-node" data-ghost-action="create-tunnel">+ ${escapeHtml(t("tunnels.ghost_add_tunnel", {}, "Deploy First Tunnel"))}</button>`;
+    colTunnels.innerHTML = layout.tunnelItems.length > 0
+        ? layout.tunnelItems.map(item => renderTunnelCanvasNode(item)).join("")
+        : `<button type="button" class="n8n-ghost-node" data-ghost-action="create-tunnel">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("tunnels.ghost_add_tunnel", {}, "Deploy First Tunnel")))}</span></button>`;
 
-    const exitsHtml = layout.exits.map(n => renderServerCanvasNode(n, "exit")).join("");
+    const exitsHtml = layout.exits.map(n => renderServerCanvasNode(n, "exit")).join("")
+        + layout.unregExits.map(u => renderUnregisteredPeerNode(u, "exit")).join("");
     colExits.innerHTML = `
         ${exitsHtml}
-        <button type="button" class="n8n-ghost-node" data-ghost-action="add-node">${escapeHtml(t("tunnels.ghost_add_exit", {}, "+ Add Exit Server"))}</button>
+        <button type="button" class="n8n-ghost-node" data-ghost-action="add-node">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("tunnels.ghost_add_exit", {}, "+ Add Exit Server")))}</span></button>
     `;
 
-    renderInspector();
+    renderInspector(layout);
     scheduleRedrawCanvasWires();
 }
 
@@ -445,6 +548,12 @@ export function initTunnelsCanvas(handlers) {
         if (act === "connect-node" && nodeId) {
             const isPrim = btn.getAttribute("data-is-primary") === "1";
             actionHandlers.onCreateTunnel?.(isPrim ? { iranNodeId: nodeId } : { kharejNodeId: nodeId });
+        }
+        if (act === "enroll-unreg") {
+            actionHandlers.onAddNode?.({
+                host: btn.getAttribute("data-host") || "",
+                roleHint: btn.getAttribute("data-role") || "kharej",
+            });
         }
     });
 

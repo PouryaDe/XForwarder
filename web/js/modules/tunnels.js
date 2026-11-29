@@ -84,16 +84,15 @@ function getNodeById(nodeId) {
     return cachedNodes.find(n => n.id === nodeId) || null;
 }
 
-function getPairedTunnelEntries() {
+function getTunnelEntriesSorted() {
     const nodeIds = new Set(cachedNodes.map(n => n.id));
-    const entries = [];
-    cachedTunnels.forEach((tun, idx) => {
+    const entries = cachedTunnels.map((tun, idx) => {
         const irId = tun?.iran?.node_id;
         const khId = tun?.kharej?.node_id;
-        if (irId && khId && irId !== khId && nodeIds.has(irId) && nodeIds.has(khId)) {
-            entries.push({ tun, idx });
-        }
+        const isRegisteredPair = Boolean(irId && khId && irId !== khId && nodeIds.has(irId) && nodeIds.has(khId));
+        return { tun, idx, isRegisteredPair };
     });
+    entries.sort((a, b) => Number(b.isRegisteredPair) - Number(a.isRegisteredPair));
     return entries;
 }
 
@@ -121,13 +120,13 @@ export async function loadTunnelsWorkspace(showFeedback = false) {
         cachedTunnels = Array.isArray(data.tunnels) ? data.tunnels : [];
         cachedNodeErrors = data.node_errors || {};
 
-        const pairedEntries = getPairedTunnelEntries();
+        const tunnelEntries = getTunnelEntriesSorted();
         renderNodesGrid();
-        renderTunnelsGrid(pairedEntries);
+        renderTunnelsGrid(tunnelEntries);
         renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
-        updateTunnelsSummaryBadges(pairedEntries);
+        updateTunnelsSummaryBadges(tunnelEntries);
         if (showFeedback) {
-            showToast(t("tunnels.refreshed", { count: pairedEntries.length }, `Synced ${cachedNodes.length} server(s) & ${pairedEntries.length} tunnel(s)`), "success");
+            showToast(t("tunnels.refreshed", { count: tunnelEntries.length }, `Synced ${cachedNodes.length} server(s) & ${tunnelEntries.length} tunnel(s)`), "success");
         }
     } catch (e) {
         if (tunnelsGrid) {
@@ -137,14 +136,14 @@ export async function loadTunnelsWorkspace(showFeedback = false) {
     }
 }
 
-function updateTunnelsSummaryBadges(pairedEntries = getPairedTunnelEntries()) {
+function updateTunnelsSummaryBadges(tunnelEntries = getTunnelEntriesSorted()) {
     const elNodes = document.getElementById("tunnelsNodesCount");
     const elActive = document.getElementById("tunnelsActiveCount");
     const elNavBadge = document.getElementById("navTunnelsCount");
-    const upCount = pairedEntries.filter(x => x.tun.status === "up").length;
+    const upCount = tunnelEntries.filter(x => x.tun.status === "up").length;
     if (elNodes) elNodes.textContent = String(cachedNodes.length);
-    if (elActive) elActive.textContent = `${upCount}/${pairedEntries.length}`;
-    if (elNavBadge) elNavBadge.textContent = String(pairedEntries.length);
+    if (elActive) elActive.textContent = `${upCount}/${tunnelEntries.length}`;
+    if (elNavBadge) elNavBadge.textContent = String(tunnelEntries.length);
 }
 
 function renderNodesGrid() {
@@ -224,28 +223,38 @@ function renderNodesGrid() {
     }).join("");
 }
 
-function renderTunnelsGrid(pairedEntries = getPairedTunnelEntries()) {
+function renderTunnelsGrid(tunnelEntries = getTunnelEntriesSorted()) {
     const grid = document.getElementById("tunnelsGrid");
     if (!grid) return;
 
-    if (pairedEntries.length === 0) {
+    if (tunnelEntries.length === 0) {
         grid.innerHTML = `
         <div class="tunnels-empty-card">
-            <div class="empty-title">${escapeHtml(t("tunnels.empty_title", {}, "No inter-server tunnels active yet"))}</div>
-            <div class="empty-desc">${escapeHtml(t("tunnels.empty_desc", {}, "Add a remote SSH server node and connect a tunnel between your registered servers."))}</div>
+            <div class="empty-title">${escapeHtml(t("tunnels.empty_title", {}, "No tunnels active or discovered yet"))}</div>
+            <div class="empty-desc">${escapeHtml(t("tunnels.empty_desc", {}, "Add a remote server via SSH and create a tunnel, or click Scan if you already installed one via CLI."))}</div>
             <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:16px;">
-                <button type="button" class="btn btn-secondary" onclick="window.openAddNodeModal()">${escapeHtml(t("nodes.add_btn", {}, "+ Add Server Node"))}</button>
-                <button type="button" class="btn btn-primary" onclick="window.openCreateTunnelModal()">${escapeHtml(t("tunnels.create_btn", {}, "+ Create Tunnel"))}</button>
+                <button type="button" class="btn btn-secondary" onclick="window.openAddNodeModal()">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="12" y1="18" x2="12" y2="18"/></svg>
+                    <span>${escapeHtml(t("nodes.add_btn", {}, "Add Server Node"))}</span>
+                </button>
+                <button type="button" class="btn btn-primary" onclick="window.openCreateTunnelModal()">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    <span>${escapeHtml(t("tunnels.create_btn", {}, "Create Tunnel"))}</span>
+                </button>
             </div>
         </div>`;
         return;
     }
 
-    grid.innerHTML = pairedEntries.map(({ tun, idx }) => {
+    grid.innerHTML = tunnelEntries.map(({ tun, idx, isRegisteredPair }) => {
         const ir = tun.iran;
         const kh = tun.kharej;
-        const statusCls = tun.status === "up" ? "badge-up" : (tun.status === "degraded" ? "badge-warn" : "badge-down");
-        const statusLabel = tun.status === "up" ? "UP" : (tun.status === "degraded" ? "DEGRADED" : "DOWN");
+        const statusCls = !isRegisteredPair
+            ? "badge-muted"
+            : (tun.status === "up" ? "badge-up" : (tun.status === "degraded" ? "badge-warn" : "badge-down"));
+        const statusLabel = !isRegisteredPair
+            ? t("tunnels.unreg_badge", {}, "UNREGISTERED NODE")
+            : (tun.status === "up" ? "UP" : (tun.status === "degraded" ? "DEGRADED" : "DOWN"));
         const sourceLabel = tun.source === "managed"
             ? t("tunnels.src_panel", {}, "Panel")
             : t("tunnels.src_discovered", {}, "Discovered");
@@ -258,14 +267,14 @@ function renderTunnelsGrid(pairedEntries = getPairedTunnelEntries()) {
             ? `#${shortId || idx + 1}`
             : rawLabel;
 
-        const irLabel = ir ? (getNodeById(ir.node_id)?.label || ir.node_label || ir.node_id) : t("tunnels.unpaired_side", {}, "External / Unpaired");
-        const khLabel = kh ? (getNodeById(kh.node_id)?.label || kh.node_label || kh.node_id) : t("tunnels.unpaired_side", {}, "External / Unpaired");
+        const irLabel = ir ? (getNodeById(ir.node_id)?.label || ir.node_label || ir.node_id) : (kh?.remote_real || t("tunnels.unpaired_side", {}, "External / Unpaired"));
+        const khLabel = kh ? (getNodeById(kh.node_id)?.label || kh.node_label || kh.node_id) : (ir?.remote_real || t("tunnels.unpaired_side", {}, "External / Unpaired"));
 
         const irIp = ir ? (ir.local_tun || "").split("/")[0] : (kh?.remote_tun || "--");
         const khIp = kh ? (kh.local_tun || "").split("/")[0] : (ir?.remote_tun || "--");
 
         return `
-        <div class="tunnel-pair-card" data-tunnel-idx="${idx}">
+        <div class="tunnel-pair-card ${isRegisteredPair ? "" : "is-unregistered"}" data-tunnel-idx="${idx}">
             <div class="tunnel-pair-head">
                 <div class="tunnel-pair-title-group">
                     <span class="tunnel-proto-tag">${escapeHtml(protoDisplay)}</span>

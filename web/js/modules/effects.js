@@ -84,6 +84,11 @@ export function initAmbientEffects() {
         "pointermove",
         (e) => {
             lastEvent = e;
+            const inWorkflowCanvas = e.target && typeof e.target.closest === "function" && e.target.closest(".n8n-canvas-shell");
+            if (inWorkflowCanvas) {
+                delete root.dataset.pointer;
+                return;
+            }
             root.dataset.pointer = "on";
             if (!rafId) {
                 rafId = requestAnimationFrame(flush);

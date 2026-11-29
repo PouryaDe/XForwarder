@@ -1968,8 +1968,15 @@ input:-webkit-autofill:active {
 }
 
 .btn svg {
+    display: block;
     transition: transform var(--med) var(--spring);
     flex-shrink: 0;
+}
+
+.btn > span {
+    display: inline-flex;
+    align-items: center;
+    line-height: 1.15;
 }
 
 .btn:hover:not(:disabled) {
@@ -9470,6 +9477,31 @@ input:-webkit-autofill:active {
     color: var(--bad, #ff6b57);
 }
 
+.tunnel-state-pill.badge-muted,
+.n8n-node-badge.badge-muted {
+    background: color-mix(in srgb, var(--text-muted) 15%, transparent);
+    color: var(--text-secondary);
+    border: 1px solid var(--line);
+}
+
+.tunnel-pair-card.is-unregistered {
+    opacity: 0.64;
+    border-style: dashed;
+    border-color: var(--line-strong);
+}
+
+.tunnel-pair-card.is-unregistered:hover {
+    opacity: 0.88;
+}
+
+.tunnel-pair-card.is-unregistered .bridge-arrow {
+    color: var(--text-muted);
+}
+
+.tunnel-pair-card.is-unregistered .bridge-line {
+    background: var(--line-strong);
+}
+
 .tunnel-link-visual {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -9666,18 +9698,20 @@ input:-webkit-autofill:active {
 }
 
 .n8n-canvas-shell {
+    position: relative;
+    isolation: isolate;
     border-radius: var(--r-lg);
     border: 1px solid var(--line);
     box-shadow: var(--card-shadow);
     overflow: hidden;
-    background-color: color-mix(in srgb, var(--raise) 65%, var(--bg));
-    background-image: radial-gradient(color-mix(in srgb, var(--ink) 13%, transparent) 1.25px, transparent 1.25px);
+    background-color: color-mix(in srgb, var(--raise) 65%, var(--ground));
+    background-image: radial-gradient(color-mix(in srgb, var(--ink) 14%, transparent) 1.25px, transparent 1.25px);
     background-size: 22px 22px;
 }
 
 [data-theme="light"] .n8n-canvas-shell {
-    background-color: color-mix(in srgb, var(--raise-2) 72%, var(--bg));
-    background-image: radial-gradient(color-mix(in srgb, var(--ink) 15%, transparent) 1.25px, transparent 1.25px);
+    background-color: color-mix(in srgb, var(--raise-2) 55%, var(--ground));
+    background-image: radial-gradient(color-mix(in srgb, var(--ink) 16%, transparent) 1.25px, transparent 1.25px);
 }
 
 .n8n-canvas-topbar {
@@ -9762,10 +9796,23 @@ input:-webkit-autofill:active {
     stroke-dasharray: 5 5;
 }
 
+.n8n-wire.is-unregistered {
+    stroke: var(--line-strong);
+    stroke-dasharray: 5 5;
+    opacity: 0.55;
+}
+
 .n8n-wire.is-active {
     stroke: var(--accent);
     stroke-width: 3px;
     filter: drop-shadow(0 0 6px var(--accent-glow));
+}
+
+.n8n-wire.is-unregistered.is-active {
+    stroke: var(--text-secondary);
+    stroke-width: 2.5px;
+    opacity: 0.92;
+    filter: none;
 }
 
 .n8n-wire-flow {
@@ -9824,8 +9871,26 @@ input:-webkit-autofill:active {
     border-inline-start: 3px solid var(--accent);
 }
 
-.n8n-node-external {
+.n8n-node.is-unregistered {
+    opacity: 0.60;
     border-style: dashed;
+    border-color: var(--line-strong);
+}
+
+.n8n-node.is-unregistered:hover {
+    opacity: 0.86;
+    border-color: var(--text-muted);
+}
+
+.n8n-node.is-unregistered.is-selected {
+    opacity: 0.92;
+    border-color: var(--text-secondary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--text-muted) 16%, transparent), var(--card-shadow);
+    background: color-mix(in srgb, var(--raise-2) 55%, var(--raise));
+}
+
+.n8n-node.is-unregistered .n8n-port {
+    border-color: var(--text-muted);
 }
 
 .n8n-node-icon {
@@ -9838,6 +9903,13 @@ input:-webkit-autofill:active {
     justify-content: center;
     flex-shrink: 0;
     border: 1px solid var(--line);
+}
+
+.n8n-node-icon svg,
+.n8n-ghost-node svg,
+.n8n-port-add-btn svg {
+    display: block;
+    flex-shrink: 0;
 }
 
 .n8n-node-icon.tone-emerald {
@@ -9892,7 +9964,8 @@ input:-webkit-autofill:active {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    justify-content: center;
+    gap: 4px;
 }
 
 .n8n-node-top {
@@ -9905,16 +9978,29 @@ input:-webkit-autofill:active {
 .n8n-node-title {
     font-size: 0.89rem;
     font-weight: 700;
+    line-height: 1.25;
     color: var(--text-primary);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
+.n8n-node-badge,
+.tunnel-state-pill,
+.tunnel-proto-tag,
+.tunnel-source-tag,
+.n8n-stage-pill,
+.n8n-view-tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1.15;
+}
+
 .n8n-node-badge {
     font-size: 0.64rem;
     font-weight: 750;
-    padding: 2px 7px;
+    padding: 3px 8px;
     border-radius: 999px;
     background: var(--accent-wash);
     color: var(--accent-text);
@@ -9967,17 +10053,17 @@ input:-webkit-autofill:active {
 
 .n8n-port-add-btn {
     position: absolute;
+    top: 50%;
+    margin-top: -11px;
     inset-inline-start: 100%;
     margin-inline-start: 6px;
     width: 22px;
     height: 22px;
+    padding: 0;
     border-radius: 7px;
     border: 1px solid var(--line-strong);
     background: var(--raise);
     color: var(--accent-text);
-    font-weight: 800;
-    font-size: 0.88rem;
-    line-height: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -9994,6 +10080,7 @@ input:-webkit-autofill:active {
 
 .n8n-ghost-node {
     width: 100%;
+    min-height: 54px;
     padding: 14px 16px;
     border-radius: 14px;
     border: 1.5px dashed var(--line-strong);
@@ -10001,6 +10088,11 @@ input:-webkit-autofill:active {
     color: var(--text-secondary);
     font-size: 0.82rem;
     font-weight: 650;
+    line-height: 1.2;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
     cursor: pointer;
     text-align: center;
     transition: border-color var(--fast) var(--ease), color var(--fast) var(--ease), background var(--fast) var(--ease);
