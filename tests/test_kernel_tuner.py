@@ -379,6 +379,151 @@ class TestKernelTuner(unittest.TestCase):
         self.assertTrue(res_ok["ok"])
         self.assertEqual(res_ok["verdict"], "dsr_ready")
 
+    def test_security_limits_conf_tuning_and_reset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc_sys = os.path.join(tmp, "proc_sys")
+            sysctl_d = os.path.join(tmp, "sysctl.d")
+            backup_dir = os.path.join(tmp, "backups")
+            os.makedirs(proc_sys, exist_ok=True)
+            os.makedirs(sysctl_d, exist_ok=True)
+
+            meminfo = os.path.join(tmp, "meminfo")
+            with open(meminfo, "w", encoding="utf-8") as f:
+                f.write("MemTotal:        4096000 kB\n")
+
+            sysctl_conf = os.path.join(tmp, "sysctl.conf")
+            xfw_conf = os.path.join(sysctl_d, "99-xforwarder.conf")
+            dsr_conf = os.path.join(sysctl_d, "99-xforwarder-dsr.conf")
+            modules = os.path.join(tmp, "modules")
+            mod_load_d = os.path.join(tmp, "modules-load.d")
+            haproxy_ovr = os.path.join(tmp, "haproxy_override.conf")
+            limits_conf = os.path.join(tmp, "limits.conf")
+
+            # Seed pre-existing limits.conf with unrelated rules + legacy conflicting limits
+            with open(limits_conf, "w", encoding="utf-8") as f:
+                f.write(
+                    "# Distro default limits\n"
+                    "@audio - rtprio 95\n"
+                    "* soft nofile 4096\n"
+                    "* hard nproc 8192\n"
+                    "root hard nofile 65535\n"
+                )
+
+            # 1) Normal apply preserves existing lines and appends idempotent managed block
+            out1 = apply_kernel_tuning(
+                reset_existing=False,
+                meminfo_path=meminfo,
+                proc_sys_root=proc_sys,
+                sysctl_conf_path=sysctl_conf,
+                sysctl_d_dir=sysctl_d,
+                xfw_sysctl_path=xfw_conf,
+                dsr_sysctl_path=dsr_conf,
+                modules_path=modules,
+                modules_load_dir=mod_load_d,
+                haproxy_override_path=haproxy_ovr,
+                limits_conf_path=limits_conf,
+                backup_dir=backup_dir,
+                run_fn=lambda *a, **kw: None,
+            )
+            self.assertTrue(out1["ok"])
+            self.assertTrue(out1["limits_applied"])
+            self.assertTrue(out1["status"]["live"]["limits_configured"])
+            with open(limits_conf, "r", encoding="utf-8") as f:
+                text1 = f.read()
+            self.assertIn("@audio - rtprio 95", text1)
+            self.assertIn("* soft nofile 1048576", text1)
+            self.assertIn("* hard nofile 1048576", text1)
+            self.assertIn("* soft nproc 65535", text1)
+            self.assertIn("* hard nproc 65535", text1)
+            self.assertIn("root soft nofile 1048576", text1)
+            self.assertIn("root hard nofile 1048576", text1)
+
+            # 2) Second apply is idempotent (only one managed block)
+            apply_kernel_tuning(
+                reset_existing=False,
+                meminfo_path=meminfo,
+                proc_sys_root=proc_sys,
+                sysctl_conf_path=sysctl_conf,
+                sysctl_d_dir=sysctl_d,
+                xfw_sysctl_path=xfw_conf,
+                dsr_sysctl_path=dsr_conf,
+                modules_path=modules,
+                modules_load_dir=mod_load_d,
+                haproxy_override_path=haproxy_ovr,
+                limits_conf_path=limits_conf,
+                backup_dir=backup_dir,
+                run_fn=lambda *a, **kw: None,
+            )
+            with open(limits_conf, "r", encoding="utf-8") as f:
+                text2 = f.read()
+            self.assertEqual(text2.count("# BEGIN XFORWARDER LIMITS"), 1)
+            self.assertEqual(text2.count("root hard nofile 1048576"), 1)
+
+            # 3) Reset backs up and cleans legacy conflicting * / root nofile/nproc rules while keeping @audio
+            out3 = apply_kernel_tuning(
+                reset_existing=True,
+                meminfo_path=meminfo,
+                proc_sys_root=proc_sys,
+                sysctl_conf_path=sysctl_conf,
+                sysctl_d_dir=sysctl_d,
+                xfw_sysctl_path=xfw_conf,
+                dsr_sysctl_path=dsr_conf,
+                modules_path=modules,
+                modules_load_dir=mod_load_d,
+                haproxy_override_path=haproxy_ovr,
+                limits_conf_path=limits_conf,
+                backup_dir=backup_dir,
+                run_fn=lambda *a, **kw: None,
+            )
+            self.assertTrue(out3["ok"])
+            self.assertTrue(any(p.endswith("limits.conf.bak") for p in out3["reset"]["backed_up_files"]))
+            with open(limits_conf, "r", encoding="utf-8") as f:
+                text3 = f.read()
+            self.assertIn("@audio - rtprio 95", text3)
+            self.assertNotIn("* soft nofile 4096", text3)
+            self.assertNotIn("* hard nproc 8192", text3)
+            self.assertNotIn("root hard nofile 65535", text3)
+            self.assertEqual(text3.count("# BEGIN XFORWARDER LIMITS"), 1)
+
+            # 4) Unclosed BEGIN marker + missing trailing newline must NOT swallow following user lines
+            broken_limits = os.path.join(tmp, "limits_broken.conf")
+            with open(broken_limits, "w", encoding="utf-8") as f:
+                f.write("# BEGIN XFORWARDER LIMITS\n* hard memlock unlimited")
+            from core.kernel_tuner import _apply_security_limits, _check_security_limits_configured
+            res_b = _apply_security_limits(broken_limits, reset_existing=False)
+            self.assertTrue(res_b["changed"])
+            with open(broken_limits, "r", encoding="utf-8") as f:
+                tb = f.read()
+            self.assertIn("* hard memlock unlimited", tb)
+            self.assertEqual(tb.count("# BEGIN XFORWARDER LIMITS"), 1)
+            self.assertEqual(tb.count("# END XFORWARDER LIMITS"), 1)
+            self.assertTrue(_check_security_limits_configured(broken_limits)["configured"])
+            # Repeated call is strict no-op (changed=False)
+            res_b2 = _apply_security_limits(broken_limits, reset_existing=False)
+            self.assertFalse(res_b2["changed"])
+
+            # 5) 'unlimited' satisfies numeric targets
+            unlim_limits = os.path.join(tmp, "limits_unlim.conf")
+            with open(unlim_limits, "w", encoding="utf-8") as f:
+                f.write(
+                    "* soft nofile unlimited\n"
+                    "* hard nofile unlimited\n"
+                    "* soft nproc unlimited\n"
+                    "* hard nproc unlimited\n"
+                    "root soft nofile unlimited\n"
+                    "root hard nofile unlimited\n"
+                )
+            self.assertTrue(_check_security_limits_configured(unlim_limits)["configured"])
+
+        # Verify xforwarder.sh fallback also applies limits.conf & nr_open
+        with open(os.path.join(REPO_ROOT, "xforwarder.sh"), "r", encoding="utf-8") as f:
+            sh_text = f.read()
+        self.assertIn("/etc/security/limits.conf", sh_text)
+        self.assertIn("* soft nofile 1048576", sh_text)
+        self.assertIn("* hard nproc 65535", sh_text)
+        self.assertIn("root hard nofile 1048576", sh_text)
+        self.assertIn("tail -c 1", sh_text)
+
 
 if __name__ == "__main__":
     unittest.main()

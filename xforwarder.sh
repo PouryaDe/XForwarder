@@ -14,7 +14,7 @@ if [[ "${NONINTERACTIVE:-0}" != "1" && "${YES:-0}" != "1" && ! -t 0 && -r /dev/t
     fi
 fi
 
-SCRIPT_VERSION="1.13.6"
+SCRIPT_VERSION="1.13.7"
 INSTALL_DIR="/opt/xforwarder"
 CONFIG_DIR="/etc/xforwarder"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -650,10 +650,16 @@ net.ipv4.tcp_wmem = 4096 $dyn_wmem_def $dyn_wmem_max
 net.ipv4.udp_rmem_min = 16384
 net.ipv4.udp_wmem_min = 16384
 EOF
-        local cur_files
+        local cur_files cur_nr_open
         cur_files=$(sysctl -n fs.file-max 2>/dev/null | tr -cd '0-9' || echo 0)
         if (( ${cur_files:-0} < 2097152 )); then
             echo "fs.file-max = 2097152"
+        fi
+        if [[ -e /proc/sys/fs/nr_open ]]; then
+            cur_nr_open=$(sysctl -n fs.nr_open 2>/dev/null | tr -cd '0-9' || echo 0)
+            if (( ${cur_nr_open:-0} < 2097152 )); then
+                echo "fs.nr_open = 2097152"
+            fi
         fi
         local _napi_written=0 _sk _sk_name _sk_path
         for _sk in net.core.netdev_budget=1200 net.core.netdev_budget_usecs=8000 net.core.dev_weight=128; do
@@ -694,6 +700,25 @@ EOF
 LimitNOFILE=1048576
 EOF
     systemctl daemon-reload >/dev/null 2>&1 || true
+
+    # PAM /etc/security/limits.conf tuning (idempotent managed block at EOF)
+    local limits_conf="/etc/security/limits.conf"
+    mkdir -p /etc/security
+    touch "$limits_conf"
+    sed -i '/^# BEGIN XFORWARDER LIMITS$/,/^# END XFORWARDER LIMITS$/d' "$limits_conf" 2>/dev/null || true
+    if [[ -s "$limits_conf" ]] && [[ -n "$(tail -c 1 "$limits_conf" 2>/dev/null || true)" ]]; then
+        printf '\n' >> "$limits_conf"
+    fi
+    cat <<'EOF' >> "$limits_conf"
+# BEGIN XFORWARDER LIMITS
+* soft nofile 1048576
+* hard nofile 1048576
+* soft nproc 65535
+* hard nproc 65535
+root soft nofile 1048576
+root hard nofile 1048576
+# END XFORWARDER LIMITS
+EOF
 
     local def_iface
     def_iface=$(detect_wan_iface)

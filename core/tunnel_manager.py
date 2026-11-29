@@ -299,9 +299,42 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
     return " ".join(shlex.quote(a) for a in args)
 
 
-def build_lifecycle_command(script_path: str, action: str, tunnel_id: int) -> str:
+def build_lifecycle_command(
+    script_path: str,
+    action: str,
+    tunnel_id: int,
+    *,
+    encap: Optional[str] = None,
+) -> str:
     """Builds a shell-quoted non-interactive lifecycle command."""
-    return " ".join(shlex.quote(a) for a in ("bash", script_path, "--non-interactive", "--action", action, "--id", str(tunnel_id)))
+    args = ["bash", script_path, "--non-interactive", "--action", action, "--id", str(tunnel_id)]
+    if encap in ("yes", "no"):
+        args.extend(["--encap", encap])
+    return " ".join(shlex.quote(a) for a in args)
+
+
+def _parse_xfwd_diag(stdout: str) -> Optional[Dict[str, Any]]:
+    """Extracts structured `XFWD_DIAG:` metrics emitted by `esp-tunnel.sh` optimize/diagnose."""
+    parsed: Optional[Dict[str, Any]] = None
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line.startswith("XFWD_DIAG:"):
+            continue
+        kv: Dict[str, str] = {}
+        for tok in line[len("XFWD_DIAG:"):].split():
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                kv[k.strip()] = v.strip()
+        try:
+            parsed = {
+                "encap": kv.get("encap", ""),
+                "tun_loss": int(kv["tun_loss"]) if kv.get("tun_loss", "").isdigit() else None,
+                "wan_loss": int(kv["wan_loss"]) if kv.get("wan_loss", "").isdigit() else None,
+                "suggest_encap": kv.get("suggest_encap", ""),
+            }
+        except (ValueError, KeyError):
+            continue
+    return parsed
 
 
 def _update_job(job_id: str, **updates: Any) -> None:
@@ -527,6 +560,8 @@ def _execute_single_tunnel_endpoint(
     cli_action: str,
     local_dir: str,
     *,
+    encap: Optional[str] = None,
+    skip_sync: bool = False,
     nodes_path_override: Optional[str] = None,
     ssh_dir_override: Optional[str] = None,
     runner: Optional[Callable] = None,
@@ -534,7 +569,7 @@ def _execute_single_tunnel_endpoint(
     """Stages scripts when required and runs the lifecycle action on one tunnel endpoint."""
     meta = TUNNEL_PROTOCOLS[proto]
     script_path = _resolve_node_script_path(nid, proto)
-    if nid != PRIMARY_NODE_ID and runner is None:
+    if not skip_sync and nid != PRIMARY_NODE_ID and runner is None:
         # Always re-stage scripts on optimize/uninstall so remote nodes never run stale or interactive scripts
         need_sync = cli_action in ("optimize", "uninstall")
         if not need_sync:
@@ -555,35 +590,29 @@ def _execute_single_tunnel_endpoint(
             if not sync_res.get("ok"):
                 return sync_res
     return run_node_command(
-        nid, build_lifecycle_command(script_path, cli_action, tid), timeout=45.0,
+        nid, build_lifecycle_command(script_path, cli_action, tid, encap=encap), timeout=45.0,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
 
 
-def execute_tunnel_action(
-    payload: Dict[str, Any],
+def _run_tunnel_targets(
+    targets: List[Tuple[str, int]],
+    proto: str,
+    cli_action: str,
+    local_dir: str,
     *,
+    encap: Optional[str] = None,
+    skip_sync: bool = False,
     nodes_path_override: Optional[str] = None,
-    tunnels_path_override: Optional[str] = None,
     ssh_dir_override: Optional[str] = None,
     runner: Optional[Callable] = None,
-) -> Tuple[bool, str, Dict[str, Any]]:
-    """Executes start, stop, restart, optimize/upgrade, or delete on one or both tunnel endpoints."""
-    ok_spec, err_spec, spec = _parse_tunnel_action_spec(payload)
-    if not ok_spec:
-        return False, err_spec, {}
-
-    cli_action = spec["cli_action"]
-    proto = spec["protocol"]
-    targets = spec["targets"]
-    pair_id = spec["pair_id"]
-    local_dir = _resolve_local_tunnel_dir(proto)
-
+) -> Tuple[List[str], Dict[str, Any]]:
+    """Executes lifecycle command sequentially (1 target) or in parallel (2 targets)."""
     per_target_res: Dict[int, Dict[str, Any]] = {}
     if len(targets) == 1:
         nid, tid = targets[0]
         per_target_res[0] = _execute_single_tunnel_endpoint(
-            nid, tid, proto, cli_action, local_dir,
+            nid, tid, proto, cli_action, local_dir, encap=encap, skip_sync=skip_sync,
             nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
         )
     else:
@@ -591,7 +620,7 @@ def execute_tunnel_action(
 
         def _worker(idx_t: int, target_nid: str, target_tid: int) -> None:
             r = _execute_single_tunnel_endpoint(
-                target_nid, target_tid, proto, cli_action, local_dir,
+                target_nid, target_tid, proto, cli_action, local_dir, encap=encap, skip_sync=skip_sync,
                 nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
             )
             with res_lock:
@@ -613,6 +642,93 @@ def execute_tunnel_action(
         results[f"{nid}:{tid}"] = res
         if not res.get("ok"):
             errors.append(f"{nid} (#{tid}): {res.get('error', 'failed')}")
+    return errors, results
+
+
+def _maybe_auto_switch_esp_encap(
+    targets: List[Tuple[str, int]],
+    proto: str,
+    cli_action: str,
+    local_dir: str,
+    results: Dict[str, Any],
+    *,
+    pair_id: str = "",
+    nodes_path_override: Optional[str] = None,
+    tunnels_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Tuple[Dict[str, Any], Optional[str]]:
+    """
+    When `optimize` runs cleanly on an ESP-Direct pair and `XFWD_DIAG` reports severe
+    tunnel-only loss (`tun_loss >= 10%`, `wan_loss <= 3%`), tests switching both endpoints to
+    the alternate `encap` (`yes` <-> `no`) and rolls back automatically if loss does not improve.
+    """
+    if cli_action != "optimize" or proto != "esp_direct" or len(targets) != 2:
+        return results, None
+    diags = [d for d in (_parse_xfwd_diag(str(r.get("stdout", ""))) for r in results.values()) if d]
+    suggested = next((d for d in diags if d.get("suggest_encap") in ("yes", "no")), None)
+    if not suggested:
+        return results, None
+
+    orig_encap = suggested.get("encap") if suggested.get("encap") in ("yes", "no") else ("yes" if suggested["suggest_encap"] == "no" else "no")
+    alt_encap = suggested["suggest_encap"]
+    orig_loss = max((d["tun_loss"] for d in diags if d.get("tun_loss") is not None), default=100)
+
+    alt_errors, alt_results = _run_tunnel_targets(
+        targets, proto, "optimize", local_dir, encap=alt_encap, skip_sync=True,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+    alt_diags = [d for d in (_parse_xfwd_diag(str(r.get("stdout", ""))) for r in alt_results.values()) if d]
+    alt_loss = max((d["tun_loss"] for d in alt_diags if d.get("tun_loss") is not None), default=100)
+
+    if not alt_errors and alt_diags and alt_loss <= orig_loss - 5:
+        if pair_id:
+            with _TUNNELS_LOCK:
+                managed = load_managed_tunnels(tunnels_path_override)
+                for m in managed:
+                    if m.get("pair_id") == pair_id:
+                        m["encap"] = alt_encap
+                save_managed_tunnels(managed, tunnels_path_override)
+        return alt_results, f"Auto-switched ESP encap '{orig_encap}' -> '{alt_encap}' (tunnel loss {orig_loss}% -> {alt_loss}%)."
+
+    _run_tunnel_targets(
+        targets, proto, "optimize", local_dir, encap=orig_encap, skip_sync=True,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+    return results, f"Kept ESP encap '{orig_encap}' (alternate '{alt_encap}' did not improve loss: {alt_loss}% vs {orig_loss}%)."
+
+
+def execute_tunnel_action(
+    payload: Dict[str, Any],
+    *,
+    nodes_path_override: Optional[str] = None,
+    tunnels_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """Executes start, stop, restart, optimize/upgrade, or delete on one or both tunnel endpoints."""
+    ok_spec, err_spec, spec = _parse_tunnel_action_spec(payload)
+    if not ok_spec:
+        return False, err_spec, {}
+
+    cli_action = spec["cli_action"]
+    proto = spec["protocol"]
+    targets = spec["targets"]
+    pair_id = spec["pair_id"]
+    local_dir = _resolve_local_tunnel_dir(proto)
+
+    errors, results = _run_tunnel_targets(
+        targets, proto, cli_action, local_dir,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+
+    auto_note: Optional[str] = None
+    if not errors:
+        results, auto_note = _maybe_auto_switch_esp_encap(
+            targets, proto, cli_action, local_dir, results, pair_id=pair_id,
+            nodes_path_override=nodes_path_override, tunnels_path_override=tunnels_path_override,
+            ssh_dir_override=ssh_dir_override, runner=runner,
+        )
 
     if cli_action == "uninstall" and pair_id:
         any_ok = any(isinstance(r, dict) and r.get("ok") for r in results.values())
@@ -624,7 +740,10 @@ def execute_tunnel_action(
     if any(nid == PRIMARY_NODE_ID for nid, _ in targets):
         _invalidate_local_network_cache()
 
-    return (False, "; ".join(errors), {"results": results}) if errors else (True, "", {"results": results})
+    extra: Dict[str, Any] = {"results": results}
+    if auto_note:
+        extra["auto_encap_note"] = auto_note
+    return (False, "; ".join(errors), extra) if errors else (True, "", extra)
 
 
 def start_tunnel_action_job(

@@ -33,7 +33,19 @@ SYSCTL_D_DIR = "/etc/sysctl.d"
 ETC_MODULES_PATH = "/etc/modules"
 MODULES_LOAD_DIR = "/etc/modules-load.d"
 HAPROXY_OVERRIDE_PATH = "/etc/systemd/system/haproxy.service.d/override.conf"
+LIMITS_CONF_PATH = "/etc/security/limits.conf"
 DEFAULT_BACKUP_DIR = "/etc/xforwarder/backups"
+
+_LIMITS_BEGIN_MARKER = "# BEGIN XFORWARDER LIMITS"
+_LIMITS_END_MARKER = "# END XFORWARDER LIMITS"
+_XFW_LIMITS_SPECS: Tuple[Tuple[str, str, str, str], ...] = (
+    ("*", "soft", "nofile", "1048576"),
+    ("*", "hard", "nofile", "1048576"),
+    ("*", "soft", "nproc", "65535"),
+    ("*", "hard", "nproc", "65535"),
+    ("root", "soft", "nofile", "1048576"),
+    ("root", "hard", "nofile", "1048576"),
+)
 
 # Distro-owned sysctl drop-ins that must never be deleted during reset
 _DISTRO_SYSCTL_PREFIXES = ("10-", "30-", "50-", "99-cloudimg", "99-sysctl", "README")
@@ -208,6 +220,7 @@ def get_kernel_tuning_status(
     xfw_sysctl_path: str = XFW_SYSCTL_CONF_PATH,
     dsr_sysctl_path: str = DSR_SYSCTL_CONF_PATH,
     modules_path: str = ETC_MODULES_PATH,
+    limits_conf_path: str = LIMITS_CONF_PATH,
 ) -> Dict[str, Any]:
     """
     Inspects live kernel tuning metrics and detects legacy/conflicting configurations
@@ -293,6 +306,7 @@ def get_kernel_tuning_status(
             })
 
     xfw_tuned = os.path.isfile(xfw_sysctl_path)
+    limits_info = _check_security_limits_configured(limits_conf_path)
     has_conflict = len(conflicts) > 0
     is_optimal = (
         xfw_tuned
@@ -327,8 +341,111 @@ def get_kernel_tuning_status(
             "rmem_max": int(rmem_max) if (rmem_max is not None and rmem_max.isdigit()) else None,
             "somaxconn": int(somaxconn) if (somaxconn is not None and somaxconn.isdigit()) else None,
             "file_max": int(file_max) if (file_max is not None and file_max.isdigit()) else None,
+            "limits_configured": limits_info["configured"],
         },
     }
+
+
+def _parse_limits_rule(line: str) -> Optional[Tuple[str, str, str, str]]:
+    """Parses a non-comment /etc/security/limits.conf rule `<domain> <type> <item> <value>`."""
+    stripped = line.split("#", 1)[0].strip()
+    if not stripped:
+        return None
+    parts = stripped.split()
+    if len(parts) < 4:
+        return None
+    return parts[0], parts[1].lower(), parts[2].lower(), parts[3]
+
+
+def _check_security_limits_configured(limits_conf_path: str) -> Dict[str, Any]:
+    """Checks whether effective nofile/nproc limits in limits.conf satisfy XForwarder targets."""
+    if not limits_conf_path or not os.path.isfile(limits_conf_path):
+        return {"exists": False, "configured": False}
+    raw = _read_text_safe(limits_conf_path)
+    if raw is None:
+        return {"exists": False, "configured": False}
+    effective: Dict[Tuple[str, str, str], str] = {}
+    for ln in raw.splitlines():
+        parsed = _parse_limits_rule(ln)
+        if parsed:
+            domain, ltype, item, val = parsed
+            effective[(domain, ltype, item)] = val
+    ok = True
+    for domain, ltype, item, target_val in _XFW_LIMITS_SPECS:
+        cur = effective.get((domain, ltype, item))
+        if cur is None:
+            ok = False
+            break
+        if cur.lower() == "unlimited":
+            continue
+        if not cur.isdigit() or int(cur) < int(target_val):
+            ok = False
+            break
+    return {"exists": True, "configured": ok}
+
+
+def _apply_security_limits(
+    limits_conf_path: str,
+    *,
+    reset_existing: bool = False,
+    backup_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Idempotently writes XForwarder `nofile` / `nproc` settings into `/etc/security/limits.conf`.
+    Uses `# BEGIN XFORWARDER LIMITS` .. `# END XFORWARDER LIMITS` markers at EOF so PAM
+    last-match-wins honors `*` and `root` entries while preserving unrelated rules.
+    """
+    if not limits_conf_path:
+        return {"changed": False, "backup_file": None, "removed_conflicts": 0}
+
+    raw = _read_text_safe(limits_conf_path)
+    existing_lines = raw.splitlines() if raw is not None else []
+    cleaned: List[str] = []
+    in_block = False
+    removed_conflicts = 0
+    # Only strip a managed block range when both BEGIN and END markers pair up; avoids swallowing user lines on malformed edits.
+    has_end_marker = any(ln.strip() == _LIMITS_END_MARKER for ln in existing_lines)
+    for ln in existing_lines:
+        s = ln.strip()
+        if s == _LIMITS_BEGIN_MARKER:
+            if has_end_marker:
+                in_block = True
+            continue
+        if s == _LIMITS_END_MARKER:
+            in_block = False
+            continue
+        if in_block:
+            continue
+        if reset_existing:
+            parsed = _parse_limits_rule(ln)
+            if parsed and parsed[0] in ("*", "root") and parsed[2] in ("nofile", "nproc"):
+                removed_conflicts += 1
+                continue
+        cleaned.append(ln)
+
+    backup_file: Optional[str] = None
+    if reset_existing and removed_conflicts > 0 and raw is not None and backup_dir:
+        os.makedirs(backup_dir, exist_ok=True)
+        backup_file = os.path.join(backup_dir, os.path.basename(limits_conf_path) + ".bak")
+        _atomic_write_text(backup_file, raw + "\n")
+
+    while cleaned and not cleaned[-1].strip():
+        cleaned.pop()
+
+    block_lines = [_LIMITS_BEGIN_MARKER]
+    for domain, ltype, item, val in _XFW_LIMITS_SPECS:
+        block_lines.append(f"{domain} {ltype} {item} {val}")
+    block_lines.append(_LIMITS_END_MARKER)
+
+    if cleaned:
+        new_content = "\n".join(cleaned) + "\n\n" + "\n".join(block_lines) + "\n"
+    else:
+        new_content = "\n".join(block_lines) + "\n"
+
+    changed = (raw is None) or (new_content.strip() != raw)
+    if changed:
+        _atomic_write_text(limits_conf_path, new_content)
+    return {"changed": changed, "backup_file": backup_file, "removed_conflicts": removed_conflicts}
 
 
 def _deduplicate_etc_modules(modules_path: str, backup_dir: Optional[str] = None) -> bool:
@@ -584,6 +701,7 @@ def apply_kernel_tuning(
     modules_path: str = ETC_MODULES_PATH,
     modules_load_dir: str = MODULES_LOAD_DIR,
     haproxy_override_path: str = HAPROXY_OVERRIDE_PATH,
+    limits_conf_path: Optional[str] = None,
     backup_dir: str = DEFAULT_BACKUP_DIR,
     hashsize_param_path: str = "/sys/module/nf_conntrack/parameters/hashsize",
     run_fn: Optional[Callable] = None,
@@ -684,7 +802,7 @@ def apply_kernel_tuning(
         except Exception as e:
             warnings.append(f"sysctl apply warning: {e}")
 
-    # 4. Systemd LimitNOFILE override for HAProxy
+    # 4. Systemd LimitNOFILE override for HAProxy + /etc/security/limits.conf
     try:
         _atomic_write_text(haproxy_override_path, "[Service]\nLimitNOFILE=1048576\n")
         systemctl_bin = _find_system_bin("systemctl", ("/bin", "/usr/bin", "/sbin"))
@@ -692,6 +810,29 @@ def apply_kernel_tuning(
             runner([systemctl_bin, "daemon-reload"], capture_output=True, text=True, timeout=4.0, check=False)
     except Exception as e:
         warnings.append(f"HAProxy LimitNOFILE warning: {e}")
+
+    effective_limits_path = limits_conf_path if limits_conf_path is not None else (
+        LIMITS_CONF_PATH if proc_sys_root == "/proc/sys" else ""
+    )
+    limits_applied = False
+    if effective_limits_path:
+        try:
+            limits_bak_dir = reset_report.get("backup_dir") or (
+                os.path.join(backup_dir, f"limits_reset_{time.strftime('%Y%m%d-%H%M%S')}_{os.getpid()}")
+                if reset_existing else None
+            )
+            limits_res = _apply_security_limits(
+                effective_limits_path,
+                reset_existing=reset_existing,
+                backup_dir=limits_bak_dir,
+            )
+            limits_applied = True
+            if limits_res.get("backup_file"):
+                reset_report["backed_up_files"].append(limits_res["backup_file"])
+                if not reset_report.get("backup_dir") and limits_bak_dir:
+                    reset_report["backup_dir"] = limits_bak_dir
+        except Exception as e:
+            warnings.append(f"security limits.conf warning: {e}")
 
     # 5. WAN NIC offload tuning + fq flow_limit 1000
     wan_iface = _detect_wan_iface(run_fn=runner)
@@ -720,6 +861,7 @@ def apply_kernel_tuning(
         xfw_sysctl_path=xfw_sysctl_path,
         dsr_sysctl_path=dsr_sysctl_path,
         modules_path=modules_path,
+        limits_conf_path=effective_limits_path,
     )
 
     msg = f"Applied {profile['tier_label']} optimization ({'BBR + fq' if bbr_ok else 'no BBR'}, rp_filter=0)"
@@ -731,6 +873,7 @@ def apply_kernel_tuning(
         "message": msg,
         "wan_interface": wan_iface or None,
         "bbr_enabled": bbr_ok,
+        "limits_applied": limits_applied,
         "sysctl_file": xfw_sysctl_path,
         "reset": reset_report,
         "warnings": warnings,

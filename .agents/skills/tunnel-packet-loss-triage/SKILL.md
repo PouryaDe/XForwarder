@@ -9,53 +9,43 @@ Use this runbook whenever ports routed over an XForwarder tunnel (`espN`, `greN`
 
 ---
 
-## Phase 1: Check `tunnels/` Staging & Script Parity
+## Phase 1: Check `tunnels/` Staging, Script Parity & Auto-Optimize
 Hosts upgraded from `<= v1.11.0` (before `xforwarder.sh` copied `tunnels/`) may lack `/opt/xforwarder/tunnels/`.
 
 1. Verify on both **Primary (Iran)** and **Remote (Kharej)**:
    ```bash
    ls -la /opt/xforwarder/tunnels/ESP-Direct/esp-tunnel.sh
    ```
-2. If missing or outdated, sync the repository `tunnels/` directory to `/opt/xforwarder/tunnels/` (`chmod +x` on `*.sh`), and confirm `esp-tunnel.sh` is `>= v1.1.3` (supports scoped `--id <N>` on `optimize` and disables virtual `espN` offloads).
+2. Ensure `esp-tunnel.sh` is `>= v1.1.4` (auto-runs `kernel_tuner.py --apply --reset`, sets `tso/gso/gro off` on virtual `espN`, applies WAN `gro off` + `tx-udp_tnl-* off`, scrubs `gro on` from legacy `*-up.sh` watchdogs, configures `RPS` across all vCPUs + `99-xfwd-rps.rules`, scopes `--id <N>`, and runs post-optimize `diagnose_esp_health` with `XFWD_DIAG:` telemetry).
+3. Run `--action optimize --id <N>` on **BOTH** sides first (XForwarder UI **Optimize** on a registered pair runs this automatically and auto-switches `--encap` if tunnel-only transport throttling is detected).
 
 ---
 
-## Phase 2: Eliminate Kernel, XFRM & Offload Drops (4-Point Fix)
+## Phase 2: Two Distinct Root-Cause Profiles Across Remote Nodes
 
-1. **Disable Offloads on Virtual XFRM Tunnel Devices (`espN`):**
-   - Check `ethtool -k esp3`. By default Linux leaves `tso/gso/gro: on` on `xfrm` devices, creating oversized/bursty UDP-ESP packet trains and `anti-replay` blackout bursts (`00000000`).
-   - Disable immediately and persist in `/usr/local/bin/espN-up.sh` (already built into `esp-tunnel.sh >= v1.1.3`):
-     ```bash
-     ethtool -K esp3 tso off gso off gro off
-     ```
+Not every server loses packets for the same reason. Compare **host/kernel/datacenter loss** (seen on pairs like `92.246.89.241` / `92.246.90.58`) against **ISP/path-specific UDP-4500 throttling** (seen on `79.175.189.52` <-> `216.236.30.109`):
 
-2. **Verify WAN NIC `gro off` Isn't Reverted by Watchdogs:**
-   - Check `ethtool -k <wan_iface> | grep generic-receive`.
-   - Dead/unreachable `ipip` or `gre` tunnels with active `*-watchdog-*.timer` units periodically re-run `*-up.sh`. Check `grep -rn "gro on" /usr/local/bin/*-up.sh`; replace `gro on` with `gro off` if a watchdog keeps flipping WAN `gro` back on.
+### Profile A: Host Offloads, Watchdogs, Stale XFRM SAs & Single-CPU Bottlenecks (`92.246.89.241` / `92.246.90.58`)
+1. **Virtual XFRM Offloads (`espN`):** `ethtool -k espN` showing `tso/gso/gro: on` produces aggregated packet trains causing `anti-replay` blackout bursts (`00000000`) and 35–42% loss.
+2. **Watchdog WAN `gro on` Reversion:** Dead `ipip`/`gre` `*-watchdog-*.timer` jobs re-run legacy `*-up.sh` with `gro on`. Check `grep -rn "gro on" /usr/local/bin/*-up.sh`.
+3. **Stale SAs & Sysctl Conflicts:** Pre-`v1.1.2` `esp-tun-N.conf` lacks `unique = replace` / `replay_window = 1024`; `/etc/sysctl.conf` (`rp_filter=2`) or `99-zz-*` / `99-xmanager-tunnel.conf` overrides buffers/qdisc. Run `kernel_tuner.py --apply --reset`.
+4. **Kharej Single-CPU IRQ Bottleneck (`rps_cpus=0`):** Multi-core VMs with 1 RX queue (`virtio*-input.0`) contend with `haproxy`; spread RX across vCPUs (`rps_cpus` bitmask + `/etc/udev/rules.d/99-xfwd-rps.rules`).
 
-3. **Clean Up Legacy XFRM SAs & Tune `encap` / `replay_window`:**
-   - Inspect `swanctl --list-sas` and `cat /proc/net/xfrm_stat` (`XfrmInStateSeqError`, `XfrmInNoStates`).
-   - Legacy `v1.0.0`/`v1.1.1` tunnels lack `unique = replace` and `replay_window = 1024` (defaulting to `32`), allowing multiple stale `CHILD_SA`s to accumulate.
-   - Upgrade **both** ends cleanly with `--id <N>`:
+### Profile B: Per-Path ISP `UDP 4500` Throttling vs Clean `Raw ESP (Proto 50)` (`216.236.30.109` <-> `79.175.189.52`)
+Even on the **same Iran host** where `esp8` (different remote IP) has `0%` loss over `UDP 4500`, `esp9` (`79.175.189.52` -> `216.236.30.109`) can experience **17–32% wire loss specifically on `UDP port 4500`** while WAN ICMP and other UDP ports have **0% loss**:
+1. **Confirm Non-Disruptively (without breaking live `espN`):**
+   - **High-rate alternate UDP burst test:** Send 500x 800B UDP packets on an unused port (e.g. `45123`) from Iran -> Kharej. `500/500 (0% loss)` while `espN` (`UDP 4500`) drops 18% proves ISP UDP-4500 port policing (not general bandwidth/CPU exhaustion).
+   - **Non-disruptive Raw Protocol Probe (`SOCK_RAW`):** Transmit 30 dummy packets for `IPPROTO_ESP` (`50`), `IPPROTO_GRE` (`47`), and `IPPROTO_IPIP` (`4`) and count arrivals on Kharej `eth0` via `tcpdump`. (For `79.175.189.52` <-> `216.236.30.109`, Proto 50 arrived `30/30` while GRE/IPIP were blocked `1/30`).
+   - **Simultaneous outer vs inner count:** Compare `tcpdump -ni eth0 udp port 4500` on Iran `TX` vs Kharej `RX` + `espN` `ICMP echo` counts to confirm drops happen *on the wire* rather than inside kernel XFRM.
+2. **Remediation (Switch Both Ends to `encap=no`):**
+   - Apply **Iran + Kharej** cleanly (if connected over `espN`, schedule Iran detached via `nohup` right before Kharej so the SA switches cleanly without permanent SSH loss):
      ```bash
-     bash /opt/xforwarder/tunnels/ESP-Direct/esp-tunnel.sh --non-interactive --action optimize --id <N>
+     bash /opt/xforwarder/tunnels/ESP-Direct/esp-tunnel.sh --non-interactive --action optimize --id <N> --encap no
+     swanctl --terminate --ike esp-tun-<N> --timeout 2 || true
+     systemctl restart esp-tunnel-<N>
      ```
-   - If stale parallel `CHILD_SA`s remain, run `swanctl --terminate --ike esp-tun-<N> --timeout 3` and re-run `/usr/local/bin/esp<N>-up.sh`.
-   - Compare `encap=yes` (UDP 4500, default) vs `encap=no` (Raw ESP Proto 50) with a 50-packet ping if ISP UDP-4500 throttling or Proto-50 filtering is suspected.
-
-4. **Eliminate Conflicting `sysctl` Drop-ins & Enable Kharej `RPS`:**
-   - Run `PYTHONPATH=/opt/xforwarder python3 /opt/xforwarder/core/kernel_tuner.py --status`.
-   - If `/etc/sysctl.conf` (`rp_filter=2`) or legacy files (`99-xmanager-tunnel.conf`, `99-tunnel-optimization.conf`) conflict, back up and clean them:
-     ```bash
-     PYTHONPATH=/opt/xforwarder python3 /opt/xforwarder/core/kernel_tuner.py --apply --reset
-     ```
-   - On multi-core Kharej VMs where `virtio*-input.0` pins all RX interrupts to one CPU (`cat /proc/interrupts`) alongside busy `haproxy`, enable and persist Receive Packet Steering (`rps_cpus` mask, e.g. `3` for 2 vCPUs):
-     ```bash
-     echo 3 > /sys/class/net/eth0/queues/rx-0/rps_cpus
-     cat > /etc/udev/rules.d/99-xfwd-rps.rules <<'EOF'
-     ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth0", ATTR{queues/rx-0/rps_cpus}="3"
-     EOF
-     ```
+   - Verify `swanctl --list-sas` shows `INSTALLED, TUNNEL` (not `TUNNEL-in-UDP`) and `ping -c 50 -i 0.1` inside `espN` drops to `0%` in both directions.
+   - Note: Never change only one end cleanly without checking peer `encap`; in IKEv2 NAT-T both peers should match `encap = no` when migrating to Raw ESP Proto 50. If *both* UDP-4500 and Proto-50 are throttled by the ISP while arbitrary UDP ports pass `500/500`, migrate that pair to `GRE-FOU` / `IPIP-FOU` (UDP FOU on custom port) or `TCP-TUN`.
 
 ---
 

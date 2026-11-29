@@ -1,12 +1,12 @@
 #!/bin/bash
 
 # ╔════════════════════════════════════════════════════════════════╗
-# ║  ESP (IPSEC XFRM) TUNNEL & DIRECT-RETURN MANAGER v1.1.1        ║
+# ║  ESP (IPSEC XFRM) TUNNEL & DIRECT-RETURN MANAGER v1.1.4        ║
 # ║  Route-Based XFRM (espN) + IKEv2/strongSwan + Raw ESP (Proto50)║
 # ║  Supports XForwarder DSR (SYN-ACK/Direct) & Standalone Relay   ║
 # ╚════════════════════════════════════════════════════════════════╝
 
-VERSION="1.1.3"
+VERSION="1.1.4"
 
 # ─── Colors ───────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -374,9 +374,66 @@ ensure_prereqs() {
 }
 
 # ─── Kernel & NIC Tuning ──────────────────────────────────────────
+sanitize_watchdog_gro() {
+    # Legacy IPIP/GRE/FOU *-up.sh watchdogs may re-enable 'gro on' on WAN every few seconds.
+    local f
+    for f in "${SCRIPTS_DIR}"/esp*-up.sh "${SCRIPTS_DIR}"/gre*-up.sh "${SCRIPTS_DIR}"/ipip*-up.sh "${SCRIPTS_DIR}"/fou*-up.sh; do
+        [ -f "$f" ] || continue
+        if grep -qE '^[^#]*\bgro[[:space:]]+on\b' "$f" 2>/dev/null; then
+            sed -i -E '/^[[:space:]]*#/! s/\bgro([[:space:]]+)on\b/gro\1off/g' "$f" 2>/dev/null || true
+        fi
+    done
+}
+
+configure_rps_for_iface() {
+    local if_wan="$1"
+    [ -d "/sys/class/net/${if_wan}/queues" ] || return 0
+    local cpus
+    cpus=$(nproc 2>/dev/null || echo 1)
+    [[ "$cpus" =~ ^[0-9]+$ ]] || cpus=1
+    [ "$cpus" -le 1 ] && return 0
+
+    local rx_cnt=0 cur_mask="" qdir
+    for qdir in /sys/class/net/"${if_wan}"/queues/rx-*; do
+        [ -d "$qdir" ] || continue
+        rx_cnt=$((rx_cnt + 1))
+        [ -z "$cur_mask" ] && cur_mask=$(tr -d '0,\r\n[:space:]' < "${qdir}/rps_cpus" 2>/dev/null || true)
+    done
+    [ "$rx_cnt" -eq 0 ] && return 0
+
+    # Enable RPS across all CPUs if RX queues < vCPU cores or mask is unset
+    if [ "$rx_cnt" -lt "$cpus" ] || [ -z "$cur_mask" ]; then
+        local mask_bits=$cpus
+        [ "$mask_bits" -gt 32 ] && mask_bits=32
+        local rps_mask
+        rps_mask=$(python3 -c "print(format((1 << ${mask_bits}) - 1, 'x'))" 2>/dev/null || awk -v n="$mask_bits" 'BEGIN{m=1; for(i=0;i<n;i++) m*=2; printf "%x", m-1}')
+        [ -z "$rps_mask" ] && return 0
+        local flow_per_q=$((32768 / rx_cnt))
+        [ "$flow_per_q" -lt 4096 ] && flow_per_q=4096
+        sysctl -qw net.core.rps_sock_flow_entries=32768 2>/dev/null || true
+        for qdir in /sys/class/net/"${if_wan}"/queues/rx-*; do
+            [ -w "${qdir}/rps_cpus" ] && echo "$rps_mask" > "${qdir}/rps_cpus" 2>/dev/null || true
+            [ -w "${qdir}/rps_flow_cnt" ] && echo "$flow_per_q" > "${qdir}/rps_flow_cnt" 2>/dev/null || true
+        done
+        if [ -d /etc/udev/rules.d ]; then
+            cat > /etc/udev/rules.d/99-xfwd-rps.rules <<UDEVRPS
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="${if_wan}", ATTR{queues/rx-*/rps_cpus}="${rps_mask}", ATTR{queues/rx-*/rps_flow_cnt}="${flow_per_q}"
+UDEVRPS
+        fi
+    fi
+}
+
 persist_sysctl_tuning() {
     # Remove legacy 99-xmanager-tunnel.conf which sorted after 99-xforwarder.conf and downgraded buffers
     rm -f /etc/sysctl.d/99-xmanager-tunnel.conf 2>/dev/null || true
+
+    # Prefer XForwarder Kernel Optimizer (--apply --reset) when available to clear /etc/sysctl.conf conflicts
+    if [ -f /opt/xforwarder/core/kernel_tuner.py ] && command -v python3 &>/dev/null; then
+        rm -f /etc/sysctl.d/90-xmanager-tunnel.conf 2>/dev/null || true
+        if PYTHONPATH=/opt/xforwarder python3 /opt/xforwarder/core/kernel_tuner.py --apply --reset &>/dev/null; then
+            return 0
+        fi
+    fi
 
     if [ -f /etc/sysctl.d/99-xforwarder.conf ]; then
         rm -f /etc/sysctl.d/90-xmanager-tunnel.conf 2>/dev/null || true
@@ -384,6 +441,12 @@ persist_sysctl_tuning() {
         sysctl -e -p /etc/sysctl.d/99-xforwarder.conf &>/dev/null || true
         [ -f /etc/sysctl.d/99-xforwarder-dsr.conf ] && sysctl -e -p /etc/sysctl.d/99-xforwarder-dsr.conf &>/dev/null || true
         return 0
+    fi
+
+    # Standalone host (e.g. remote Kharej without XForwarder panel): back up & neutralize non-zero rp_filter in /etc/sysctl.conf
+    if [ -f /etc/sysctl.conf ] && grep -qE '^[[:space:]]*net\.ipv4\.conf\.[^=]+\.rp_filter[[:space:]]*=[[:space:]]*[12]' /etc/sysctl.conf 2>/dev/null; then
+        cp -a /etc/sysctl.conf "/etc/sysctl.conf.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+        sed -i -E 's/^([[:space:]]*net\.ipv4\.conf\.[^=]+\.rp_filter[[:space:]]*=)/# disabled-by-xfwd \1/' /etc/sysctl.conf 2>/dev/null || true
     fi
 
     cat > /etc/sysctl.d/90-xmanager-tunnel.conf <<'SYSCTL'
@@ -398,14 +461,22 @@ net.ipv4.conf.default.send_redirects = 0
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 net.ipv4.tcp_mtu_probing = 1
+net.ipv4.tcp_base_mss = 1024
+net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_no_metrics_save = 1
 net.core.somaxconn = 65535
 net.core.netdev_max_backlog = 100000
+net.core.netdev_budget = 1200
+net.core.netdev_budget_usecs = 8000
+net.core.dev_weight = 128
 net.core.rmem_max = 33554432
 net.core.wmem_max = 33554432
 net.ipv4.tcp_rmem = 4096 87380 33554432
 net.ipv4.tcp_wmem = 4096 65536 33554432
+fs.file-max = 2097152
+fs.nr_open = 2097152
 SYSCTL
-    sysctl -e -p /etc/sysctl.d/90-xmanager-tunnel.conf &>/dev/null || true
+    sysctl -e --system &>/dev/null || sysctl -e -p /etc/sysctl.d/90-xmanager-tunnel.conf &>/dev/null || true
 }
 
 apply_live_nic_tuning() {
@@ -420,6 +491,9 @@ apply_live_nic_tuning() {
     sysctl -w "net.ipv4.conf.${sys_wan}.rp_filter=0" &>/dev/null || true
     sysctl -w net.core.default_qdisc=fq &>/dev/null || true
     sysctl -w net.ipv4.tcp_congestion_control=bbr &>/dev/null || true
+    sanitize_watchdog_gro
+    configure_rps_for_iface "${if_wan}"
+    ip link set dev "${if_wan}" txqueuelen 10000 2>/dev/null || true
     if command -v tc &>/dev/null && ip link show "${if_wan}" &>/dev/null; then
         tc qdisc replace dev "${if_wan}" root fq flow_limit 1000 2>/dev/null || tc qdisc replace dev "${if_wan}" root fq 2>/dev/null || true
     fi
@@ -427,6 +501,13 @@ apply_live_nic_tuning() {
         ethtool -K "${if_wan}" tso on gso on gro off &>/dev/null || true
         ethtool -K "${if_wan}" tx-udp_tnl-segmentation off tx-udp_tnl-csum-segmentation off &>/dev/null || true
     fi
+    # Ensure existing virtual espN interfaces also have TSO/GSO/GRO disabled
+    local vdev
+    for vdev in /sys/class/net/esp*; do
+        [ -d "$vdev" ] || continue
+        vdev="${vdev##*/}"
+        command -v ethtool &>/dev/null && ethtool -K "$vdev" tso off gso off gro off &>/dev/null || true
+    done
 }
 
 do_optimize_kernel() {
@@ -1466,6 +1547,65 @@ do_delete() {
     msg_ok "Deleted ESP tunnel esp${id} cleanly."
 }
 
+_ping_loss_pct() {
+    local target="$1" count="${2:-10}" interval="${3:-0.2}" pct=""
+    pct=$(ping -c "$count" -i "$interval" -W 1 "$target" 2>/dev/null | awk -F',' '/packet loss/{for(i=1;i<=NF;i++) if($i~/packet loss/){gsub(/[^0-9.]/,"",$i); if($i!="") printf "%d", ($i+0.5); exit}}')
+    [ -z "$pct" ] && pct="100"
+    printf '%s' "$pct"
+}
+
+diagnose_esp_health() {
+    local tid="$1"
+    local up_f="${SCRIPTS_DIR}/esp${tid}-up.sh"
+    [ -f "$up_f" ] || return 0
+    local remote_real remote_tun encap_mode tun_if
+    remote_real=$(extract_up_var "REMOTE_REAL" "$up_f")
+    remote_tun=$(extract_up_var "REMOTE_TUN" "$up_f")
+    encap_mode=$(extract_up_var "ENCAP_MODE" "$up_f")
+    tun_if=$(extract_up_var "TUN_IF" "$up_f")
+    [ -z "$encap_mode" ] && encap_mode="yes"
+    [ -z "$tun_if" ] && tun_if="esp${tid}"
+    local remote_tun_ip="${remote_tun%/*}"
+
+    # Wait briefly for IKEv2/CHILD_SA to reach INSTALLED after reload
+    local w=0
+    while [ $w -lt 6 ]; do
+        if swanctl --list-sas --ike "esp-tun-${tid}" 2>/dev/null | grep -q "INSTALLED"; then
+            sleep 1
+            break
+        fi
+        sleep 1
+        w=$((w + 1))
+    done
+
+    local tun_loss="100" wan_loss="100"
+    [ -n "$remote_tun_ip" ] && tun_loss=$(_ping_loss_pct "$remote_tun_ip" 10 0.2)
+    [ -n "$remote_real" ] && wan_loss=$(_ping_loss_pct "$remote_real" 10 0.2)
+
+    local alt_encap=""
+    if [ "$tun_loss" -ge 10 ] && [ "$wan_loss" -le 3 ]; then
+        [ "$encap_mode" = "yes" ] && alt_encap="no" || alt_encap="yes"
+    fi
+    if [ -n "$alt_encap" ]; then
+        echo "XFWD_DIAG: id=${tid} encap=${encap_mode} tun_loss=${tun_loss} wan_loss=${wan_loss} suggest_encap=${alt_encap}"
+        if [ "$encap_mode" = "yes" ]; then
+            msg_warn "esp${tid}: UDP 4500 tunnel loss (${tun_loss}%) >> WAN ICMP loss (${wan_loss}%) — UDP-4500 throttling suspected; switching to Raw ESP (--encap no) recommended."
+        else
+            msg_warn "esp${tid}: Raw ESP Proto-50 loss (${tun_loss}%) >> WAN ICMP loss (${wan_loss}%) — Proto-50 filtering suspected; switching to ESP-in-UDP (--encap yes) recommended."
+        fi
+    else
+        echo "XFWD_DIAG: id=${tid} encap=${encap_mode} tun_loss=${tun_loss} wan_loss=${wan_loss}"
+        if [ "$tun_loss" -le 3 ]; then
+            msg_ok "esp${tid} post-optimize probe: tunnel loss=${tun_loss}%, WAN loss=${wan_loss}% (encap=${encap_mode})."
+        elif [ "$wan_loss" -ge 5 ]; then
+            local gw_ip gw_loss="N/A"
+            gw_ip=$(ip route show default 2>/dev/null | awk '/default/{print $3; exit}')
+            [ -n "$gw_ip" ] && gw_loss=$(_ping_loss_pct "$gw_ip" 10 0.1)
+            msg_warn "esp${tid} upstream/ISP WAN loss=${wan_loss}% (tunnel=${tun_loss}%, gateway=${gw_loss}%)."
+        fi
+    fi
+}
+
 upgrade_single_tunnel() {
     local tid="$1"
     local up_f="${SCRIPTS_DIR}/esp${tid}-up.sh"
@@ -1512,6 +1652,9 @@ upgrade_single_tunnel() {
             return 1
         fi
         encap_mode="${CLI_UPGRADE_ENCAP}"
+    fi
+    if [ -z "$encap_mode" ] && [ -f "$swan_f" ]; then
+        encap_mode=$(grep -E '^[[:space:]]*encap[[:space:]]*=' "$swan_f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
     fi
     [ -z "$encap_mode" ] && encap_mode="yes"
     [ "$encap_mode" = "no" ] || encap_mode="yes"
@@ -1603,6 +1746,7 @@ upgrade_single_tunnel() {
     fi
 
     msg_ok "Upgraded esp${tid} (${role}, ${dsr_mode}, encap=${encap_mode}) to v${VERSION}: replay_window=1024, unique=replace, smart watchdog, XForwarder route sync."
+    [ "$was_active" -eq 1 ] && diagnose_esp_health "$tid" || true
     return 0
 }
 
@@ -1612,12 +1756,10 @@ do_upgrade_tunnels() {
     echo -e " ${CYAN}${BOLD}Upgrade Existing ESP Tunnels to v${VERSION}${NC}"
     print_line
     msg_info "Preserves all IPs, subnets, ports, and PSKs while applying:"
-    echo -e "   - ${GREEN}encap = yes (ESP-in-UDP / UDP 4500)${NC} (fixes ISP Proto 50 packet loss)"
-    echo -e "   - ${GREEN}replay_window = 1024${NC} (fixes XfrmInStateSeqError packet drops)"
-    echo -e "   - ${GREEN}unique = replace${NC} + ${GREEN}rekey_time = 2h${NC} + clean single CHILD_SA"
-    echo -e "   - ${GREEN}Smart 2-stage watchdog${NC} (avoids deleting espN netdev on Kharej)"
-    echo -e "   - ${GREEN}XForwarder DSR Direct sync${NC} (restores table 42600+ routes immediately)"
-    echo -e "   - ${GREEN}Sysctl conflict fix${NC} (removes legacy 99-xmanager-tunnel.conf)"
+    echo -e "   - ${GREEN}virtual espN offload off${NC} + ${GREEN}WAN gro off / auto-RPS${NC} + watchdog scrub"
+    echo -e "   - ${GREEN}replay_window = 1024${NC} + ${GREEN}unique = replace${NC} + clean single CHILD_SA"
+    echo -e "   - ${GREEN}Smart 2-stage watchdog${NC} + ${GREEN}XForwarder DSR Direct sync${NC}"
+    echo -e "   - ${GREEN}Sysctl conflict reset${NC} + ${GREEN}post-optimize UDP-4500 vs Proto-50 check${NC}"
     print_line
 
     persist_sysctl_tuning
@@ -1996,6 +2138,10 @@ if [ $# -gt 0 ]; then
             exit $? ;;
         upgrade|optimize)
             do_upgrade_tunnels
+            exit $? ;;
+        diagnose)
+            [[ "$CLI_ID" =~ ^[0-9]+$ ]] || { msg_err "Invalid --id '${CLI_ID}' for diagnose."; exit 1; }
+            diagnose_esp_health "$CLI_ID"
             exit $? ;;
         *)
             msg_err "Unsupported --action '${CLI_ACTION}'"

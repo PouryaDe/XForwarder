@@ -890,6 +890,119 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
             urllib.request.urlopen(req_unauth, timeout=5)
         self.assertEqual(ctx_unauth.exception.code, 401)
 
+    def test_esp_auto_remediation_and_encap_fallback(self):
+        from pathlib import Path
+
+        esp_txt = (Path(REPO_ROOT) / "tunnels" / "ESP-Direct" / "esp-tunnel.sh").read_text(encoding="utf-8")
+        for needle in (
+            'VERSION="1.1.4"',
+            "sanitize_watchdog_gro",
+            "configure_rps_for_iface",
+            "99-xfwd-rps.rules",
+            "kernel_tuner.py --apply --reset",
+            "_ping_loss_pct",
+            "diagnose_esp_health",
+            "XFWD_DIAG:",
+            "suggest_encap=",
+            'if [ -z "$encap_mode" ] && [ -f "$swan_f" ]; then',
+        ):
+            self.assertIn(needle, esp_txt)
+
+        # 1) Auto-switch 'yes' -> 'no' when optimize XFWD_DIAG detects UDP-4500 throttling and Raw ESP drops loss to 0%
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tunnels_path = os.path.join(tmpdir, "tunnels.json")
+            pair_id = "esp_direct:primary:9->node-kh:9"
+            tunnel_manager.save_managed_tunnels(
+                [{"pair_id": pair_id, "protocol": "esp_direct", "tunnel_id": 9, "encap": "yes"}],
+                tunnels_path,
+            )
+            calls = []
+
+            def fake_run_improve(nid, cmd, timeout=45.0, **kwargs):
+                calls.append((nid, cmd))
+                if "--encap no" in cmd:
+                    return {"ok": True, "returncode": 0, "stdout": "XFWD_DIAG: id=9 encap=no tun_loss=0 wan_loss=0\n", "stderr": ""}
+                return {"ok": True, "returncode": 0, "stdout": "XFWD_DIAG: id=9 encap=yes tun_loss=18 wan_loss=0 suggest_encap=no\n", "stderr": ""}
+
+            with patch("core.tunnel_manager.run_node_command", side_effect=fake_run_improve), \
+                 patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": True}):
+                ok_sw, err_sw, res_sw = tunnel_manager.execute_tunnel_action(
+                    {
+                        "action": "optimize",
+                        "pair_id": pair_id,
+                        "protocol": "esp_direct",
+                        "iran": {"node_id": "primary", "id": 9},
+                        "kharej": {"node_id": "node-kh", "id": 9},
+                    },
+                    tunnels_path_override=tunnels_path,
+                )
+            self.assertTrue(ok_sw, err_sw)
+            self.assertIn("Auto-switched ESP encap 'yes' -> 'no'", res_sw.get("auto_encap_note", ""))
+            self.assertEqual(len(calls), 4)
+            saved = tunnel_manager.load_managed_tunnels(tunnels_path)
+            self.assertEqual(saved[0]["encap"], "no")
+
+        # 2) Roll back cleanly to original 'yes' when alternate encap does not improve loss
+        rb_calls = []
+
+        def fake_run_rollback(nid, cmd, timeout=45.0, **kwargs):
+            rb_calls.append((nid, cmd))
+            if "--encap no" in cmd:
+                return {"ok": True, "returncode": 0, "stdout": "XFWD_DIAG: id=9 encap=no tun_loss=25 wan_loss=0 suggest_encap=yes\n", "stderr": ""}
+            return {"ok": True, "returncode": 0, "stdout": "XFWD_DIAG: id=9 encap=yes tun_loss=20 wan_loss=0 suggest_encap=no\n", "stderr": ""}
+
+        with patch("core.tunnel_manager.run_node_command", side_effect=fake_run_rollback), \
+             patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": True}):
+            ok_rb, err_rb, res_rb = tunnel_manager.execute_tunnel_action({
+                "action": "optimize",
+                "protocol": "esp_direct",
+                "iran": {"node_id": "primary", "id": 9},
+                "kharej": {"node_id": "node-kh", "id": 9},
+            })
+        self.assertTrue(ok_rb, err_rb)
+        self.assertIn("Kept ESP encap 'yes'", res_rb.get("auto_encap_note", ""))
+        self.assertEqual(len(rb_calls), 6)
+        self.assertIn("--encap yes", rb_calls[-1][1])
+
+        # 3) Single-endpoint optimize never attempts auto-encap switching (requires peer orchestration)
+        single_calls = []
+
+        def fake_single(nid, cmd, timeout=45.0, **kwargs):
+            single_calls.append((nid, cmd))
+            return {"ok": True, "returncode": 0, "stdout": "XFWD_DIAG: id=9 encap=yes tun_loss=20 wan_loss=0 suggest_encap=no\n", "stderr": ""}
+
+        with patch("core.tunnel_manager.run_node_command", side_effect=fake_single):
+            ok_sg, _, res_sg = tunnel_manager.execute_tunnel_action({
+                "action": "optimize",
+                "protocol": "esp_direct",
+                "iran": {"node_id": "primary", "id": 9},
+            })
+        self.assertTrue(ok_sg)
+        self.assertEqual(len(single_calls), 1)
+        self.assertNotIn("auto_encap_note", res_sg)
+
+        # 4) Failed alternate encap execution rolls back cleanly to original encap
+        fail_alt_calls = []
+
+        def fake_alt_fail(nid, cmd, timeout=45.0, **kwargs):
+            fail_alt_calls.append((nid, cmd))
+            if "--encap no" in cmd and nid == "node-kh":
+                return {"ok": False, "code": "command_failed", "error": "swanctl timeout"}
+            return {"ok": True, "returncode": 0, "stdout": "XFWD_DIAG: id=9 encap=yes tun_loss=22 wan_loss=0 suggest_encap=no\n", "stderr": ""}
+
+        with patch("core.tunnel_manager.run_node_command", side_effect=fake_alt_fail), \
+             patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": True}):
+            ok_fa, _, res_fa = tunnel_manager.execute_tunnel_action({
+                "action": "optimize",
+                "protocol": "esp_direct",
+                "iran": {"node_id": "primary", "id": 9},
+                "kharej": {"node_id": "node-kh", "id": 9},
+            })
+        self.assertTrue(ok_fa)
+        self.assertIn("Kept ESP encap 'yes'", res_fa.get("auto_encap_note", ""))
+        self.assertEqual(len(fail_alt_calls), 6)
+        self.assertIn("--encap yes", fail_alt_calls[-1][1])
+
 
 if __name__ == "__main__":
     unittest.main()
