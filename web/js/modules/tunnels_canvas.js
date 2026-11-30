@@ -307,10 +307,11 @@ function ensureValidSelection(layout) {
     }
 }
 
-function renderServerCanvasNode(node, columnKind, layout) {
+function renderServerCanvasNode(node, columnKind, layout, enteringNodeIds = null) {
     const prof = node.profile || {};
     const isOnline = node.status === "online";
     const isSel = selectedItem?.kind === "node" && selectedItem.id === node.id;
+    const isEntering = Boolean(enteringNodeIds && enteringNodeIds.has(node.id));
     const ramShort = prof.ram_mb ? (prof.ram_mb >= 1024 ? `${(prof.ram_mb / 1024).toFixed(0)}G` : `${prof.ram_mb}M`) : "--";
     const hwSummary = `${prof.cpu_cores || "--"} vCPU · ${ramShort} · MTU ${prof.wan_mtu || "--"}`;
     const roleTag = node.is_primary
@@ -320,7 +321,7 @@ function renderServerCanvasNode(node, columnKind, layout) {
     const showOutPort = columnKind === "source";
 
     return `
-    <div class="n8n-node n8n-node-server ${node.is_primary ? "is-trigger" : "is-exit"} ${isSel ? "is-selected" : ""} ${isOnline ? "is-online" : "is-offline"}"
+    <div class="n8n-node n8n-node-server ${node.is_primary ? "is-trigger" : "is-exit"} ${isSel ? "is-selected" : ""} ${isOnline ? "is-online" : "is-offline"} ${isEntering ? "xfwd-enter-pop" : ""}"
          data-entity-kind="node" data-entity-id="${escapeHtml(node.id)}" data-wire-node="node:${escapeHtml(node.id)}" tabindex="0">
         ${showInPort ? `<span class="n8n-port n8n-port-in" data-port-in="node:${escapeHtml(node.id)}" aria-hidden="true"></span>` : ""}
         <div class="n8n-node-icon ${node.is_primary ? "tone-emerald" : "tone-cyan"}">
@@ -363,12 +364,13 @@ function renderUnregisteredPeerNode(unreg, columnKind) {
     </div>`;
 }
 
-function renderTunnelCanvasNode(item) {
+function renderTunnelCanvasNode(item, enteringTunnelKeys = null) {
     const { tun, isRegistered, key } = item;
     const meta = lastState.protoMeta[tun.protocol] || { nameKey: tun.protocol };
     const protoTitle = t(meta.nameKey, {}, tun.protocol).replace(/\s*\(.*?\)\s*/g, "").trim() || tun.protocol;
     const labelText = tun.label || protoTitle;
     const isSel = selectedItem?.kind === "tunnel" && selectedItem.id === key;
+    const isEntering = Boolean(enteringTunnelKeys && enteringTunnelKeys.has(key));
     const st = tun.status || "down";
     const statusCls = !isRegistered
         ? "badge-muted"
@@ -381,7 +383,7 @@ function renderTunnelCanvasNode(item) {
     const iconTone = isRegistered ? (toneMap[tun.protocol] || "tone-emerald") : "tone-muted";
 
     return `
-    <div class="n8n-node n8n-node-tunnel ${isRegistered ? "" : "is-unregistered"} ${isSel ? "is-selected" : ""}"
+    <div class="n8n-node n8n-node-tunnel ${isRegistered ? "" : "is-unregistered"} ${isSel ? "is-selected" : ""} ${isEntering ? "xfwd-enter-pop" : ""}"
          data-entity-kind="tunnel" data-entity-id="${escapeHtml(key)}" data-wire-node="tun:${escapeHtml(key)}" tabindex="0">
         <span class="n8n-port n8n-port-in" data-port-in="tun:${escapeHtml(key)}" aria-hidden="true"></span>
         <div class="n8n-node-icon ${iconTone}">
@@ -664,7 +666,7 @@ export function scheduleRedrawCanvasWires() {
     });
 }
 
-export function renderTunnelsCanvas(nodes, tunnels, nodeErrors, protoMeta) {
+export function renderTunnelsCanvas(nodes, tunnels, nodeErrors, protoMeta, animOpts = {}) {
     isCanvasLoading = false;
     lastState = {
         nodes: Array.isArray(nodes) ? nodes : [],
@@ -672,6 +674,9 @@ export function renderTunnelsCanvas(nodes, tunnels, nodeErrors, protoMeta) {
         nodeErrors: nodeErrors || {},
         protoMeta: protoMeta || {},
     };
+
+    const enteringNodeIds = animOpts?.enteringNodeIds || null;
+    const enteringTunnelKeys = animOpts?.enteringTunnelKeys || null;
 
     const colSources = document.getElementById("n8nColSources");
     const colTunnels = document.getElementById("n8nColTunnels");
@@ -683,19 +688,19 @@ export function renderTunnelsCanvas(nodes, tunnels, nodeErrors, protoMeta) {
 
     const sourcesHtml = layout.sourceColumns
         .map(entry => entry.kind === "node"
-            ? renderServerCanvasNode(entry.data, "source", layout)
+            ? renderServerCanvasNode(entry.data, "source", layout, enteringNodeIds)
             : renderUnregisteredPeerNode(entry.data, "source"))
         .join("");
     colSources.innerHTML = sourcesHtml
         || `<button type="button" class="n8n-ghost-node" data-ghost-action="add-node">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("nodes.add_btn", {}, "Add Server Node")))}</span></button>`;
 
     colTunnels.innerHTML = layout.tunnelItems.length > 0
-        ? layout.tunnelItems.map(item => renderTunnelCanvasNode(item)).join("")
+        ? layout.tunnelItems.map(item => renderTunnelCanvasNode(item, enteringTunnelKeys)).join("")
         : `<button type="button" class="n8n-ghost-node" data-ghost-action="create-tunnel">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("tunnels.ghost_add_tunnel", {}, "Deploy First Tunnel")))}</span></button>`;
 
     const exitsHtml = layout.exitColumns
         .map(entry => entry.kind === "node"
-            ? renderServerCanvasNode(entry.data, "exit", layout)
+            ? renderServerCanvasNode(entry.data, "exit", layout, enteringNodeIds)
             : renderUnregisteredPeerNode(entry.data, "exit"))
         .join("");
     colExits.innerHTML = `

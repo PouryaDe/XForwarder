@@ -3398,14 +3398,35 @@ input#formCategory::-webkit-list-button {
 }
 
 .wiz-job-status {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    position: relative;
+    overflow: hidden;
     padding: 10px 14px;
     border-radius: 10px;
     font-weight: 700;
     font-size: 0.86rem;
     margin-bottom: 10px;
+    transition: background 0.25s ease, color 0.25s ease;
 }
 
 .wiz-job-status.is-run { background: rgba(70, 214, 230, 0.14); color: var(--cyan, #46d6e6); }
+.wiz-job-status.is-run::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(70, 214, 230, 0.16), transparent);
+    animation: xfwdSkelShimmer 1.3s ease-in-out infinite;
+    pointer-events: none;
+}
+.wiz-step-spinner {
+    width: 14px;
+    height: 14px;
+    border-width: 2px;
+    border-color: rgba(70, 214, 230, 0.28);
+    border-top-color: var(--cyan, #46d6e6);
+}
 .wiz-job-status.is-ok { background: rgba(52, 224, 161, 0.14); color: var(--ok, #34e0a1); }
 .wiz-job-status.is-err { background: rgba(255, 107, 87, 0.14); color: var(--bad, #ff6b57); }
 

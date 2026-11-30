@@ -766,6 +766,31 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
         alex5_tuns = [out["tunOrder"].index("tun:esp:9"), out["tunOrder"].index("tun:gre:9")]
         self.assertEqual(abs(alex5_tuns[0] - alex5_tuns[1]), 1)
 
+    def test_tunnels_and_nodes_loading_and_exit_animations(self):
+        """Verifies smooth loading, pending-delete, exit, and enter animations across tunnels & nodes UI."""
+        from pathlib import Path
+
+        web_dir = Path(REPO_ROOT) / "web"
+        tunnels_js = (web_dir / "js" / "modules" / "tunnels.js").read_text(encoding="utf-8")
+        canvas_js = (web_dir / "js" / "modules" / "tunnels_canvas.js").read_text(encoding="utf-8")
+        comp_css = (web_dir / "css" / "components.css").read_text(encoding="utf-8")
+        modals_css = (web_dir / "css" / "modals.css").read_text(encoding="utf-8")
+        style_css = (web_dir / "style.css").read_text(encoding="utf-8")
+
+        for helper in ("setModalLoading", "setNodeVisualState", "setNodeActionButtonBusy", "setTunnelVisualState", "animateSmoothExit"):
+            self.assertIn(helper, tunnels_js)
+        self.assertIn("wiz-step-spinner", tunnels_js)
+        self.assertIn("xfwd-enter-pop", tunnels_js)
+        self.assertIn("xfwd-enter-pop", canvas_js)
+        self.assertIn("enteringNodeIds", canvas_js)
+        self.assertIn("enteringTunnelKeys", canvas_js)
+
+        for cls in (".node-card.is-busy", ".node-card.is-pending-delete", ".node-card.is-deleting", ".n8n-wire.is-deleting-wire", ".xfwd-enter-pop", ".modal-card.is-loading"):
+            self.assertIn(cls, comp_css)
+            self.assertIn(cls, style_css)
+        self.assertIn(".wiz-step-spinner", modals_css)
+        self.assertIn(".wiz-step-spinner", style_css)
+
     def test_esp_encap_validation_recommendation_and_remote_optimize_sync(self):
         # 1. Strict encap validation (bools & invalid strings rejected, empty defaults to 'no')
         for bad_encap in (True, False, "invalid", "off", 1):

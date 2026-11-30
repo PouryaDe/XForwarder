@@ -1,14 +1,12 @@
 {
-  "last_updated": "2026-12-01T02:06:00+03:30",
-  "active_task": "Category Rename Modal & Tunnels Canvas Zero-Crossing Layout",
+  "last_updated": "2026-12-01T02:17:00+03:30",
+  "active_task": "Smooth Loading & Exit/Enter Animations for Tunnels & Nodes",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Extracted shared validate_category_name and _write_pre_mutation_backup helpers and added atomic rename_rule_category in core/config_manager.py",
-    "Added POST /api/categories/rename (+ /api/v1/categories/rename) endpoint in core/web_server.py and OpenAPI docs in core/openapi_spec.py",
-    "Added Rename Category button, #renameCategoryModal with live merge detection, EN/FA i18n, and Ovira styling in web/",
-    "Redesigned buildCanvasTopology and drawCanvasWires in web/js/modules/tunnels_canvas.js with two-pass barycenter alignment and natural ordering for 0-crossing 3-column tunnel layout",
-    "Added unit and edge-case tests in tests/test_ui_and_api_edge_cases.py and tests/test_tunnels_and_nodes.py"
+    "Added modal shimmer bar (.modal-card.is-loading with overflow-x: hidden), wizard step spinner (.wiz-step-spinner), and button spinner sizing/contrast across dark & light themes",
+    "Added non-clipping .is-busy, .is-pending-delete, .is-deleting, .is-deleting-wire, and wire-safe .n8n-node.xfwd-enter-pop animations across Cards and Canvas views",
+    "Guarded pollTunnelDeploymentJob against closed modal state and added test_tunnels_and_nodes_loading_and_exit_animations"
   ],
   "next_steps": [],
   "notes": "Verified full pipeline via .agents/scripts/verify-all.py and updated graphify-out AST knowledge graph."

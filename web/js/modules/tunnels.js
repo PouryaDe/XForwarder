@@ -23,6 +23,88 @@ let wizardJobPollTimer = null;
 let editingNodeId = null;
 let recRequestSeq = 0;
 const pendingTunnelActions = new Set();
+const pendingNodeOps = new Set();
+const recentlyAddedNodeIds = new Set();
+const recentlyAddedTunnelKeys = new Set();
+
+function getTunnelPairKey(tun, idx) {
+    return String(tun?.pair_id || `${tun?.protocol || "tun"}:${idx}`);
+}
+
+function setModalLoading(modalId, busy) {
+    const card = document.querySelector(`#${modalId} .modal-card`);
+    if (card) card.classList.toggle("is-loading", Boolean(busy));
+}
+
+function setNodeVisualState(nodeId, stateCls, active) {
+    if (!nodeId) return;
+    const escaped = CSS.escape(String(nodeId));
+    document.querySelectorAll(`.node-card[data-node-id="${escaped}"], .n8n-node-server[data-entity-id="${escaped}"]`).forEach(el => {
+        el.classList.toggle(stateCls, Boolean(active));
+    });
+}
+
+function setNodeActionButtonBusy(nodeId, actName, busy, busyLabel) {
+    if (!nodeId) return;
+    const escaped = CSS.escape(String(nodeId));
+    const card = document.querySelector(`.node-card[data-node-id="${escaped}"]`);
+    if (card) {
+        const matchFn = actName === "delete" ? "deleteNodeItem" : "refreshNodeItem";
+        card.querySelectorAll("button").forEach(btn => {
+            const onclickVal = btn.getAttribute("onclick") || "";
+            if (busy && onclickVal.includes(matchFn)) {
+                setButtonBusy(btn, true, busyLabel);
+            } else if (!busy && btn.dataset.idleHtml !== undefined) {
+                setButtonBusy(btn, false);
+            } else {
+                btn.disabled = busy;
+            }
+        });
+    }
+    const inspBar = document.getElementById("n8nInspectorBar");
+    if (inspBar) {
+        const dataAct = actName === "delete" ? "delete-node" : "refresh-node";
+        inspBar.querySelectorAll(`button[data-node-id="${escaped}"]`).forEach(btn => {
+            if (busy && btn.getAttribute("data-act") === dataAct) {
+                setButtonBusy(btn, true, busyLabel);
+            } else if (!busy && btn.dataset.idleHtml !== undefined) {
+                setButtonBusy(btn, false);
+            } else {
+                btn.disabled = busy;
+            }
+        });
+    }
+}
+
+function setTunnelVisualState(idx, actionKey, stateCls, active) {
+    const els = [];
+    const card = document.querySelector(`.tunnel-pair-card[data-tunnel-idx="${idx}"]`);
+    if (card) els.push(card);
+    if (actionKey) {
+        const esc = CSS.escape(String(actionKey));
+        const node = document.querySelector(`.n8n-node-tunnel[data-entity-id="${esc}"]`);
+        if (node) els.push(node);
+        if (stateCls === "is-pending-delete" || stateCls === "is-deleting") {
+            document.querySelectorAll(`path[data-wire-tun="${esc}"]`).forEach(w => {
+                w.classList.toggle("is-deleting-wire", Boolean(active));
+            });
+        }
+    }
+    els.forEach(el => el.classList.toggle(stateCls, Boolean(active)));
+    return els;
+}
+
+async function animateSmoothExit(elements) {
+    const valid = (elements || []).filter(Boolean);
+    if (valid.length === 0) return;
+    valid.forEach(el => {
+        el.style.maxHeight = `${el.offsetHeight}px`;
+        void el.offsetHeight;
+        el.classList.remove("is-pending-delete", "is-busy");
+        el.classList.add("is-deleting");
+    });
+    await new Promise(resolve => setTimeout(resolve, 290));
+}
 
 /** Safely parses JSON responses without throwing on HTML proxy error pages. */
 async function parseJsonSafe(res) {
@@ -157,7 +239,7 @@ function getCapBadgeHtml(capStatus, label) {
     return `<span class="node-cap-chip ${cls}" title="${escapeHtml(title)}">${escapeHtml(label)}</span>`;
 }
 
-export async function loadTunnelsWorkspace(showFeedback = false) {
+export async function loadTunnelsWorkspace(showFeedback = false, animOpts = {}) {
     const nodesGrid = document.getElementById("nodesGrid");
     const tunnelsGrid = document.getElementById("tunnelsGrid");
     if (cachedNodes.length === 0) {
@@ -175,14 +257,32 @@ export async function loadTunnelsWorkspace(showFeedback = false) {
         if (!res.ok || !data.ok) {
             throw new Error(data.error || "Failed to load nodes and tunnels");
         }
-        cachedNodes = Array.isArray(data.nodes) ? data.nodes : [];
-        cachedTunnels = Array.isArray(data.tunnels) ? data.tunnels : [];
+        const nextNodes = Array.isArray(data.nodes) ? data.nodes : [];
+        const nextTunnels = Array.isArray(data.tunnels) ? data.tunnels : [];
+        if (animOpts?.prevNodeIds instanceof Set) {
+            nextNodes.forEach(n => {
+                if (n?.id && !animOpts.prevNodeIds.has(n.id)) recentlyAddedNodeIds.add(n.id);
+            });
+        }
+        if (animOpts?.prevTunnelKeys instanceof Set) {
+            nextTunnels.forEach((tun, idx) => {
+                const key = getTunnelPairKey(tun, idx);
+                if (!animOpts.prevTunnelKeys.has(key)) recentlyAddedTunnelKeys.add(key);
+            });
+        }
+        cachedNodes = nextNodes;
+        cachedTunnels = nextTunnels;
         cachedNodeErrors = data.node_errors || {};
 
         const tunnelEntries = getTunnelEntriesSorted();
         renderNodesGrid();
         renderTunnelsGrid(tunnelEntries);
-        renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
+        renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META, {
+            enteringNodeIds: recentlyAddedNodeIds,
+            enteringTunnelKeys: recentlyAddedTunnelKeys,
+        });
+        recentlyAddedNodeIds.clear();
+        recentlyAddedTunnelKeys.clear();
         updateTunnelsSummaryBadges(tunnelEntries);
         if (showFeedback) {
             showToast(t("tunnels.refreshed", { count: tunnelEntries.length }, `Synced ${cachedNodes.length} server(s) & ${tunnelEntries.length} tunnel(s)`), "success");
@@ -231,7 +331,7 @@ function renderNodesGrid() {
             : (node.key_enrolled ? t("nodes.badge_key", {}, "SSH Key") : t("nodes.badge_pwd", {}, "Password"));
 
         return `
-        <div class="node-card ${node.is_primary ? "is-primary" : ""} ${isOnline ? "is-online" : "is-offline"}">
+        <div class="node-card ${node.is_primary ? "is-primary" : ""} ${isOnline ? "is-online" : "is-offline"} ${recentlyAddedNodeIds.has(node.id) ? "xfwd-enter-pop" : ""}" data-node-id="${escapeHtml(node.id)}">
             <div class="node-card-head">
                 <div class="node-title-wrap">
                     <span class="node-status-dot ${isOnline ? "dot-up" : "dot-down"}"></span>
@@ -335,8 +435,9 @@ function renderTunnelsGrid(tunnelEntries = getTunnelEntriesSorted()) {
         const irIp = ir ? (ir.local_tun || "").split("/")[0] : (kh?.remote_tun || "--");
         const khIp = kh ? (kh.local_tun || "").split("/")[0] : (ir?.remote_tun || "--");
 
+        const tunKey = getTunnelPairKey(tun, idx);
         return `
-        <div class="tunnel-pair-card ${isRegisteredPair ? "" : "is-unregistered"}" data-tunnel-idx="${idx}">
+        <div class="tunnel-pair-card ${isRegisteredPair ? "" : "is-unregistered"} ${recentlyAddedTunnelKeys.has(tunKey) ? "xfwd-enter-pop" : ""}" data-tunnel-idx="${idx}">
             <div class="tunnel-pair-head">
                 <div class="tunnel-pair-title-group">
                     <span class="tunnel-proto-tag">${escapeHtml(protoDisplay)}</span>
@@ -481,6 +582,7 @@ async function handleTestNodeConnection() {
     const payload = collectNodeFormPayload();
     if (!payload.label) payload.label = payload.host || "Test Node";
     setButtonBusy(btn, true, t("nodes.btn_testing", {}, "Testing..."));
+    setModalLoading("nodeModal", true);
     if (saveBtn) saveBtn.disabled = true;
 
     try {
@@ -520,6 +622,7 @@ async function handleTestNodeConnection() {
             errBox.style.display = "block";
         }
     } finally {
+        setModalLoading("nodeModal", false);
         setButtonBusy(btn, false);
         if (btn) btn.textContent = t("nodes.btn_test", {}, "Test & Inspect");
         if (saveBtn) saveBtn.disabled = false;
@@ -535,9 +638,11 @@ async function handleSaveNodeForm(e) {
     if (btn?.disabled || testBtn?.disabled) return;
     if (errBox) errBox.style.display = "none";
     setButtonBusy(btn, true, t("nodes.btn_saving", {}, "Connecting & Saving..."));
+    setModalLoading("nodeModal", true);
     if (testBtn) testBtn.disabled = true;
     if (cancelBtn) cancelBtn.disabled = true;
 
+    const prevNodeIds = new Set(cachedNodes.map(n => n.id));
     const payload = collectNodeFormPayload();
     try {
         const url = editingNodeId ? `${API_BASE}/nodes/${encodeURIComponent(editingNodeId)}` : `${API_BASE}/nodes`;
@@ -554,13 +659,14 @@ async function handleSaveNodeForm(e) {
         closeNodeModal();
         showToast(t("nodes.saved", {}, "Server node connected and saved"), "success");
         if (data.warning) showToast(data.warning, "warning");
-        await loadTunnelsWorkspace(false);
+        await loadTunnelsWorkspace(false, { prevNodeIds });
     } catch (e) {
         if (errBox) {
             errBox.textContent = e.message;
             errBox.style.display = "block";
         }
     } finally {
+        setModalLoading("nodeModal", false);
         setButtonBusy(btn, false);
         if (btn) btn.textContent = t("nodes.btn_save", {}, "Connect & Save");
         if (testBtn) testBtn.disabled = false;
@@ -569,6 +675,10 @@ async function handleSaveNodeForm(e) {
 }
 
 export async function refreshNodeItem(nodeId) {
+    if (!nodeId || pendingNodeOps.has(nodeId)) return;
+    pendingNodeOps.add(nodeId);
+    setNodeVisualState(nodeId, "is-busy", true);
+    setNodeActionButtonBusy(nodeId, "refresh", true, t("nodes.btn_testing", {}, "Testing..."));
     showToast(t("nodes.refreshing", {}, "Checking SSH & hardware specs..."), "info");
     try {
         const res = await fetch(`${API_BASE}/nodes/${encodeURIComponent(nodeId)}/refresh`, { method: "POST" });
@@ -581,10 +691,15 @@ export async function refreshNodeItem(nodeId) {
         await loadTunnelsWorkspace(false);
     } catch (e) {
         showToast(e.message, "error");
+    } finally {
+        pendingNodeOps.delete(nodeId);
+        setNodeVisualState(nodeId, "is-busy", false);
+        setNodeActionButtonBusy(nodeId, "refresh", false);
     }
 }
 
 export async function deleteNodeItem(nodeId) {
+    if (!nodeId || pendingNodeOps.has(nodeId)) return;
     const node = getNodeById(nodeId);
     const ok = await askConfirm(
         t("nodes.delete_title", {}, "Remove Server Node?"),
@@ -594,15 +709,30 @@ export async function deleteNodeItem(nodeId) {
             variant: "danger",
         }
     );
-    if (!ok) return;
+    if (!ok || pendingNodeOps.has(nodeId)) return;
+
+    pendingNodeOps.add(nodeId);
+    setNodeVisualState(nodeId, "is-pending-delete", true);
+    setNodeActionButtonBusy(nodeId, "delete", true, t("nodes.removing_btn", {}, "Removing..."));
+    let deleted = false;
     try {
         const res = await fetch(`${API_BASE}/nodes/${encodeURIComponent(nodeId)}`, { method: "DELETE" });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || "Delete failed");
+        deleted = true;
+        const esc = CSS.escape(String(nodeId));
+        const els = Array.from(document.querySelectorAll(`.node-card[data-node-id="${esc}"], .n8n-node-server[data-entity-id="${esc}"]`));
+        await animateSmoothExit(els);
         showToast(t("nodes.deleted", {}, "Server node removed"), "success");
         await loadTunnelsWorkspace(false);
     } catch (e) {
+        setNodeVisualState(nodeId, "is-pending-delete", false);
         showToast(e.message, "error");
+    } finally {
+        pendingNodeOps.delete(nodeId);
+        if (!deleted) {
+            setNodeActionButtonBusy(nodeId, "delete", false);
+        }
     }
 }
 
@@ -787,7 +917,9 @@ async function handleDeployTunnelSubmit(e) {
     const deployBtn = document.getElementById("btnWizDeploy");
     const cancelBtn = document.getElementById("btnCancelTunnelWizard");
     if (deployBtn?.disabled) return;
+    const prevTunnelKeys = new Set(cachedTunnels.map((tun, idx) => getTunnelPairKey(tun, idx)));
     setButtonBusy(deployBtn, true, t("tunnels.wiz_deploying", {}, "Starting Deployment..."));
+    setModalLoading("tunnelWizardModal", true);
     if (cancelBtn) cancelBtn.disabled = true;
 
     try {
@@ -803,35 +935,49 @@ async function handleDeployTunnelSubmit(e) {
         document.getElementById("wizFormPane").style.display = "none";
         document.getElementById("wizProgressPane").style.display = "block";
         document.getElementById("btnWizDone").style.display = "none";
-        pollTunnelDeploymentJob(data.job_id);
+        const stepEl = document.getElementById("wizJobStep");
+        if (stepEl) {
+            stepEl.className = "wiz-job-status is-run";
+            stepEl.innerHTML = `<span class="btn-spinner wiz-step-spinner"></span><span>${escapeHtml(t("tunnels.wiz_preparing", {}, "Preparing deployment on both servers..."))}</span>`;
+        }
+        const logEl = document.getElementById("wizJobLogs");
+        if (logEl) logEl.innerHTML = "";
+        pollTunnelDeploymentJob(data.job_id, prevTunnelKeys);
     } catch (err) {
         if (errBox) {
             errBox.textContent = err.message;
             errBox.style.display = "block";
         }
     } finally {
+        setModalLoading("tunnelWizardModal", false);
         setButtonBusy(deployBtn, false);
         if (deployBtn) deployBtn.textContent = t("tunnels.wiz_deploy", {}, "Deploy & Verify Tunnel");
         if (cancelBtn) cancelBtn.disabled = false;
     }
 }
 
-async function pollTunnelDeploymentJob(jobId) {
+async function pollTunnelDeploymentJob(jobId, prevTunnelKeys = null) {
+    const modal = document.getElementById("tunnelWizardModal");
+    if (modal && !modal.classList.contains("show")) return;
     const stepEl = document.getElementById("wizJobStep");
     const logEl = document.getElementById("wizJobLogs");
     const doneBtn = document.getElementById("btnWizDone");
 
     try {
         const res = await fetch(`${API_BASE}/tunnels/jobs/${encodeURIComponent(jobId)}`);
+        if (modal && !modal.classList.contains("show")) return;
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || "Job lookup failed");
         const job = data.job;
 
         if (stepEl) {
-            stepEl.textContent = job.status === "succeeded"
+            const stepText = job.status === "succeeded"
                 ? t("tunnels.job_done", {}, "Tunnel Pair Active & Verified")
                 : (job.status === "failed" ? `${t("tunnels.job_failed", {}, "Deployment Failed")}: ${job.error}` : `${t("tunnels.job_running", {}, "Deploying")}: ${job.step}`);
             stepEl.className = `wiz-job-status ${job.status === "succeeded" ? "is-ok" : (job.status === "failed" ? "is-err" : "is-run")}`;
+            stepEl.innerHTML = job.status === "running"
+                ? `<span class="btn-spinner wiz-step-spinner"></span><span>${escapeHtml(stepText)}</span>`
+                : `<span>${escapeHtml(stepText)}</span>`;
         }
         if (logEl) {
             logEl.innerHTML = (job.logs || []).map(l => `<div>&rsaquo; ${escapeHtml(l.msg)}</div>`).join("");
@@ -839,14 +985,14 @@ async function pollTunnelDeploymentJob(jobId) {
         }
 
         if (job.status === "running") {
-            wizardJobPollTimer = setTimeout(() => pollTunnelDeploymentJob(jobId), 900);
+            wizardJobPollTimer = setTimeout(() => pollTunnelDeploymentJob(jobId, prevTunnelKeys), 900);
         } else {
             if (doneBtn) doneBtn.style.display = "inline-flex";
-            await loadTunnelsWorkspace(false);
+            await loadTunnelsWorkspace(false, { prevTunnelKeys });
         }
     } catch (e) {
         if (stepEl) {
-            stepEl.textContent = e.message;
+            stepEl.innerHTML = `<span>${escapeHtml(e.message)}</span>`;
             stepEl.className = "wiz-job-status is-err";
         }
         if (doneBtn) doneBtn.style.display = "inline-flex";
@@ -897,6 +1043,8 @@ export async function triggerTunnelAction(idx, action) {
 
     pendingTunnelActions.add(actionKey);
     setTunnelActionButtonsBusy(idx, action, true);
+    const visualCls = action === "delete" ? "is-pending-delete" : "is-busy";
+    const visualEls = setTunnelVisualState(idx, actionKey, visualCls, true);
     showToast(t("tunnels.action_running", { action }, `Running '${action}'...`), "info");
 
     let succeeded = false;
@@ -919,8 +1067,12 @@ export async function triggerTunnelAction(idx, action) {
             await pollTunnelActionJob(data.job_id);
         }
         succeeded = true;
+        if (action === "delete") {
+            await animateSmoothExit(visualEls);
+        }
         showToast(t("tunnels.action_done", { action }, `Tunnel '${action}' completed`), "success");
     } catch (e) {
+        setTunnelVisualState(idx, actionKey, visualCls, false);
         showToast(e.message || "Tunnel action failed", "error");
     } finally {
         pendingTunnelActions.delete(actionKey);
