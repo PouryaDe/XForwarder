@@ -5518,6 +5518,23 @@ input:-webkit-autofill:active {
     color: var(--bad);
 }
 
+.rename-cat-notice {
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    margin-bottom: 12px;
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+    background: var(--accent-wash);
+    color: var(--ink);
+}
+
+.rename-cat-notice.is-merge {
+    border-color: color-mix(in srgb, var(--warn) 42%, transparent);
+    background: color-mix(in srgb, var(--warn) 12%, transparent);
+    color: var(--ink);
+}
+
 .rule-category-body {
     display: grid;
     grid-template-rows: 1fr;

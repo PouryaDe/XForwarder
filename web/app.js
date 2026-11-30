@@ -47,6 +47,8 @@ import {
     toggleDestinationEnabled,
     deleteRule,
     toggleCategoryVisibility,
+    openRenameCategoryModal,
+    closeRenameCategoryModal,
     deleteCategoryRules,
     toggleRuleSelection,
     initRulesViewControls,
@@ -167,6 +169,8 @@ window.triggerTunnelAction = triggerTunnelAction;
 window.runTunnelTest = runTunnelTest;
 window.useTunnelInPortRule = useTunnelInPortRule;
 window.toggleCategoryVisibility = toggleCategoryVisibility;
+window.openRenameCategoryModal = openRenameCategoryModal;
+window.closeRenameCategoryModal = closeRenameCategoryModal;
 window.deleteCategoryRules = (catKey) => deleteCategoryRules(catKey, fetchStatus);
 window.toggleRuleSelection = toggleRuleSelection;
 window.openBulkEditModal = openBulkEditModal;

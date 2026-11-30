@@ -60,9 +60,9 @@ TUNNEL_PROTOCOLS: Dict[str, Dict[str, Any]] = {
         "default_mtu": 1400,
         "min_mtu": 1200,
         "max_mtu": 1440,
-        "default_port": 500,
+        "default_port": 4501,
         "uses_port": False,
-        "transport": "ESP (Proto 50 / UDP 500)",
+        "transport": "ESP (Proto 50 / IKE 4501)",
     },
     "tcp_tun": {
         "name": "TCP-TUN (Multi-Stream)",
@@ -206,13 +206,28 @@ for up in sorted(glob.glob("/usr/local/bin/esp*-up.sh")):
     ifn = f"esp{tid}"
     up_ok, live_mtu = link_info(ifn)
     ltun = v.get("LOCAL_TUN", "")
+    ike_port = 0
+    if (v.get("IKE_PORT") or "").isdigit():
+        ike_port = int(v["IKE_PORT"])
+    if not (1 <= ike_port <= 65535):
+        swan_path = f"/etc/swanctl/conf.d/esp-tun-{tid}.conf"
+        if os.path.isfile(swan_path):
+            try:
+                with open(swan_path, "r", encoding="utf-8", errors="replace") as sf:
+                    m_lp = re.search(r"^\s*local_port\s*=\s*(\d+)\b", sf.read(), re.M)
+                    if m_lp:
+                        ike_port = int(m_lp.group(1))
+            except Exception:
+                pass
+    if not (1 <= ike_port <= 65535):
+        ike_port = 500
     results.append({
         "id": tid, "protocol": "esp_direct", "ifname": ifn,
         "role": v.get("ROLE") or ("kharej" if ltun.split("/")[0].endswith(".2") else "iran"),
         "mode": v.get("DSR_MODE", "xforwarder"),
         "local_real": v.get("LOCAL_REAL", ""), "remote_real": v.get("REMOTE_REAL", ""),
         "local_tun": ltun, "remote_tun": v.get("REMOTE_TUN") or derive_remote(ltun),
-        "mtu": int(v.get("TUN_MTU") or live_mtu or 1400), "port": 500,
+        "mtu": int(v.get("TUN_MTU") or live_mtu or 1400), "port": ike_port,
         "service": f"esp-tunnel-{tid}.service", "status": svc_active(f"esp-tunnel-{tid}.service"), "link_up": up_ok,
     })
 

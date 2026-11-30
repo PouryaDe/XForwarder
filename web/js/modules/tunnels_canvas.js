@@ -2,7 +2,7 @@
 // XForwarder Web UI - n8n-Inspired Workflow Canvas & Topology Inspector
 // ============================================================================
 
-import { escapeHtml } from "./utils.js";
+import { escapeHtml, compareNatural } from "./utils.js";
 import { t, onLanguageChanged } from "./i18n.js";
 
 const VIEW_STORAGE_KEY = "xfwd_tunnels_view";
@@ -83,6 +83,13 @@ export function classifyWorkspaceTunnel(tun, nodeMap) {
     return { visible, isRegisteredPair, irReg, khReg, irNode, khNode };
 }
 
+/**
+ * Builds a crossing-minimized 3-column canvas topology (Sources -> Tunnels -> Exits)
+ * using natural numeric ordering and a two-pass barycenter alignment heuristic.
+ * @param {Array<Object>} nodes - Registered SSH server nodes
+ * @param {Array<Object>} tunnels - Discovered and panel-managed tunnel pairs
+ * @returns {Object} Ordered column entries, tunnel items, and edge specs
+ */
 export function buildCanvasTopology(nodes, tunnels) {
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
     const incomingIds = new Set();
@@ -91,7 +98,6 @@ export function buildCanvasTopology(nodes, tunnels) {
     const unregExits = new Map();
 
     const tunnelItems = [];
-    const edgeSpecs = [];
 
     tunnels.forEach((tun, idx) => {
         const cls = classifyWorkspaceTunnel(tun, nodeMap);
@@ -135,19 +141,18 @@ export function buildCanvasTopology(nodes, tunnels) {
             }
         }
 
-        tunnelItems.push({ tun, idx, key: tunKey, isRegistered: cls.isRegisteredPair });
-        edgeSpecs.push({
-            tunKey,
+        const ifaceOrLabel = tun.label || ir?.ifname || kh?.ifname || tun.protocol || "";
+        tunnelItems.push({
+            tun,
             idx,
+            key: tunKey,
             isRegistered: cls.isRegisteredPair,
-            status: tun.status || "down",
             srcDomId,
             tunDomId: `tun:${tunKey}`,
             dstDomId,
+            sortLabel: `${ifaceOrLabel} ${ir?.ifname || kh?.ifname || ""} ${tunKey}`,
         });
     });
-
-    tunnelItems.sort((a, b) => Number(b.isRegistered) - Number(a.isRegistered));
 
     const sourceIds = new Set();
     const exitIds = new Set();
@@ -169,14 +174,116 @@ export function buildCanvasTopology(nodes, tunnels) {
         }
     });
 
+    const getEntryLabel = (kind, data) => kind === "node"
+        ? String(data.label || data.host || data.id || "")
+        : String(data.host || data.tunIp || data.id || "");
+
+    const sourceEntries = [
+        ...nodes.filter(n => sourceIds.has(n.id)).map(data => ({ kind: "node", domId: `node:${data.id}`, data })),
+        ...Array.from(unregSources.values()).map(data => ({ kind: "unreg", domId: data.id, data })),
+    ];
+    const exitEntries = [
+        ...nodes.filter(n => exitIds.has(n.id)).map(data => ({ kind: "node", domId: `node:${data.id}`, data })),
+        ...Array.from(unregExits.values()).map(data => ({ kind: "unreg", domId: data.id, data })),
+    ];
+
+    const connectedSrcIds = new Set(tunnelItems.map(item => item.srcDomId));
+    sourceEntries.sort((a, b) => {
+        const aConn = connectedSrcIds.has(a.domId) ? 1 : 0;
+        const bConn = connectedSrcIds.has(b.domId) ? 1 : 0;
+        if (aConn !== bConn) return bConn - aConn;
+        const aPri = a.kind === "node" && a.data.is_primary ? 1 : 0;
+        const bPri = b.kind === "node" && b.data.is_primary ? 1 : 0;
+        if (aPri !== bPri) return bPri - aPri;
+        const aReg = a.kind === "node" ? 1 : 0;
+        const bReg = b.kind === "node" ? 1 : 0;
+        if (aReg !== bReg) return bReg - aReg;
+        return compareNatural(getEntryLabel(a.kind, a.data), getEntryLabel(b.kind, b.data));
+    });
+    const srcRank = new Map(sourceEntries.map((entry, i) => [entry.domId, i]));
+
+    // Initial tunnel order grouped by source so left-column wires do not cross
+    tunnelItems.sort((a, b) => {
+        const sa = srcRank.get(a.srcDomId) ?? Number.MAX_SAFE_INTEGER;
+        const sb = srcRank.get(b.srcDomId) ?? Number.MAX_SAFE_INTEGER;
+        if (sa !== sb) return sa - sb;
+        if (a.isRegistered !== b.isRegistered) return Number(b.isRegistered) - Number(a.isRegistered);
+        return compareNatural(a.sortLabel, b.sortLabel);
+    });
+
+    // Two-pass barycenter alignment between tunnels and exits to minimize wire crossings
+    const alignExitsToTunnels = () => {
+        const idxByDst = new Map();
+        tunnelItems.forEach((item, i) => {
+            if (!idxByDst.has(item.dstDomId)) idxByDst.set(item.dstDomId, []);
+            idxByDst.get(item.dstDomId).push(i);
+        });
+        exitEntries.sort((a, b) => {
+            const listA = idxByDst.get(a.domId) || [];
+            const listB = idxByDst.get(b.domId) || [];
+            const hasA = listA.length > 0 ? 1 : 0;
+            const hasB = listB.length > 0 ? 1 : 0;
+            if (hasA !== hasB) return hasB - hasA;
+            if (hasA && hasB) {
+                const avgA = listA.reduce((s, v) => s + v, 0) / listA.length;
+                const avgB = listB.reduce((s, v) => s + v, 0) / listB.length;
+                if (Math.abs(avgA - avgB) > 1e-6) return avgA - avgB;
+                // listA/listB are pushed in ascending tunnel index order, so endpoints give max/min in O(1)
+                const maxA = listA[listA.length - 1];
+                const maxB = listB[listB.length - 1];
+                if (maxA !== maxB) return maxA - maxB;
+                const minA = listA[0];
+                const minB = listB[0];
+                if (minA !== minB) return minA - minB;
+            }
+            const aReg = a.kind === "node" ? 1 : 0;
+            const bReg = b.kind === "node" ? 1 : 0;
+            if (aReg !== bReg) return bReg - aReg;
+            return compareNatural(getEntryLabel(a.kind, a.data), getEntryLabel(b.kind, b.data));
+        });
+    };
+
+    for (let pass = 0; pass < 2; pass++) {
+        alignExitsToTunnels();
+        const dstRank = new Map(exitEntries.map((entry, i) => [entry.domId, i]));
+        tunnelItems.sort((a, b) => {
+            const sa = srcRank.get(a.srcDomId) ?? Number.MAX_SAFE_INTEGER;
+            const sb = srcRank.get(b.srcDomId) ?? Number.MAX_SAFE_INTEGER;
+            if (sa !== sb) return sa - sb;
+            const da = dstRank.get(a.dstDomId) ?? Number.MAX_SAFE_INTEGER;
+            const db = dstRank.get(b.dstDomId) ?? Number.MAX_SAFE_INTEGER;
+            if (da !== db) return da - db;
+            if (a.isRegistered !== b.isRegistered) return Number(b.isRegistered) - Number(a.isRegistered);
+            return compareNatural(a.sortLabel, b.sortLabel);
+        });
+    }
+    alignExitsToTunnels();
+
+    const edgeSpecs = tunnelItems.map(item => ({
+        tunKey: item.key,
+        idx: item.idx,
+        isRegistered: item.isRegistered,
+        status: item.tun.status || "down",
+        srcDomId: item.srcDomId,
+        tunDomId: item.tunDomId,
+        dstDomId: item.dstDomId,
+    }));
+
+    const orderedSources = sourceEntries.filter(e => e.kind === "node").map(e => e.data);
+    const orderedUnregSources = sourceEntries.filter(e => e.kind === "unreg").map(e => e.data);
+    const orderedExits = exitEntries.filter(e => e.kind === "node").map(e => e.data);
+    const orderedUnregExits = exitEntries.filter(e => e.kind === "unreg").map(e => e.data);
+
     return {
-        sources: nodes.filter(n => sourceIds.has(n.id)),
-        exits: nodes.filter(n => exitIds.has(n.id)),
+        sources: orderedSources,
+        exits: orderedExits,
+        sourceColumns: sourceEntries,
+        exitColumns: exitEntries,
         incomingIds,
         outgoingIds,
-        unregSources: Array.from(unregSources.values()),
-        unregExits: Array.from(unregExits.values()),
-        unregAll: [...unregSources.values(), ...unregExits.values()],
+        unregSources: orderedUnregSources,
+        unregExits: orderedUnregExits,
+        unregAll: [...orderedUnregSources, ...orderedUnregExits],
         tunnelItems,
         edges: edgeSpecs,
     };
@@ -452,7 +559,8 @@ export function drawCanvasWires() {
         ? selectedItem.id
         : (hoveredItem?.kind === "tunnel" ? hoveredItem.id : null);
 
-    const paths = [];
+    const basePaths = [];
+    const activePaths = [];
     layout.edges.forEach(edge => {
         const isHighlighted = activeTunKey === edge.tunKey
             || (selectedItem?.kind === "node" && (edge.srcDomId === `node:${selectedItem.id}` || edge.dstDomId === `node:${selectedItem.id}`))
@@ -464,20 +572,21 @@ export function drawCanvasWires() {
         const wireCls = `${stCls} ${isHighlighted ? "is-active" : ""}`.trim();
         const showFlow = edge.isRegistered && edge.status === "up";
         const wireAttr = `data-wire-tun="${escapeHtml(edge.tunKey)}"`;
+        const targetArr = isHighlighted ? activePaths : basePaths;
 
-        paths.push(connectBezier(
+        targetArr.push(connectBezier(
             stage.querySelector(`[data-port-out="${CSS.escape(edge.srcDomId)}"]`),
             stage.querySelector(`[data-port-in="${CSS.escape(edge.tunDomId)}"]`),
             wireCls, wireAttr, showFlow
         ));
-        paths.push(connectBezier(
+        targetArr.push(connectBezier(
             stage.querySelector(`[data-port-out="${CSS.escape(edge.tunDomId)}"]`),
             stage.querySelector(`[data-port-in="${CSS.escape(edge.dstDomId)}"]`),
             wireCls, wireAttr, showFlow
         ));
     });
 
-    svg.innerHTML = paths.join("");
+    svg.innerHTML = basePaths.join("") + activePaths.join("");
 }
 
 export function renderTunnelsCanvasSkeleton() {
@@ -572,8 +681,11 @@ export function renderTunnelsCanvas(nodes, tunnels, nodeErrors, protoMeta) {
     const layout = buildCanvasTopology(lastState.nodes, lastState.tunnels);
     ensureValidSelection(layout);
 
-    const sourcesHtml = layout.sources.map(n => renderServerCanvasNode(n, "source", layout)).join("")
-        + layout.unregSources.map(u => renderUnregisteredPeerNode(u, "source")).join("");
+    const sourcesHtml = layout.sourceColumns
+        .map(entry => entry.kind === "node"
+            ? renderServerCanvasNode(entry.data, "source", layout)
+            : renderUnregisteredPeerNode(entry.data, "source"))
+        .join("");
     colSources.innerHTML = sourcesHtml
         || `<button type="button" class="n8n-ghost-node" data-ghost-action="add-node">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("nodes.add_btn", {}, "Add Server Node")))}</span></button>`;
 
@@ -581,8 +693,11 @@ export function renderTunnelsCanvas(nodes, tunnels, nodeErrors, protoMeta) {
         ? layout.tunnelItems.map(item => renderTunnelCanvasNode(item)).join("")
         : `<button type="button" class="n8n-ghost-node" data-ghost-action="create-tunnel">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("tunnels.ghost_add_tunnel", {}, "Deploy First Tunnel")))}</span></button>`;
 
-    const exitsHtml = layout.exits.map(n => renderServerCanvasNode(n, "exit", layout)).join("")
-        + layout.unregExits.map(u => renderUnregisteredPeerNode(u, "exit")).join("");
+    const exitsHtml = layout.exitColumns
+        .map(entry => entry.kind === "node"
+            ? renderServerCanvasNode(entry.data, "exit", layout)
+            : renderUnregisteredPeerNode(entry.data, "exit"))
+        .join("");
     colExits.innerHTML = `
         ${exitsHtml}
         <button type="button" class="n8n-ghost-node" data-ghost-action="add-node">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("tunnels.ghost_add_exit", {}, "+ Add Exit Server")))}</span></button>

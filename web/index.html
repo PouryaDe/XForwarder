@@ -282,7 +282,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.14.1</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.14.2</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2009,7 +2009,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.14.1</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.14.2</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3484,6 +3484,32 @@
             <div class="modal-footer">
                 <button type="button" class="btn btn-primary" id="btnDoneTunnelTest" data-i18n="tunnels.wiz_done">Done</button>
             </div>
+        </div>
+    </div>
+
+    <!-- Rename Category Modal -->
+    <div class="modal-backdrop" id="renameCategoryModal">
+        <div class="modal-card" style="max-width: 440px;">
+            <div class="modal-header">
+                <div>
+                    <h3 data-i18n="modal.rename_cat_title">Rename Category</h3>
+                    <p class="modal-subtitle" id="renameCatSubtitle"></p>
+                </div>
+                <button type="button" class="modal-close" id="btnCloseRenameCategory">&times;</button>
+            </div>
+            <form id="renameCategoryForm">
+                <div class="form-group">
+                    <label for="renameCategoryInput" data-i18n="modal.rename_cat_label">New Category Name</label>
+                    <input type="text" id="renameCategoryInput" class="form-control" maxlength="48" list="categoryDatalist" placeholder="e.g. Tehran Tunnels, VIP" data-i18n-placeholder="modal.category_placeholder" autocomplete="off">
+                    <small class="form-hint" data-i18n="modal.rename_cat_hint_max">Max 48 characters. Leave empty to move ports to Uncategorized.</small>
+                </div>
+                <div id="renameCatNotice" class="rename-cat-notice" style="display:none;"></div>
+                <div id="renameCatError" class="login-error" style="display:none;"></div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" id="btnCancelRenameCategory" data-i18n="modal.cancel">Cancel</button>
+                    <button type="submit" class="btn btn-primary" id="btnSaveRenameCategory" data-i18n="modal.rename_cat_save">Save Name</button>
+                </div>
+            </form>
         </div>
     </div>
 

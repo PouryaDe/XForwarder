@@ -1,12 +1,14 @@
 {
-  "last_updated": "2026-12-01T01:13:00+03:30",
-  "active_task": "Natural Numeric Category Sorting (v1.14.1)",
+  "last_updated": "2026-12-01T02:06:00+03:30",
+  "active_task": "Category Rename Modal & Tunnels Canvas Zero-Crossing Layout",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Added shared natural numeric comparators compareNatural and compareCategoryKeys in web/js/modules/utils.js with Persian/Arabic numeral normalization and Intl.Collator fallback",
-    "Applied natural category/IP/tunnel sorting across web/js/modules/rules.js, web/js/modules/bulk_edit.js, and web/js/modules/traffic.js",
-    "Added regression and edge-case unit tests in tests/test_ui_and_api_edge_cases.py"
+    "Extracted shared validate_category_name and _write_pre_mutation_backup helpers and added atomic rename_rule_category in core/config_manager.py",
+    "Added POST /api/categories/rename (+ /api/v1/categories/rename) endpoint in core/web_server.py and OpenAPI docs in core/openapi_spec.py",
+    "Added Rename Category button, #renameCategoryModal with live merge detection, EN/FA i18n, and Ovira styling in web/",
+    "Redesigned buildCanvasTopology and drawCanvasWires in web/js/modules/tunnels_canvas.js with two-pass barycenter alignment and natural ordering for 0-crossing 3-column tunnel layout",
+    "Added unit and edge-case tests in tests/test_ui_and_api_edge_cases.py and tests/test_tunnels_and_nodes.py"
   ],
   "next_steps": [],
   "notes": "Verified full pipeline via .agents/scripts/verify-all.py and updated graphify-out AST knowledge graph."

@@ -33,7 +33,7 @@ from core.config_manager import (
     load_config, save_config, load_state, update_state_rules, remove_state_rules,
     get_config_path, get_state_file_path, validate_rule,
     get_rule_port_bounds, ports_overlap, rules_ports_overlap,
-    find_dsr_backend_conflict, apply_bulk_rules_patch,
+    find_dsr_backend_conflict, apply_bulk_rules_patch, rename_rule_category,
     get_rule_effective_id, get_rule_all_ids, rule_matches_target_id, find_rule_index,
     _CONFIG_MUTATION_LOCK,
     export_config_data, import_config_data, is_valid_target,
@@ -1951,6 +1951,30 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 sync_ok, sync_errors = True, []
             res["sync_ok"] = sync_ok
             res["sync_errors"] = sync_errors
+            self.send_json(res, status_code)
+            return
+
+        elif subpath == "/api/categories/rename":
+            if not _require_scope(self, "write"):
+                return
+            if not isinstance(body, dict):
+                self.send_json({"ok": False, "error": "JSON object body required"}, 400)
+                return
+            if "old_category" not in body or "new_category" not in body:
+                self.send_json({"ok": False, "error": "old_category and new_category are required"}, 400)
+                return
+            allow_merge = body.get("allow_merge", True)
+            if not isinstance(allow_merge, bool):
+                self.send_json({"ok": False, "error": "allow_merge must be a boolean"}, 400)
+                return
+            with _CONFIG_MUTATION_LOCK:
+                cfg = load_config()
+                _, status_code, res = rename_rule_category(
+                    cfg,
+                    body.get("old_category"),
+                    body.get("new_category"),
+                    allow_merge=allow_merge,
+                )
             self.send_json(res, status_code)
             return
 

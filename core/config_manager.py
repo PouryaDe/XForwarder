@@ -1458,11 +1458,9 @@ def validate_rule(body: dict) -> Tuple[bool, str]:
     body["protocol"] = proto
 
     # Normalize and sanitize category (optional group name, max 48 chars, reject shell/injection chars)
-    category = str(body.get("category", "") or "").strip()
-    if len(category) > 48:
-        return False, "Category name must not exceed 48 characters"
-    if any(c in category for c in "<>\";`$\\") or any(ord(c) < 32 for c in category):
-        return False, "Category name contains invalid characters"
+    ok_cat, category, cat_err = validate_category_name(body.get("category", ""))
+    if not ok_cat:
+        return False, cat_err
     body["category"] = category
 
     # Sanitize created_at timestamp with NaN, Inf, and boundary protection
@@ -2732,18 +2730,7 @@ def apply_bulk_rules_patch(cfg: Dict[str, Any], payload: Any, dry_run: bool = Fa
         }
 
     # Atomic pre-bulk-edit backup before persisting changes
-    cfg_path = get_config_path()
-    bak_path = f"{cfg_path}.bak.{int(time.time())}"
-    try:
-        bak_dir = os.path.dirname(bak_path)
-        if bak_dir:
-            os.makedirs(bak_dir, exist_ok=True)
-        bak_tmp = f"{bak_path}.tmp.{os.getpid()}"
-        with open(bak_tmp, "w", encoding="utf-8") as bf:
-            json.dump(cfg, bf, indent=2, ensure_ascii=False)
-        os.replace(bak_tmp, bak_path)
-    except Exception as e:
-        print(f"[WARN] Failed to write pre-bulk-edit backup {bak_path}: {e}", file=sys.stderr)
+    bak_name = _write_pre_mutation_backup(cfg)
 
     cfg["rules"] = final_rules
     if not save_config(cfg):
@@ -2756,8 +2743,113 @@ def apply_bulk_rules_patch(cfg: Dict[str, Any], payload: Any, dry_run: bool = Fa
         "updated_count": ready_count,
         "unchanged_count": unchanged_count,
         "skipped_count": sum(1 for r in results if r["status"] == "skipped"),
-        "backup": os.path.basename(bak_path),
+        "backup": bak_name,
         "results": results,
         "state_updates": state_updates,
         "conntrack_flush_ports": conntrack_flush_ports,
+    }
+
+
+def validate_category_name(raw_value: Any, allow_empty: bool = True, allow_reserved: bool = True) -> Tuple[bool, str, str]:
+    """Normalizes and validates a rule category name against length and injection guards."""
+    if isinstance(raw_value, (dict, list, bool)):
+        return False, "", "Category name must be a string"
+    category = "" if raw_value is None else str(raw_value).strip()
+    if not allow_reserved and category == "__uncategorized__":
+        return False, "", "Reserved category name"
+    if len(category) > 48:
+        return False, "", "Category name must not exceed 48 characters"
+    if any(c in category for c in "<>\";`$\\") or any(ord(c) < 32 for c in category):
+        return False, "", "Category name contains invalid characters"
+    if not allow_empty and not category:
+        return False, "", "Category name cannot be empty"
+    return True, category, ""
+
+
+def _write_pre_mutation_backup(cfg: dict) -> str:
+    """Writes an atomic timestamped backup of cfg before bulk/category mutations."""
+    cfg_path = get_config_path()
+    bak_path = f"{cfg_path}.bak.{int(time.time())}"
+    try:
+        bak_dir = os.path.dirname(bak_path)
+        if bak_dir:
+            os.makedirs(bak_dir, exist_ok=True)
+        bak_tmp = f"{bak_path}.tmp.{os.getpid()}"
+        with open(bak_tmp, "w", encoding="utf-8") as bf:
+            json.dump(cfg, bf, indent=2, ensure_ascii=False)
+        os.replace(bak_tmp, bak_path)
+    except Exception as e:
+        print(f"[WARN] Failed to write pre-mutation backup {bak_path}: {e}", file=sys.stderr)
+    return os.path.basename(bak_path)
+
+
+def rename_rule_category(
+    cfg: dict,
+    old_category: Any,
+    new_category: Any,
+    allow_merge: bool = True,
+) -> Tuple[bool, int, Dict[str, Any]]:
+    """Atomically renames (or merges) a rule category across all matching rules."""
+    if isinstance(old_category, (dict, list, bool)):
+        return False, 400, {"ok": False, "error": "old_category must be a string"}
+
+    raw_old = "" if old_category is None else str(old_category).strip()
+    old_cat = "" if raw_old == "__uncategorized__" else raw_old
+
+    ok_new, new_cat, err_msg = validate_category_name(new_category, allow_empty=True, allow_reserved=False)
+    if not ok_new:
+        return False, 400, {"ok": False, "error": err_msg}
+
+    rules = cfg.get("rules")
+    if not isinstance(rules, list):
+        rules = []
+
+    matching_indices = [
+        idx for idx, r in enumerate(rules)
+        if isinstance(r, dict) and str(r.get("category") or "").strip() == old_cat
+    ]
+    if not matching_indices:
+        label = old_cat or "Uncategorized"
+        return False, 404, {"ok": False, "error": f"No rules found in category '{label}'"}
+
+    if old_cat == new_cat:
+        return True, 200, {
+            "ok": True,
+            "updated_count": 0,
+            "merged": False,
+            "existing_count": 0,
+            "old_category": old_cat,
+            "new_category": new_cat,
+        }
+
+    existing_count = 0
+    if new_cat:
+        existing_count = sum(
+            1 for idx, r in enumerate(rules)
+            if isinstance(r, dict) and idx not in matching_indices and str(r.get("category") or "").strip() == new_cat
+        )
+    if existing_count > 0 and not allow_merge:
+        return False, 409, {
+            "ok": False,
+            "error": f"Category '{new_cat}' already exists ({existing_count} ports)",
+            "exists": True,
+            "existing_count": existing_count,
+        }
+
+    bak_name = _write_pre_mutation_backup(cfg)
+    for idx in matching_indices:
+        rules[idx]["category"] = new_cat
+
+    cfg["rules"] = rules
+    if not save_config(cfg):
+        return False, 500, {"ok": False, "error": "Failed to save configuration"}
+
+    return True, 200, {
+        "ok": True,
+        "updated_count": len(matching_indices),
+        "merged": bool(new_cat and existing_count > 0),
+        "existing_count": existing_count,
+        "old_category": old_cat,
+        "new_category": new_cat,
+        "backup": bak_name,
     }

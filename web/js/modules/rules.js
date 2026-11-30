@@ -201,6 +201,237 @@ export async function deleteCategoryRules(catKey, fetchStatusCallback) {
     }
 }
 
+let _renameSourceCatKey = null;
+let _renameFetchStatusCb = null;
+
+/**
+ * Validates and trims a category name against reserved names, max length (48),
+ * and HTML/shell injection characters before submitting to the API.
+ * @param {string} rawVal - Raw category input string
+ * @returns {{ok: boolean, value: string, error: string}}
+ */
+function validateCategoryNameClient(rawVal) {
+    const trimmed = String(rawVal || "").trim();
+    if (trimmed === "__uncategorized__") {
+        return { ok: false, value: trimmed, error: t("modal.rename_cat_err_reserved", {}, "Reserved category name is not allowed.") };
+    }
+    if (trimmed.length > 48) {
+        return { ok: false, value: trimmed, error: "Category name must not exceed 48 characters" };
+    }
+    for (let i = 0; i < trimmed.length; i++) {
+        const ch = trimmed[i];
+        if (trimmed.charCodeAt(i) < 32 || "<>\";`$\\".includes(ch)) {
+            return { ok: false, value: trimmed, error: t("modal.rename_cat_err_chars", {}, 'Category name cannot contain < > " ; ` $ \\ or control characters.') };
+        }
+    }
+    return { ok: true, value: trimmed, error: "" };
+}
+
+function getCategoryRuleCount(catValue) {
+    if (!Array.isArray(currentRules)) return 0;
+    const target = String(catValue || "").trim();
+    return currentRules.filter(r => String((r && r.category) || "").trim() === target).length;
+}
+
+function updateRenameCategoryPreview() {
+    const input = document.getElementById("renameCategoryInput");
+    const noticeEl = document.getElementById("renameCatNotice");
+    const errEl = document.getElementById("renameCatError");
+    const saveBtn = document.getElementById("btnSaveRenameCategory");
+    if (!input) return;
+
+    const oldCat = (_renameSourceCatKey === "__uncategorized__") ? "" : String(_renameSourceCatKey || "").trim();
+    const check = validateCategoryNameClient(input.value);
+    const newCat = check.value;
+    const movingCount = getCategoryRuleCount(oldCat);
+
+    if (errEl) {
+        if (!check.ok) {
+            errEl.textContent = check.error;
+            errEl.style.display = "block";
+        } else {
+            errEl.textContent = "";
+            errEl.style.display = "none";
+        }
+    }
+
+    const existingCount = (check.ok && newCat && newCat !== oldCat) ? getCategoryRuleCount(newCat) : 0;
+    const isMerge = existingCount > 0;
+    const isMovingToUncat = check.ok && !newCat && Boolean(oldCat);
+
+    if (noticeEl) {
+        if (isMerge) {
+            noticeEl.className = "rename-cat-notice is-merge";
+            noticeEl.textContent = t(
+                "modal.rename_cat_merge_notice",
+                { target: newCat, count: existingCount, moving: movingCount },
+                `Category '${newCat}' already has ${existingCount} port(s). Saving will merge all ${movingCount} port(s) into '${newCat}'.`
+            );
+            noticeEl.style.display = "block";
+        } else if (isMovingToUncat) {
+            noticeEl.className = "rename-cat-notice";
+            noticeEl.textContent = t(
+                "modal.rename_cat_uncat_notice",
+                { count: movingCount },
+                `All ${movingCount} port(s) in this category will be moved to Uncategorized.`
+            );
+            noticeEl.style.display = "block";
+        } else {
+            noticeEl.style.display = "none";
+            noticeEl.textContent = "";
+        }
+    }
+
+    if (saveBtn) {
+        saveBtn.textContent = isMerge
+            ? t("modal.rename_cat_merge", {}, "Merge & Rename")
+            : t("modal.rename_cat_save", {}, "Save Name");
+    }
+}
+
+/**
+ * Opens the Rename Category modal pre-populated for the selected category (or uncategorized group).
+ * @param {string} catKey - Category name or "__uncategorized__" sentinel
+ */
+export function openRenameCategoryModal(catKey) {
+    const modal = document.getElementById("renameCategoryModal");
+    const input = document.getElementById("renameCategoryInput");
+    const subtitle = document.getElementById("renameCatSubtitle");
+    const errEl = document.getElementById("renameCatError");
+    if (!modal || !input) return;
+
+    updateCategoryDatalist(currentRules);
+
+    _renameSourceCatKey = String(catKey || "__uncategorized__");
+    const isUncat = (_renameSourceCatKey === "__uncategorized__");
+    const oldCat = isUncat ? "" : _renameSourceCatKey.trim();
+    const count = getCategoryRuleCount(oldCat);
+    const catDisplay = isUncat ? t("rules.uncategorized", {}, "Uncategorized") : oldCat;
+
+    if (subtitle) {
+        subtitle.textContent = t("modal.rename_cat_subtitle", { cat: catDisplay, count }, `Updating '${catDisplay}' (${count} Ports)`);
+    }
+    if (errEl) {
+        errEl.textContent = "";
+        errEl.style.display = "none";
+    }
+    input.value = oldCat;
+    updateRenameCategoryPreview();
+    modal.classList.add("show");
+    setTimeout(() => {
+        input.focus();
+        input.select();
+    }, 30);
+}
+
+/** Closes the Rename Category modal and clears active target state. */
+export function closeRenameCategoryModal() {
+    const modal = document.getElementById("renameCategoryModal");
+    if (modal) modal.classList.remove("show");
+    _renameSourceCatKey = null;
+}
+
+function initRenameCategoryControls(fetchStatusCallback) {
+    _renameFetchStatusCb = fetchStatusCallback;
+    const modal = document.getElementById("renameCategoryModal");
+    const form = document.getElementById("renameCategoryForm");
+    const input = document.getElementById("renameCategoryInput");
+    const btnClose = document.getElementById("btnCloseRenameCategory");
+    const btnCancel = document.getElementById("btnCancelRenameCategory");
+    const saveBtn = document.getElementById("btnSaveRenameCategory");
+    const errEl = document.getElementById("renameCatError");
+
+    if (modal && modal.dataset.boundRenameModal) return;
+    if (modal) modal.dataset.boundRenameModal = "1";
+
+    if (btnClose) btnClose.addEventListener("click", closeRenameCategoryModal);
+    if (btnCancel) btnCancel.addEventListener("click", closeRenameCategoryModal);
+    if (input) input.addEventListener("input", updateRenameCategoryPreview);
+
+    if (modal) {
+        modal.addEventListener("click", (e) => {
+            if (e.target === modal) closeRenameCategoryModal();
+        });
+    }
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && modal && modal.classList.contains("show")) {
+            closeRenameCategoryModal();
+        }
+    });
+
+    if (form && !form.dataset.boundRename) {
+        form.dataset.boundRename = "1";
+        form.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            if (!input || _renameSourceCatKey === null) return;
+
+            const oldKey = String(_renameSourceCatKey);
+            const oldCat = (oldKey === "__uncategorized__") ? "" : oldKey.trim();
+            const check = validateCategoryNameClient(input.value);
+            const showErr = (msg) => {
+                if (errEl) {
+                    errEl.textContent = msg;
+                    errEl.style.display = "block";
+                }
+            };
+
+            if (!check.ok) {
+                showErr(check.error);
+                return;
+            }
+            const newCat = check.value;
+            if (!oldCat && !newCat) {
+                showErr(t("modal.rename_cat_err_empty", {}, "Please enter a category name for uncategorized ports."));
+                return;
+            }
+            if (oldCat === newCat) {
+                showErr(t("modal.rename_cat_err_same", {}, "New name is identical to the current category."));
+                return;
+            }
+
+            if (saveBtn) saveBtn.disabled = true;
+            try {
+                const res = await fetch(`${API_BASE}/categories/rename`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        old_category: oldCat,
+                        new_category: newCat,
+                        allow_merge: true
+                    })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data.ok) {
+                    if (collapsedCategories.has(oldKey)) {
+                        collapsedCategories.delete(oldKey);
+                        collapsedCategories.add(newCat || "__uncategorized__");
+                        saveCollapsedCategories();
+                    }
+                    const oldLabel = oldCat || t("rules.uncategorized", {}, "Uncategorized");
+                    const nextLabel = newCat || t("rules.uncategorized", {}, "Uncategorized");
+                    const count = data.updated_count || 0;
+                    closeRenameCategoryModal();
+                    showToast(
+                        data.merged
+                            ? t("rules.rename_cat_merged", { old: oldLabel, next: nextLabel, count }, `Merged ${count} ports from '${oldLabel}' into '${nextLabel}'`)
+                            : t("rules.rename_cat_success", { old: oldLabel, next: nextLabel, count }, `Renamed category '${oldLabel}' to '${nextLabel}' (${count} ports)`),
+                        "success"
+                    );
+                    if (typeof _renameFetchStatusCb === "function") {
+                        await _renameFetchStatusCb();
+                    }
+                } else {
+                    showErr(data.error || "Failed to rename category");
+                }
+            } catch (_) {
+                showErr("Network error while renaming category");
+            } finally {
+                if (saveBtn) saveBtn.disabled = false;
+            }
+        });
+    }
+}
+
 function getPrioTagClass(prio) {
     if (prio === 1) return "prio-tag-1";
     if (prio === 2) return "prio-tag-2";
@@ -1130,6 +1361,7 @@ export function renderRules(rules, runtime) {
                 ? t("rules.toggle_cat_show", {}, "Show category ports")
                 : t("rules.toggle_cat_hide", {}, "Hide category ports");
             const editCatTip = t("bulk.edit_category_tip", { cat: catTitle }, `Quick bulk edit all ports in '${catTitle}'`);
+            const renameCatTip = t("rules.rename_category_tooltip", { cat: catTitle }, `Rename category '${catTitle}'`);
             const copyTip = t("rules.copy_category_json_tooltip", { cat: catTitle }, `Copies all '${catTitle}' ports as JSON`);
             const deleteTip = t("rules.delete_category_tooltip", { cat: catTitle }, `Delete all ports in '${catTitle}'`);
             const encodedCat = encodeURIComponent(catKey);
@@ -1149,6 +1381,12 @@ export function renderRules(rules, runtime) {
                         </div>
                         <div class="rule-category-line"></div>
                         <div class="rule-category-actions">
+                            <button type="button" class="btn-cat-action is-rename" onclick="openRenameCategoryModal(decodeURIComponent('${encodedCat}'))" title="${escapeHtml(renameCatTip)}" aria-label="${escapeHtml(renameCatTip)}">
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M12 20h9"/>
+                                    <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+                                </svg>
+                            </button>
                             <button type="button" class="btn-cat-action is-edit" onclick="enterBulkModeForCategory(decodeURIComponent('${encodedCat}'))" title="${escapeHtml(editCatTip)}" aria-label="${escapeHtml(editCatTip)}">
                                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                     <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
@@ -1611,6 +1849,8 @@ export function initRulesViewControls(fetchStatusCallback) {
             renderSwitchLogsContent(e.target.value);
         });
     }
+
+    initRenameCategoryControls(fetchStatusCallback);
 }
 
 export function openSwitchLogsModal(targetRuleId = "all", port = "") {

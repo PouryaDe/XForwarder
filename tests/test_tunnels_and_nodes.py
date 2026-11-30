@@ -678,7 +678,93 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
         self.assertEqual(out["khOnly"]["unregSources"], ["109.122.251.101"])
         self.assertEqual(out["khOnly"]["dst"], "node:primary")
         self.assertEqual(out["bothRoles"]["sources"], ["primary"])
-        self.assertEqual(out["bothRoles"]["exits"], ["primary", "n2"])
+        # n2 connects to the top registered tunnel, primary connects to the bottom unlinked tunnel (0 wire crossings)
+        self.assertEqual(out["bothRoles"]["exits"], ["n2", "primary"])
+
+    def test_tunnels_canvas_zero_crossing_ordering(self):
+        """Verifies crossing-free 3-column canvas ordering (natural tunnel order, aligned exits, disconnected nodes last)."""
+        import shutil
+        import subprocess
+        from pathlib import Path
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js not available for ES module execution test")
+
+        canvas_path = Path(__file__).resolve().parent.parent / "web" / "js" / "modules" / "tunnels_canvas.js"
+        js_script = (
+            "globalThis.window = { addEventListener: () => {}, location: { search: '' } };"
+            "globalThis.document = { addEventListener: () => {}, documentElement: { setAttribute: () => {} }, getElementById: () => null, querySelectorAll: () => [] };"
+            "globalThis.localStorage = { getItem: () => null, setItem: () => {} };"
+            f"import({json.dumps(canvas_path.as_uri())}).then(m => {{"
+            "  const assert = (a, b) => { if (a !== b) throw new Error(`Expected ${b}, got ${a}`); };"
+            "  const countCrossings = (edges, leftOrder, rightOrder) => {"
+            "    let c = 0;"
+            "    for (let i = 0; i < edges.length; i++) {"
+            "      for (let j = i + 1; j < edges.length; j++) {"
+            "        const li = leftOrder.indexOf(edges[i].left), lj = leftOrder.indexOf(edges[j].left);"
+            "        const ri = rightOrder.indexOf(edges[i].right), rj = rightOrder.indexOf(edges[j].right);"
+            "        if ((li - lj) * (ri - rj) < 0) c++;"
+            "      }"
+            "    }"
+            "    return c;"
+            "  };"
+            "  const nodes = ["
+            "    { id: 'primary', is_primary: true, label: 'Primary Server', host: '79.175.189.52' },"
+            "    { id: 'nube1', label: 'Nube1', host: '191.40.4.93' },"
+            "    { id: 'nube2', label: 'Nube2', host: '216.236.30.109' },"
+            "    { id: 'nube3', label: 'Nube3', host: '64.118.156.49' },"
+            "    { id: 'nube4', label: 'Nube4', host: '191.40.4.154' },"
+            "    { id: 'alex4', label: 'AlexSW4', host: '132.243.161.53' },"
+            "    { id: 'alex5', label: 'AlexSW5', host: '143.246.202.2' },"
+            "  ];"
+            "  const tunnels = ["
+            "    { pair_id: 'esp:10', protocol: 'esp_direct', label: 'ESP-Direct (XFRM) #10', status: 'up', iran: { node_id: 'primary', ifname: 'esp10' }, kharej: { node_id: 'nube3' } },"
+            "    { pair_id: 'esp:12', protocol: 'esp_direct', label: 'ESP-Direct (XFRM) #12', status: 'up', iran: { node_id: 'primary', ifname: 'esp12' }, kharej: { node_id: 'alex4' } },"
+            "    { pair_id: 'esp:13', protocol: 'esp_direct', label: 'ESP-Direct (XFRM) #13', status: 'up', iran: { node_id: 'primary', ifname: 'esp13' }, kharej: { node_id: 'nube2' } },"
+            "    { pair_id: 'esp:9', protocol: 'esp_direct', label: 'ESP-Direct (XFRM) #9', status: 'up', iran: { node_id: 'primary', ifname: 'esp9' }, kharej: { node_id: 'alex5' } },"
+            "    { pair_id: 'esp:8', protocol: 'esp_direct', label: 'ESP-Direct (XFRM) #8', status: 'down', iran: { node_id: 'primary', ifname: 'esp8', remote_real: '191.40.4.93' }, kharej: null },"
+            "    { pair_id: 'gre:9', protocol: 'gre_fou', label: 'GRE-FOU #9', status: 'up', iran: { node_id: 'primary', ifname: 'gre9' }, kharej: { node_id: 'alex5' } },"
+            "  ];"
+            "  const layout = m.buildCanvasTopology(nodes, tunnels);"
+            "  const srcOrder = layout.sourceColumns.map(e => e.domId);"
+            "  const tunOrder = layout.tunnelItems.map(t => t.tunDomId);"
+            "  const dstOrder = layout.exitColumns.map(e => e.domId);"
+            "  const leftCross = countCrossings(layout.edges.map(e => ({ left: e.srcDomId, right: e.tunDomId })), srcOrder, tunOrder);"
+            "  const rightCross = countCrossings(layout.edges.map(e => ({ left: e.tunDomId, right: e.dstDomId })), tunOrder, dstOrder);"
+            "  assert(leftCross, 0);"
+            "  assert(rightCross, 0);"
+            "  const multiSrc = m.buildCanvasTopology("
+            "    ["
+            "      { id: 'iran1', is_primary: true, role_hint: 'iran', label: 'Iran 1', host: '198.51.100.1' },"
+            "      { id: 'iran2', is_primary: false, role_hint: 'iran', label: 'Iran 2', host: '198.51.100.2' },"
+            "      { id: 'exitZ', role_hint: 'kharej', label: 'Exit Z', host: '203.0.113.10' },"
+            "      { id: 'exitA', role_hint: 'kharej', label: 'Exit A', host: '203.0.113.20' },"
+            "    ],"
+            "    ["
+            "      { pair_id: 'p1', protocol: 'ipip_fou', label: 'Link 1', status: 'up', iran: { node_id: 'iran1' }, kharej: { node_id: 'exitZ' } },"
+            "      { pair_id: 'p2', protocol: 'ipip_fou', label: 'Link 2', status: 'up', iran: { node_id: 'iran2' }, kharej: { node_id: 'exitA' } },"
+            "    ]"
+            "  );"
+            "  const msLeft = countCrossings(multiSrc.edges.map(e => ({ left: e.srcDomId, right: e.tunDomId })), multiSrc.sourceColumns.map(e => e.domId), multiSrc.tunnelItems.map(t => t.tunDomId));"
+            "  const msRight = countCrossings(multiSrc.edges.map(e => ({ left: e.tunDomId, right: e.dstDomId })), multiSrc.tunnelItems.map(t => t.tunDomId), multiSrc.exitColumns.map(e => e.domId));"
+            "  assert(msLeft, 0);"
+            "  assert(msRight, 0);"
+            "  const emptyLayout = m.buildCanvasTopology(nodes, []);"
+            "  assert(emptyLayout.tunnelItems.length, 0);"
+            "  assert(emptyLayout.exitColumns.length, 6);"
+            "  console.log(JSON.stringify({ tunOrder, dstOrder, leftCross, rightCross }));"
+            "});"
+        )
+        proc = subprocess.run([node_bin, "--input-type=module", "-e", js_script], capture_output=True, text=True, check=True)
+        out = json.loads(proc.stdout.strip())
+        self.assertEqual(out["leftCross"], 0)
+        self.assertEqual(out["rightCross"], 0)
+        # Connected exits + connected unreg exit must precede disconnected Nube1 & Nube4
+        self.assertEqual(out["dstOrder"][-2:], ["node:nube1", "node:nube4"])
+        # Shared exit alex5 keeps esp9 and gre9 adjacent
+        alex5_tuns = [out["tunOrder"].index("tun:esp:9"), out["tunOrder"].index("tun:gre:9")]
+        self.assertEqual(abs(alex5_tuns[0] - alex5_tuns[1]), 1)
 
     def test_esp_encap_validation_recommendation_and_remote_optimize_sync(self):
         # 1. Strict encap validation (bools & invalid strings rejected, empty defaults to 'no')
@@ -698,14 +784,17 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
         })
         self.assertTrue(ok_yes, err_yes)
         self.assertEqual(clean_yes["encap"], "yes")
-        self.assertIn("--encap yes", tunnel_manager.build_install_command("/opt/xforwarder/tunnels/ESP-Direct/esp-tunnel.sh", "kharej", clean_yes))
+        self.assertEqual(clean_yes["port"], 4501)
+        install_cmd_yes = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/ESP-Direct/esp-tunnel.sh", "kharej", clean_yes)
+        self.assertIn("--encap yes", install_cmd_yes)
+        self.assertIn("--ike-port 4501", install_cmd_yes)
 
-        # 2. recommend_tunnel_params for esp_direct should return default_port=500 & encap='no' without claiming GRE port 1194
+        # 2. recommend_tunnel_params for esp_direct should return default_port=4501 (bypasses ISP UDP-500 NAT/ALG) & encap='no' without claiming GRE port 1194
         from core import tunnel_discovery
         fake_iran = {"id": "primary", "host": "198.51.100.1", "profile": {"ram_mb": 4096, "cpu_cores": 4, "wan_mtu": 1500, "capabilities": {"esp_direct": "ready"}}}
         fake_kh = {"id": "n2", "host": "203.0.113.2", "profile": {"ram_mb": 4096, "cpu_cores": 4, "wan_mtu": 1500, "capabilities": {"esp_direct": "ready"}}}
         rec = tunnel_discovery.recommend_tunnel_params("esp_direct", fake_iran, fake_kh, existing_endpoints=[])
-        self.assertEqual(rec["port"], 500)
+        self.assertEqual(rec["port"], 4501)
         self.assertEqual(rec["encap"], "no")
 
         # 3. execute_tunnel_action('optimize') must re-sync scripts on remote nodes even if old script exists
@@ -895,9 +984,16 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
 
         esp_txt = (Path(REPO_ROOT) / "tunnels" / "ESP-Direct" / "esp-tunnel.sh").read_text(encoding="utf-8")
         for needle in (
-            'VERSION="1.1.5"',
+            'VERSION="1.1.6"',
+            'DEFAULT_IKE_PORT="4501"',
             'ENCAP_MODE="${ENCAP_MODE:-no}"',
+            'IKE_PORT="${IKE_PORT:-${DEFAULT_IKE_PORT}}"',
             'CLI_ENCAP="no"',
+            'CLI_IKE_PORT="${DEFAULT_IKE_PORT}"',
+            "port_nat_t = ${nat_t_port}",
+            "local_port = ${ike_port}",
+            "remote_port = ${ike_port}",
+            "--ike-port)",
             "sanitize_watchdog_gro",
             "configure_rps_for_iface",
             "99-xfwd-rps.rules",

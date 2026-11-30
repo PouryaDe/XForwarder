@@ -2204,11 +2204,11 @@ stream {
         with open(sh_path, "r", encoding="utf-8") as f:
             sh_code = f.read()
 
-        # 1. Version 1.14.1 alignment across stack
-        self.assertIn('APP_VERSION = "1.14.1"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.14.1"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.14.1</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.14.1</span>', html)
+        # 1. Version 1.14.2 alignment across stack
+        self.assertIn('APP_VERSION = "1.14.2"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.14.2"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.14.2</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.14.2</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
 
@@ -3611,6 +3611,176 @@ stream {
                 timeout=15,
             )
             self.assertEqual(res.returncode, 0, f"Node natural sort check failed: {res.stderr}")
+
+    def test_category_rename_backend_and_ui_integrity(self):
+        """Verifies atomic category rename/merge logic, HTTP API auth/validation, and UI modal wiring."""
+        from core.config_manager import rename_rule_category
+        from core.auth import generate_api_key
+        from core.openapi_spec import build_openapi_spec
+
+        # 1. Static asset & OpenAPI checks
+        with open(os.path.join(REPO_ROOT, "web", "index.html"), "r", encoding="utf-8") as f:
+            html = f.read()
+        with open(os.path.join(REPO_ROOT, "web", "css", "components.css"), "r", encoding="utf-8") as f:
+            comp_css = f.read()
+        with open(os.path.join(REPO_ROOT, "web", "style.css"), "r", encoding="utf-8") as f:
+            style_css = f.read()
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "rules.js"), "r", encoding="utf-8") as f:
+            rules_js = f.read()
+        with open(os.path.join(REPO_ROOT, "web", "app.js"), "r", encoding="utf-8") as f:
+            app_js = f.read()
+
+        for dom_id in ("renameCategoryModal", "renameCategoryForm", "renameCategoryInput", "renameCatNotice", "renameCatError", "btnSaveRenameCategory"):
+            self.assertIn(f'id="{dom_id}"', html)
+        self.assertIn(".rename-cat-notice", comp_css)
+        self.assertIn(".rename-cat-notice.is-merge", comp_css)
+        self.assertIn(".rename-cat-notice", style_css)
+        self.assertIn(".rename-cat-notice.is-merge", style_css)
+        self.assertIn("openRenameCategoryModal", rules_js)
+        self.assertIn("btn-cat-action is-rename", rules_js)
+        self.assertIn("/categories/rename", rules_js)
+        self.assertIn("window.openRenameCategoryModal", app_js)
+        self.assertIn("/api/categories/rename", build_openapi_spec()["paths"])
+
+        orig_cfg_path = os.environ.get("XFWD_CONFIG_PATH")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            os.environ["XFWD_CONFIG_PATH"] = cfg_path
+            read_raw, read_rec = generate_api_key("ro", scope="read")
+            write_raw, write_rec = generate_api_key("rw", scope="write")
+            init_cfg = {
+                "schema_version": 3,
+                "web": {
+                    "port": 8090,
+                    "secret_path": "xfwd-admin",
+                    "auth": {"username": "admin", "password_hash": "x"},
+                    "api_keys": [read_rec, write_rec],
+                },
+                "rules": [
+                    {"id": "rule-401", "port": 401, "protocol": "tcp", "category": "X36", "destinations": [{"priority": 1, "type": "nginx", "target": "1.2.3.4", "port": 401}]},
+                    {"id": "rule-402", "port": 402, "protocol": "tcp", "category": "X36", "destinations": [{"priority": 1, "type": "nginx", "target": "1.2.3.4", "port": 402}]},
+                    {"id": "rule-403", "port": 403, "protocol": "tcp", "category": "X4", "destinations": [{"priority": 1, "type": "nginx", "target": "1.2.3.4", "port": 403}]},
+                    {"id": "rule-404", "port": 404, "protocol": "tcp", "category": "", "destinations": [{"priority": 1, "type": "nginx", "target": "1.2.3.4", "port": 404}]},
+                ],
+            }
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(init_cfg, f)
+
+            # 2. Direct unit cases for rename_rule_category
+            cfg = load_config()
+            ok, code, res = rename_rule_category(cfg, "X36", "__uncategorized__")
+            self.assertFalse(ok)
+            self.assertEqual(code, 400)
+
+            ok, code, res = rename_rule_category(cfg, "X36", "A" * 49)
+            self.assertFalse(ok)
+            self.assertEqual(code, 400)
+
+            ok, code, res = rename_rule_category(cfg, "X36", "Bad<script>")
+            self.assertFalse(ok)
+            self.assertEqual(code, 400)
+
+            for bad_val in (True, {"k": "v"}, ["list"]):
+                ok, code, _ = rename_rule_category(cfg, "X36", bad_val)
+                self.assertFalse(ok)
+                self.assertEqual(code, 400)
+
+            ok, code, res = rename_rule_category(cfg, "MissingCat", "NewCat")
+            self.assertFalse(ok)
+            self.assertEqual(code, 404)
+
+            ok, code, res = rename_rule_category(cfg, "X36", "X4", allow_merge=False)
+            self.assertFalse(ok)
+            self.assertEqual(code, 409)
+            self.assertTrue(res.get("exists"))
+
+            ok, code, res = rename_rule_category(cfg, "X36", "X36")
+            self.assertTrue(ok)
+            self.assertEqual(code, 200)
+            self.assertEqual(res["updated_count"], 0)
+
+            ok, code, res = rename_rule_category(cfg, "X36", "X40")
+            self.assertTrue(ok)
+            self.assertEqual(code, 200)
+            self.assertEqual(res["updated_count"], 2)
+            self.assertFalse(res["merged"])
+            self.assertTrue(any(fn.startswith("config.json.bak.") for fn in os.listdir(tmp)))
+
+            # Merge X40 into existing X4
+            cfg = load_config()
+            ok, code, res = rename_rule_category(cfg, "X40", "X4", allow_merge=True)
+            self.assertTrue(ok)
+            self.assertEqual(code, 200)
+            self.assertTrue(res["merged"])
+            self.assertEqual(res["existing_count"], 1)
+            self.assertEqual(res["updated_count"], 2)
+
+            # Assign category to __uncategorized__ and test numeric 0 category preservation + clear to ""
+            cfg = load_config()
+            ok, code, res = rename_rule_category(cfg, "__uncategorized__", 0)
+            self.assertTrue(ok)
+            self.assertEqual(res["new_category"], "0")
+            self.assertEqual(res["updated_count"], 1)
+            cfg = load_config()
+            ok, code, res = rename_rule_category(cfg, "0", "General")
+            self.assertTrue(ok)
+            self.assertEqual(res["updated_count"], 1)
+
+            # 3. Live HTTP API endpoint checks (/xfwd-admin/api/categories/rename & /api/v1/categories/rename)
+            server = HTTPServer(("127.0.0.1", 0), XForwarderWebHandler)
+            port = server.server_port
+
+            def post_rename(path, payload, api_key=None):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                )
+                if api_key:
+                    req.add_header("Authorization", f"Bearer {api_key}")
+                try:
+                    with urllib.request.urlopen(req, timeout=3.0) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as e:
+                    raw = e.read().decode("utf-8", "replace")
+                    return e.code, (json.loads(raw) if raw.lstrip().startswith("{") else {"raw": raw})
+
+            def serve_n(n):
+                for _ in range(n):
+                    server.handle_request()
+
+            try:
+                t = threading.Thread(target=serve_n, args=(5,), daemon=True)
+                t.start()
+
+                code, _ = post_rename("/xfwd-admin/api/categories/rename", {"old_category": "X4", "new_category": "X8"})
+                self.assertEqual(code, 401)
+
+                code, _ = post_rename("/api/v1/categories/rename", {"old_category": "X4", "new_category": "X8"}, api_key=read_raw)
+                self.assertEqual(code, 403)
+
+                code, _ = post_rename("/api/v1/categories/rename", {"old_category": "X4"}, api_key=write_raw)
+                self.assertEqual(code, 400)
+
+                code, _ = post_rename("/api/v1/categories/rename", {"old_category": "X4", "new_category": "X8", "allow_merge": "yes"}, api_key=write_raw)
+                self.assertEqual(code, 400)
+
+                code, body = post_rename("/api/v1/categories/rename", {"old_category": "X4", "new_category": "X8"}, api_key=write_raw)
+                self.assertEqual(code, 200)
+                self.assertTrue(body["ok"])
+                self.assertEqual(body["updated_count"], 3)
+
+                saved = load_config()
+                cats = [r["category"] for r in saved["rules"]]
+                self.assertEqual(cats.count("X8"), 3)
+                self.assertEqual(cats.count("General"), 1)
+                t.join(timeout=2)
+            finally:
+                server.server_close()
+                if orig_cfg_path is not None:
+                    os.environ["XFWD_CONFIG_PATH"] = orig_cfg_path
+                else:
+                    os.environ.pop("XFWD_CONFIG_PATH", None)
 
 
 if __name__ == "__main__":

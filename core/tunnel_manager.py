@@ -247,7 +247,13 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
         psk = str(raw.get("psk", "") or "").strip() or secrets.token_hex(32)
         if not _HEX_64_REGEX.fullmatch(psk):
             return False, "ESP-Direct PSK must be exactly 64 hex characters", {}
-        clean["mode"], clean["encap"], clean["psk"] = mode, encap, psk
+        try:
+            ike_port = int(raw.get("port") or 4501)
+        except (TypeError, ValueError):
+            return False, "ESP-Direct IKE port must be an integer between 1 and 65535", {}
+        if not (1 <= ike_port <= 65535):
+            return False, "ESP-Direct IKE port must be between 1 and 65535", {}
+        clean["mode"], clean["encap"], clean["psk"], clean["port"] = mode, encap, psk, ike_port
 
     if proto == "tcp_tun":
         try:
@@ -290,7 +296,12 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
         if ls and rs:
             args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
     elif proto == "esp_direct":
-        args.extend(["--mode", cfg.get("mode", "xforwarder"), "--encap", cfg.get("encap", "no"), "--psk", cfg["psk"]])
+        args.extend([
+            "--mode", cfg.get("mode", "xforwarder"),
+            "--encap", cfg.get("encap", "no"),
+            "--ike-port", str(cfg.get("port", 4501)),
+            "--psk", cfg["psk"],
+        ])
     elif proto == "tcp_tun":
         args.extend([
             "--port", str(cfg["port"]), "--streams", str(cfg["streams"]),
@@ -873,7 +884,8 @@ def test_tunnel_end_to_end(
         if proto == "esp_direct":
             proto_ok = kv.get("SA_UP") == "1"
             if svc_ok and not proto_ok:
-                diagnosis.append(f"{side_label}: IKEv2/ESP SA not established — ensure UDP 500/4500 (ESP-in-UDP) or IP Proto 50 (ESP) are open between both servers.")
+                nat_t = 4500 if port == 500 else (4502 if port >= 65535 else port + 1)
+                diagnosis.append(f"{side_label}: IKEv2/ESP SA not established — ensure UDP {port}/{nat_t} or IP Proto 50 (ESP) are open between both servers.")
         elif proto in ("gre_fou", "ipip_fou"):
             proto_ok = kv.get("FOU_UP") == "1"
             if svc_ok and not proto_ok:

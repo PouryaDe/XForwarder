@@ -399,6 +399,18 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
                     "responses": {"200": {"description": "Rules deleted"}},
                 }
             },
+            "/api/categories/rename": {
+                "post": {
+                    "tags": ["Rules"],
+                    "summary": "Rename or merge a rule category across all matching rules (write scope)",
+                    "responses": {
+                        "200": {"description": "Category renamed or merged"},
+                        "400": {"description": "Invalid category name"},
+                        "404": {"description": "Source category not found"},
+                        "409": {"description": "Target category exists when allow_merge is false"},
+                    },
+                }
+            },
             "/api/rules/{id}/override": {
                 "post": {
                     "tags": ["Rules"],
