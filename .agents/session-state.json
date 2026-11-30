@@ -1,13 +1,13 @@
 {
-  "last_updated": "2026-12-01T02:55:00+03:30",
-  "active_task": "Rule Clone Action & Duplicate-Port Creation Guard",
+  "last_updated": "2026-12-01T03:16:00+03:30",
+  "active_task": "Rule Clone, Live Inbound Port Alert & HTTP/1.1 Keep-Alive Web Performance",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Added Clone action button (.btn-rule-clone -> openCloneRuleModal) to both card and compact list views in web/js/modules/rules.js and exposed window.openCloneRuleModal in web/app.js",
-    "Refactored web/js/modules/rule_modal.js to share _populateRuleModalFromRule / cloneRuleDestinationsForModal between Edit and Clone while forcing create mode on Clone (cleared editRuleId, ruleCreatedAt, priority reset)",
-    "Implemented client-side findConflictingInboundRule duplicate/overlap check and switched create submits to POST /api/rules (create_only=True, 409 conflict rejection) and edits to PUT /api/rules/{id}",
-    "Updated core/web_server.py 409 error text, EN/FA i18n keys in web/js/modules/i18n.js, and added Node.js + live HTTP unit tests in tests/test_ui_and_api_edge_cases.py"
+    "Added Clone action button (.btn-rule-clone -> openCloneRuleModal) to card & list views with create-mode pre-population and client/server duplicate-port guards (POST /api/rules vs PUT /api/rules/{id})",
+    "Added live #inboundPortAlert banner under Inbound Port with Use :<freePort> suggestion (skipping SSH/panel ports) and suppressed redundant bottom DSR alerts when Inbound Port itself conflicts",
+    "Enabled HTTP/1.1 Keep-Alive (timeout=15, daemon_threads=True), static asset caching (max-age=300, must-revalidate), and non-render-blocking Google Fonts in web/index.html",
+    "Verified all 443 unit tests via .agents/scripts/verify-all.py and updated graphify-out AST knowledge graph"
   ],
   "next_steps": [],
   "notes": "Verified full pipeline via .agents/scripts/verify-all.py and updated graphify-out AST knowledge graph."

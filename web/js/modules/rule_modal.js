@@ -511,13 +511,18 @@ function formatInboundConflictMessage(inbound, excludedPorts, conflictRule) {
 function suggestFreeInboundPort(startFrom, rulesList, excludeRuleId = null) {
     const raw = parseInt(startFrom || "0", 10);
     const base = (raw >= 1 && raw <= 65535) ? raw : 1024;
+    const panelPort = (typeof window !== "undefined" && window.location && window.location.port)
+        ? (parseInt(window.location.port, 10) || 0)
+        : 0;
+    const isReserved = (p) => p === 22 || (panelPort > 0 && p === panelPort);
     for (let p = base; p <= 65535; p++) {
-        if (p === 22) continue;
+        if (isReserved(p)) continue;
         if (!findConflictingInboundRule({ start: p, end: p }, [], rulesList, excludeRuleId)) {
             return p;
         }
     }
     for (let p = 1024; p < base; p++) {
+        if (isReserved(p)) continue;
         if (!findConflictingInboundRule({ start: p, end: p }, [], rulesList, excludeRuleId)) {
             return p;
         }

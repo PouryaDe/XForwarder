@@ -114,8 +114,8 @@ XForwarder/
    - Ad-hoc sync calls (`sync_system_rules()`) from the web server must never erase live `rules_state` metrics in `/run/xforwarder/state.json`.
 
 9. **High-Performance HTTP, In-Memory Asset Caching & Fast IPC (Mandatory)**:
-   - Web server provides native Gzip compression on JSON responses and static assets (>512B) with correct Content-Length framing.
-   - Enforce ETag conditional requests (`304 Not Modified`) and in-memory static caching (`_STATIC_CACHE`) with mtime invalidation for instant panel responsiveness.
+   - Web server enables `HTTP/1.1` Keep-Alive (`protocol_version = "HTTP/1.1"`, `timeout = 15`, `daemon_threads = True`) and native Gzip compression on JSON responses and static assets (>512B) with exact `Content-Length` framing (`Content-Length: 0` on `302` redirects).
+   - Enforce ETag conditional requests (`304 Not Modified`), `max-age=300, must-revalidate` on static assets (`no-store` retained on `text/html` & API), in-memory static caching (`_STATIC_CACHE`), and non-render-blocking external Google Fonts (`media="print" onload="this.media='all'"`).
    - Selective service reloads: HAProxy, Nginx, and NFTables rules are compared before issuing reloads, preventing redundant service signals.
    - Fast IPC: Core engine uses `SIGUSR1` signal wake-up via candidate PID files for instant evaluation when the web dashboard commits changes.
 
