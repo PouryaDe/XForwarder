@@ -303,6 +303,61 @@ export function formatProtoBadge(proto) {
     return p.toUpperCase();
 }
 
+function _createNaturalCollator() {
+    if (typeof Intl === "undefined" || typeof Intl.Collator !== "function") return null;
+    try {
+        return new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    } catch (_) {
+        return null;
+    }
+}
+
+const _NATURAL_COLLATOR = _createNaturalCollator();
+
+function _normalizeSortDigits(val) {
+    return String(val ?? "")
+        .trim()
+        .replace(/[\u06F0-\u06F9]/g, ch => String(ch.charCodeAt(0) - 0x06F0))
+        .replace(/[\u0660-\u0669]/g, ch => String(ch.charCodeAt(0) - 0x0660));
+}
+
+/**
+ * Compares two strings using natural numeric ordering (e.g. "X4" before "X36"),
+ * normalizing Persian/Arabic numerals and preserving strict weak ordering via
+ * a raw localeCompare tie-breaker.
+ * @param {string} a - First value
+ * @param {string} b - Second value
+ * @returns {number} Negative if a < b, positive if a > b, 0 if equal
+ */
+export function compareNatural(a, b) {
+    const rawA = String(a ?? "").trim();
+    const rawB = String(b ?? "").trim();
+    const normA = _normalizeSortDigits(rawA);
+    const normB = _normalizeSortDigits(rawB);
+    const cmp = _NATURAL_COLLATOR
+        ? _NATURAL_COLLATOR.compare(normA, normB)
+        : normA.localeCompare(normB, undefined, { numeric: true, sensitivity: "base" });
+    if (cmp !== 0) return cmp;
+    return rawA.localeCompare(rawB);
+}
+
+/**
+ * Compares rule category keys with natural numeric ordering while keeping
+ * empty or "__uncategorized__" entries anchored at the end.
+ * @param {string} a - First category key
+ * @param {string} b - Second category key
+ * @returns {number} Sort comparator result (-1, 0, or 1)
+ */
+export function compareCategoryKeys(a, b) {
+    const rawA = String(a ?? "").trim();
+    const rawB = String(b ?? "").trim();
+    const isUncatA = !rawA || rawA === "__uncategorized__";
+    const isUncatB = !rawB || rawB === "__uncategorized__";
+    if (isUncatA !== isUncatB) return isUncatA ? 1 : -1;
+    if (isUncatA) return 0;
+    return compareNatural(rawA, rawB);
+}
+
 const CHECKMARK_COPY_SVG = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
 
 function triggerCopyFeedback(triggerEl) {

@@ -2204,11 +2204,11 @@ stream {
         with open(sh_path, "r", encoding="utf-8") as f:
             sh_code = f.read()
 
-        # 1. Version 1.14.0 alignment across stack
-        self.assertIn('APP_VERSION = "1.14.0"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.14.0"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.14.0</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.14.0</span>', html)
+        # 1. Version 1.14.1 alignment across stack
+        self.assertIn('APP_VERSION = "1.14.1"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.14.1"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.14.1</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.14.1</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
 
@@ -3527,6 +3527,90 @@ stream {
                     os.environ["XFWD_CONFIG_PATH"] = orig_cfg_path
                 else:
                     os.environ.pop("XFWD_CONFIG_PATH", None)
+
+    def test_category_natural_sort_wiring_and_behavior(self):
+        """Verifies natural numeric sorting of categories (e.g. X4 before X36) across web UI modules."""
+        import shutil
+        import subprocess
+
+        modules_dir = os.path.join(REPO_ROOT, "web", "js", "modules")
+        with open(os.path.join(modules_dir, "utils.js"), "r", encoding="utf-8") as f:
+            utils_js = f.read()
+        with open(os.path.join(modules_dir, "rules.js"), "r", encoding="utf-8") as f:
+            rules_js = f.read()
+        with open(os.path.join(modules_dir, "bulk_edit.js"), "r", encoding="utf-8") as f:
+            bulk_js = f.read()
+        with open(os.path.join(modules_dir, "traffic.js"), "r", encoding="utf-8") as f:
+            traffic_js = f.read()
+
+        self.assertIn("export function compareNatural(", utils_js)
+        self.assertIn("export function compareCategoryKeys(", utils_js)
+        self.assertIn("numeric: true", utils_js)
+        self.assertIn("compareCategoryKeys", rules_js)
+        self.assertIn("compareNatural", rules_js)
+        self.assertIn("compareCategoryKeys", bulk_js)
+        self.assertIn("compareNatural", traffic_js)
+        self.assertNotIn("return a.localeCompare(b);", rules_js)
+        self.assertNotIn("return a.localeCompare(b);", bulk_js)
+
+        node_bin = shutil.which("node")
+        if node_bin:
+            script = """
+                globalThis.window = { location: { pathname: '/' }, addEventListener: () => {} };
+                globalThis.localStorage = { getItem: () => null, setItem: () => {} };
+                globalThis.requestAnimationFrame = () => {};
+                const { compareNatural, compareCategoryKeys } = await import('./web/js/modules/utils.js');
+                const { sortRulesList } = await import('./web/js/modules/rules.js');
+                const assert = (await import('node:assert/strict')).default;
+
+                // 1. Natural alphanumeric and pure numeric sorting
+                assert.deepEqual(['X36', 'X4', 'X10', 'X2', 'X1'].sort(compareNatural), ['X1', 'X2', 'X4', 'X10', 'X36']);
+                assert.deepEqual(['36', '4', '10', '2'].sort(compareNatural), ['2', '4', '10', '36']);
+                assert.deepEqual(['X90071992547409930', 'X9007199254740994'].sort(compareNatural), ['X9007199254740994', 'X90071992547409930']);
+
+                // 2. Case-insensitivity, whitespace trimming, and Persian/Arabic numerals
+                assert.deepEqual(['x36', ' X4 ', 'X10'].sort(compareNatural), [' X4 ', 'X10', 'x36']);
+                assert.deepEqual(['سرور ۳۶', 'سرور ۴', 'سرور ۱۰', 'سرور ٢'].sort(compareNatural), ['سرور ٢', 'سرور ۴', 'سرور ۱۰', 'سرور ۳۶']);
+
+                // 3. Uncategorized sentinel ordering & strict weak order invariants
+                assert.deepEqual(
+                    ['__uncategorized__', 'X36', '', 'X4', null, undefined, 'X10'].sort(compareCategoryKeys),
+                    ['X4', 'X10', 'X36', '__uncategorized__', '', null, undefined]
+                );
+                const samples = ['', '__uncategorized__', 'X4', 'x4', 'X04', 'X36', null];
+                for (const a of samples) {
+                    assert.equal(compareCategoryKeys(a, a), 0);
+                    for (const b of samples) {
+                        const s1 = Math.sign(compareCategoryKeys(a, b)) || 0;
+                        const s2 = (-Math.sign(compareCategoryKeys(b, a))) || 0;
+                        assert.equal(s1, s2);
+                    }
+                }
+
+                // 4. sortRulesList category mode + port_asc regression guard
+                const sortedCat = sortRulesList([
+                    { port: 200, category: 'X36' },
+                    { port: 105, category: 'X4' },
+                    { port: 101, category: 'X4' },
+                    { port: 102, category: '' },
+                    { port: 103, category: 'X10' },
+                ], 'category', {});
+                assert.deepEqual(sortedCat.map(r => `${r.category}:${r.port}`), ['X4:101', 'X4:105', 'X10:103', 'X36:200', ':102']);
+
+                const sortedPorts = sortRulesList([
+                    { port: 443, category: 'X36' },
+                    { port: 80, category: 'X4' },
+                ], 'port_asc', {});
+                assert.deepEqual(sortedPorts.map(r => r.port), [80, 443]);
+            """
+            res = subprocess.run(
+                [node_bin, "--input-type=module", "-e", script],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(res.returncode, 0, f"Node natural sort check failed: {res.stderr}")
 
 
 if __name__ == "__main__":

@@ -482,9 +482,9 @@ class TestTunnelManagerAndDiscovery(unittest.TestCase):
             "tunnel_id": 8, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.2",
         })
         self.assertTrue(ok_esp, err_esp)
-        self.assertEqual(clean_esp["encap"], "yes")
+        self.assertEqual(clean_esp["encap"], "no")
         esp_cmd = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/ESP-Direct/esp-tunnel.sh", "iran", clean_esp)
-        self.assertIn("--encap yes", esp_cmd)
+        self.assertIn("--encap no", esp_cmd)
         self.assertFalse(tunnel_manager.validate_create_tunnel_payload({
             "protocol": "tcp_tun", "iran_node_id": "primary", "kharej_node_id": "n2",
             "tunnel_id": 1, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.2",
@@ -681,7 +681,7 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
         self.assertEqual(out["bothRoles"]["exits"], ["primary", "n2"])
 
     def test_esp_encap_validation_recommendation_and_remote_optimize_sync(self):
-        # 1. Strict encap validation (bools & invalid strings rejected, empty defaults to 'yes')
+        # 1. Strict encap validation (bools & invalid strings rejected, empty defaults to 'no')
         for bad_encap in (True, False, "invalid", "off", 1):
             ok, err, _ = tunnel_manager.validate_create_tunnel_payload({
                 "protocol": "esp_direct", "iran_node_id": "primary", "kharej_node_id": "n2",
@@ -691,22 +691,22 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
             self.assertFalse(ok, f"Expected failure for encap={bad_encap!r}")
             self.assertIn("encap", err.lower())
 
-        ok_no, err_no, clean_no = tunnel_manager.validate_create_tunnel_payload({
+        ok_yes, err_yes, clean_yes = tunnel_manager.validate_create_tunnel_payload({
             "protocol": "esp_direct", "iran_node_id": "primary", "kharej_node_id": "n2",
             "tunnel_id": 8, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.2",
-            "encap": "NO",
+            "encap": "YES",
         })
-        self.assertTrue(ok_no, err_no)
-        self.assertEqual(clean_no["encap"], "no")
-        self.assertIn("--encap no", tunnel_manager.build_install_command("/opt/xforwarder/tunnels/ESP-Direct/esp-tunnel.sh", "kharej", clean_no))
+        self.assertTrue(ok_yes, err_yes)
+        self.assertEqual(clean_yes["encap"], "yes")
+        self.assertIn("--encap yes", tunnel_manager.build_install_command("/opt/xforwarder/tunnels/ESP-Direct/esp-tunnel.sh", "kharej", clean_yes))
 
-        # 2. recommend_tunnel_params for esp_direct should return default_port=4500 & encap='yes' without claiming GRE port 1194
+        # 2. recommend_tunnel_params for esp_direct should return default_port=500 & encap='no' without claiming GRE port 1194
         from core import tunnel_discovery
         fake_iran = {"id": "primary", "host": "198.51.100.1", "profile": {"ram_mb": 4096, "cpu_cores": 4, "wan_mtu": 1500, "capabilities": {"esp_direct": "ready"}}}
         fake_kh = {"id": "n2", "host": "203.0.113.2", "profile": {"ram_mb": 4096, "cpu_cores": 4, "wan_mtu": 1500, "capabilities": {"esp_direct": "ready"}}}
         rec = tunnel_discovery.recommend_tunnel_params("esp_direct", fake_iran, fake_kh, existing_endpoints=[])
-        self.assertEqual(rec["port"], 4500)
-        self.assertEqual(rec["encap"], "yes")
+        self.assertEqual(rec["port"], 500)
+        self.assertEqual(rec["encap"], "no")
 
         # 3. execute_tunnel_action('optimize') must re-sync scripts on remote nodes even if old script exists
         synced = []
@@ -895,7 +895,9 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
 
         esp_txt = (Path(REPO_ROOT) / "tunnels" / "ESP-Direct" / "esp-tunnel.sh").read_text(encoding="utf-8")
         for needle in (
-            'VERSION="1.1.4"',
+            'VERSION="1.1.5"',
+            'ENCAP_MODE="${ENCAP_MODE:-no}"',
+            'CLI_ENCAP="no"',
             "sanitize_watchdog_gro",
             "configure_rps_for_iface",
             "99-xfwd-rps.rules",
@@ -1002,6 +1004,36 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
         self.assertIn("Kept ESP encap 'yes'", res_fa.get("auto_encap_note", ""))
         self.assertEqual(len(fail_alt_calls), 6)
         self.assertIn("--encap yes", fail_alt_calls[-1][1])
+
+        # 5) Auto-switch 'no' -> 'yes' when default Raw ESP encounters Proto-50 filtering and UDP-4500 drops loss to 0%
+        with tempfile.TemporaryDirectory() as tmpdir2:
+            tunnels_path2 = os.path.join(tmpdir2, "tunnels.json")
+            pair_id2 = "esp_direct:primary:12->node-kh:12"
+            tunnel_manager.save_managed_tunnels(
+                [{"pair_id": pair_id2, "protocol": "esp_direct", "tunnel_id": 12, "encap": "no"}],
+                tunnels_path2,
+            )
+
+            def fake_run_no_to_yes(nid, cmd, timeout=45.0, **kwargs):
+                if "--encap yes" in cmd:
+                    return {"ok": True, "returncode": 0, "stdout": "XFWD_DIAG: id=12 encap=yes tun_loss=0 wan_loss=0\n", "stderr": ""}
+                return {"ok": True, "returncode": 0, "stdout": "XFWD_DIAG: id=12 encap=no tun_loss=25 wan_loss=0 suggest_encap=yes\n", "stderr": ""}
+
+            with patch("core.tunnel_manager.run_node_command", side_effect=fake_run_no_to_yes), \
+                 patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": True}):
+                ok_ny, err_ny, res_ny = tunnel_manager.execute_tunnel_action(
+                    {
+                        "action": "optimize",
+                        "pair_id": pair_id2,
+                        "protocol": "esp_direct",
+                        "iran": {"node_id": "primary", "id": 12},
+                        "kharej": {"node_id": "node-kh", "id": 12},
+                    },
+                    tunnels_path_override=tunnels_path2,
+                )
+            self.assertTrue(ok_ny, err_ny)
+            self.assertIn("Auto-switched ESP encap 'no' -> 'yes'", res_ny.get("auto_encap_note", ""))
+            self.assertEqual(tunnel_manager.load_managed_tunnels(tunnels_path2)[0]["encap"], "yes")
 
     def test_esp_rps_and_txqueuelen_persistence(self):
         """Verify esp-tunnel.sh configures RPS, txqueuelen, and persistence for WAN and virtual esp* devices."""

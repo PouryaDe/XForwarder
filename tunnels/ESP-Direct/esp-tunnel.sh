@@ -1,12 +1,12 @@
 #!/bin/bash
 
 # ╔════════════════════════════════════════════════════════════════╗
-# ║  ESP (IPSEC XFRM) TUNNEL & DIRECT-RETURN MANAGER v1.1.4        ║
+# ║  ESP (IPSEC XFRM) TUNNEL & DIRECT-RETURN MANAGER v1.1.5        ║
 # ║  Route-Based XFRM (espN) + IKEv2/strongSwan + Raw ESP (Proto50)║
 # ║  Supports XForwarder DSR (SYN-ACK/Direct) & Standalone Relay   ║
 # ╚════════════════════════════════════════════════════════════════╝
 
-VERSION="1.1.4"
+VERSION="1.1.5"
 
 # ─── Colors ───────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -622,8 +622,8 @@ CHARON
 
 generate_swanctl_conf() {
     local tid="$1" role="$2" local_real="$3" remote_real="$4" outside_tun_ip="$5"
-    local if_id="$6" reqid="$7" psk="$8" encap_mode="${9:-yes}"
-    [ "$encap_mode" = "no" ] || encap_mode="yes"
+    local if_id="$6" reqid="$7" psk="$8" encap_mode="${9:-no}"
+    [ "$encap_mode" = "yes" ] || encap_mode="no"
     local conn_name="esp-tun-${tid}"
     local child_name="esp-tun-${tid}-child"
     local conf_file="${SWANCTL_DIR}/${conn_name}.conf"
@@ -717,7 +717,7 @@ TUN_MTU="${TUN_MTU}"
 IF_ID="${IF_ID}"
 REQ_ID="${REQ_ID}"
 DSR_MODE="${DSR_MODE}"
-ENCAP_MODE="${ENCAP_MODE:-yes}"
+ENCAP_MODE="${ENCAP_MODE:-no}"
 CLIENT_PORT="${CLIENT_PORT}"
 BACKEND_PORT="${BACKEND_PORT}"
 ROUTE_TABLE="${ROUTE_TABLE}"
@@ -1190,12 +1190,12 @@ setup_role() {
 
     echo ""
     msg_info "ESP encapsulation / transport mode:"
-    echo -e "   ${GREEN}1)${NC} ESP-in-UDP (UDP 4500 NAT-T, encap=yes — Recommended, avoids ISP Proto 50 drops)"
-    echo -e "   ${CYAN}2)${NC} Raw ESP (IP Protocol 50, encap=no)"
-    local emode="" encap_mode="yes"
+    echo -e "   ${GREEN}1)${NC} Raw ESP (IP Protocol 50, encap=no — Recommended, avoids ISP UDP-4500 throttling)"
+    echo -e "   ${CYAN}2)${NC} ESP-in-UDP (UDP 4500 NAT-T, encap=yes)"
+    local emode="" encap_mode="no"
     read -r -p "  Select [1]: " emode
     emode=$(echo "${emode:-1}" | tr -d '\r\n[:space:]')
-    [ "$emode" = "2" ] && encap_mode="no"
+    [ "$emode" = "2" ] && encap_mode="yes"
 
     echo ""
     msg_info "Forwarding integration mode:"
@@ -1594,11 +1594,11 @@ diagnose_esp_health() {
     remote_tun=$(extract_up_var "REMOTE_TUN" "$up_f")
     encap_mode=$(extract_up_var "ENCAP_MODE" "$up_f")
     tun_if=$(extract_up_var "TUN_IF" "$up_f")
-    [ -z "$encap_mode" ] && encap_mode="yes"
+    [ -z "$encap_mode" ] && encap_mode="no"
     [ -z "$tun_if" ] && tun_if="esp${tid}"
     local remote_tun_ip="${remote_tun%/*}"
 
-    # Wait briefly for IKEv2/CHILD_SA to reach INSTALLED after reload
+    # Wait briefly for IKEv2/CHILD_SA to reach INSTALLED and peer reload to settle
     local w=0
     while [ $w -lt 6 ]; do
         if swanctl --list-sas --ike "esp-tun-${tid}" 2>/dev/null | grep -q "INSTALLED"; then
@@ -1608,6 +1608,14 @@ diagnose_esp_health() {
         sleep 1
         w=$((w + 1))
     done
+    if [ -n "$remote_tun_ip" ]; then
+        local pw=0
+        while [ $pw -lt 4 ]; do
+            ping -c 1 -W 1 "$remote_tun_ip" >/dev/null 2>&1 && break
+            sleep 1
+            pw=$((pw + 1))
+        done
+    fi
 
     local tun_loss="100" wan_loss="100"
     [ -n "$remote_tun_ip" ] && tun_loss=$(_ping_loss_pct "$remote_tun_ip" 10 0.2)
@@ -1687,8 +1695,8 @@ upgrade_single_tunnel() {
     if [ -z "$encap_mode" ] && [ -f "$swan_f" ]; then
         encap_mode=$(grep -E '^[[:space:]]*encap[[:space:]]*=' "$swan_f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
     fi
-    [ -z "$encap_mode" ] && encap_mode="yes"
-    [ "$encap_mode" = "no" ] || encap_mode="yes"
+    [ -z "$encap_mode" ] && encap_mode="no"
+    [ "$encap_mode" = "yes" ] || encap_mode="no"
     [ -z "$client_port" ] && client_port="1036"
     [ -z "$backend_port" ] && backend_port="24443"
     [ -z "$route_table" ] && route_table=$((42500 + tid))
@@ -1970,12 +1978,12 @@ cli_esp_list_json() {
 cli_esp_install() {
     local tid="$1" role="$2" dsr_mode="$3" local_real="$4" remote_real="$5"
     local custom_sub="$6" tun_mtu="$7" psk_val="$8" if_wan="$9"
-    local client_port="${10:-1036}" backend_port="${11:-24443}" encap_mode="${12:-yes}"
+    local client_port="${10:-1036}" backend_port="${11:-24443}" encap_mode="${12:-no}"
 
     [[ "$tid" =~ ^[0-9]+$ ]] && [ "$tid" -ge 1 ] && [ "$tid" -le 254 ] || { msg_err "Invalid Tunnel ID: ${tid}"; return 1; }
     [ "$role" = "iran" ] || [ "$role" = "kharej" ] || { msg_err "Invalid role: ${role}"; return 1; }
     [ "$dsr_mode" = "xforwarder" ] || [ "$dsr_mode" = "standalone" ] || dsr_mode="xforwarder"
-    [ -z "$encap_mode" ] && encap_mode="yes"
+    [ -z "$encap_mode" ] && encap_mode="no"
     if [ "$encap_mode" != "yes" ] && [ "$encap_mode" != "no" ]; then
         msg_err "Invalid --encap '${encap_mode}'. Must be 'yes' or 'no'."
         return 1
@@ -2118,7 +2126,7 @@ check_root
 if [ $# -gt 0 ]; then
     CLI_ACTION="" CLI_NONINTERACTIVE=0 CLI_JSON=0 CLI_ID="" CLI_ROLE="" CLI_MODE="xforwarder"
     CLI_LOCAL_IP="" CLI_REMOTE_IP="" CLI_SUBNET="" CLI_MTU="" CLI_PSK="" CLI_WAN=""
-    CLI_CLIENT_PORT="1036" CLI_BACKEND_PORT="24443" CLI_ENCAP="yes" CLI_UPGRADE_ENCAP=""
+    CLI_CLIENT_PORT="1036" CLI_BACKEND_PORT="24443" CLI_ENCAP="no" CLI_UPGRADE_ENCAP=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --upgrade|upgrade) CLI_ACTION="upgrade"; shift ;;

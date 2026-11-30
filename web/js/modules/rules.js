@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { API_BASE } from "./api.js";
-import { escapeHtml, safeInlineArg, encodeInlineParam, getRuleId, formatLatencyBadge, formatLoss50Badge, formatLoss50Inline, formatConciseReason, formatProtoBadge, formatBytes, showToast, askConfirm } from "./utils.js";
+import { escapeHtml, safeInlineArg, encodeInlineParam, getRuleId, formatLatencyBadge, formatLoss50Badge, formatLoss50Inline, formatConciseReason, formatProtoBadge, formatBytes, showToast, askConfirm, compareNatural, compareCategoryKeys } from "./utils.js";
 import { currentRules, lastRuntime, lastTrafficData, lastLatestLoss } from "./state.js";
 import { t } from "./i18n.js";
 
@@ -248,11 +248,8 @@ export function sortRulesList(rulesList, sortMode, rulesState) {
         }
 
         if (sortMode === "category") {
-            const catA = String(a.category || "").trim().toLowerCase();
-            const catB = String(b.category || "").trim().toLowerCase();
-            if (!catA && catB) return 1;
-            if (catA && !catB) return -1;
-            if (catA !== catB) return catA.localeCompare(catB);
+            const catCmp = compareCategoryKeys(a.category, b.category);
+            if (catCmp !== 0) return catCmp;
             return portA - portB;
         }
 
@@ -292,7 +289,7 @@ export function updateCategoryDatalist(rules) {
         }
     } else {
         datalist.innerHTML = Array.from(categories)
-            .sort((a, b) => a.localeCompare(b))
+            .sort(compareNatural)
             .map(cat => `<option value="${escapeHtml(cat)}"></option>`)
             .join("");
         if (catInput) {
@@ -1121,11 +1118,7 @@ export function renderRules(rules, runtime) {
             groups.get(key).push(r);
         });
 
-        const sortedKeys = Array.from(groups.keys()).sort((a, b) => {
-            if (a === "__uncategorized__") return 1;
-            if (b === "__uncategorized__") return -1;
-            return a.localeCompare(b);
-        });
+        const sortedKeys = Array.from(groups.keys()).sort(compareCategoryKeys);
 
         rulesContainer.className = "rules-categories-wrapper";
         rulesContainer.innerHTML = sortedKeys.map(catKey => {

@@ -60,9 +60,9 @@ TUNNEL_PROTOCOLS: Dict[str, Dict[str, Any]] = {
         "default_mtu": 1400,
         "min_mtu": 1200,
         "max_mtu": 1440,
-        "default_port": 4500,
+        "default_port": 500,
         "uses_port": False,
-        "transport": "ESP-in-UDP (500/4500)",
+        "transport": "ESP (Proto 50 / UDP 500)",
     },
     "tcp_tun": {
         "name": "TCP-TUN (Multi-Stream)",
@@ -717,7 +717,7 @@ def recommend_tunnel_params(
         rec["gre_key"] = tid
     elif protocol == "esp_direct":
         rec["mode"] = "xforwarder"
-        rec["encap"] = "yes"
+        rec["encap"] = "no"
         rec["psk"] = secrets.token_hex(32)
     elif protocol == "tcp_tun":
         if min_ram < 1000 or min_cores <= 1:

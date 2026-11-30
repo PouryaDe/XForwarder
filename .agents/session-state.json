@@ -1,15 +1,13 @@
 {
-  "last_updated": "2026-12-01T01:00:00+03:30",
-  "active_task": "Automatic Panel Updates Subsystem (v1.14.0)",
+  "last_updated": "2026-12-01T01:13:00+03:30",
+  "active_task": "Natural Numeric Category Sorting (v1.14.1)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Added auto_update (default True) and auto_update_interval_hours (default 1h; choices 1/6/12/24) to system_update schema with strict validation and backward-compatible migration in core/config_manager.py",
-    "Implemented core/auto_updater.py (AutoUpdateScheduler daemon, atomic state persistence, stale-commit & missing-.commit loop guards, restart reconciliation, and exponential backoff)",
-    "Wired AutoUpdateScheduler into core/engine.py (with SIGUSR1 wakeup) and added GET/POST /api/system/update/auto + version telemetry in core/web_server.py & core/openapi_spec.py",
-    "Added Ovira-themed Auto-Update toggle, interval selector, and live status display in web/index.html, web/js/modules/system.js, web/js/modules/i18n.js, and synchronized web/css/components.css -> web/style.css",
-    "Added comprehensive unit & security tests in tests/test_auto_updater.py and bumped synchronized version to v1.14.0"
+    "Added shared natural numeric comparators compareNatural and compareCategoryKeys in web/js/modules/utils.js with Persian/Arabic numeral normalization and Intl.Collator fallback",
+    "Applied natural category/IP/tunnel sorting across web/js/modules/rules.js, web/js/modules/bulk_edit.js, and web/js/modules/traffic.js",
+    "Added regression and edge-case unit tests in tests/test_ui_and_api_edge_cases.py"
   ],
   "next_steps": [],
-  "notes": "Verified full pipeline via .agents/scripts/verify-all.py, audited against code-review-audit skill, and updated graphify-out AST knowledge graph."
+  "notes": "Verified full pipeline via .agents/scripts/verify-all.py and updated graphify-out AST knowledge graph."
 }

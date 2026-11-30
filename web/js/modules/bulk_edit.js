@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { API_BASE } from "./api.js";
-import { escapeHtml, getRuleId, showToast } from "./utils.js";
+import { escapeHtml, getRuleId, showToast, compareNatural, compareCategoryKeys } from "./utils.js";
 import { currentRules, lastNetwork, setLastNetwork } from "./state.js";
 import {
     isBulkModeActive,
@@ -69,7 +69,7 @@ export function collectTargetIpIndex(rulesList = currentRules) {
     });
     return Array.from(byIp.values())
         .map(item => ({ ...item, count: item.ruleIds.length, types: Array.from(item.types) }))
-        .sort((a, b) => b.count - a.count || a.ip.localeCompare(b.ip));
+        .sort((a, b) => b.count - a.count || compareNatural(a.ip, b.ip));
 }
 
 export function refreshBulkSelectionBar() {
@@ -137,11 +137,7 @@ export function refreshBulkSelectionBar() {
             const key = c || "__uncategorized__";
             cats.set(key, (cats.get(key) || 0) + 1);
         });
-        const sortedCats = Array.from(cats.keys()).sort((a, b) => {
-            if (a === "__uncategorized__") return 1;
-            if (b === "__uncategorized__") return -1;
-            return a.localeCompare(b);
-        });
+        const sortedCats = Array.from(cats.keys()).sort(compareCategoryKeys);
         catSelect.innerHTML = `<option value="">${escapeHtml(t("bulk.select_by_cat", {}, "Select by Category..."))}</option>` +
             sortedCats.map(k => {
                 const lbl = k === "__uncategorized__" ? t("rules.uncategorized", {}, "Uncategorized") : k;

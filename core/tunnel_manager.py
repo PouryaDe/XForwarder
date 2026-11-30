@@ -241,7 +241,7 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
         raw_encap = raw.get("encap")
         if isinstance(raw_encap, bool):
             return False, "ESP-Direct encap must be 'yes' or 'no'", {}
-        encap = "yes" if raw_encap is None or raw_encap == "" else str(raw_encap).strip().lower()
+        encap = "no" if raw_encap is None or raw_encap == "" else str(raw_encap).strip().lower()
         if encap not in ("yes", "no"):
             return False, "ESP-Direct encap must be 'yes' or 'no'", {}
         psk = str(raw.get("psk", "") or "").strip() or secrets.token_hex(32)
@@ -290,7 +290,7 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
         if ls and rs:
             args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
     elif proto == "esp_direct":
-        args.extend(["--mode", cfg.get("mode", "xforwarder"), "--encap", cfg.get("encap", "yes"), "--psk", cfg["psk"]])
+        args.extend(["--mode", cfg.get("mode", "xforwarder"), "--encap", cfg.get("encap", "no"), "--psk", cfg["psk"]])
     elif proto == "tcp_tun":
         args.extend([
             "--port", str(cfg["port"]), "--streams", str(cfg["streams"]),

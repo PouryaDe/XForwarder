@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { API_BASE } from "./api.js";
-import { formatBytes, showToast, escapeHtml, askConfirm } from "./utils.js";
+import { formatBytes, showToast, escapeHtml, askConfirm, compareNatural } from "./utils.js";
 import { currentRules, lastRuntime, lastTrafficData } from "./state.js";
 import { t } from "./i18n.js";
 
@@ -55,7 +55,7 @@ export function populateTrafficEntitySelect(selectedType, selectedId) {
         const tunnelNames = Array.from(new Set(tunnels.map(t => (typeof t === 'string' ? t : t.name)).filter(Boolean)));
         if (tunnelNames.length > 0) {
             tunnelOptgroup.innerHTML = tunnelNames
-                .sort()
+                .sort(compareNatural)
                 .map(name => `<option value="tunnel:${escapeHtml(name)}">Tunnel Interface: ${escapeHtml(name)}</option>`)
                 .join("");
         } else {
