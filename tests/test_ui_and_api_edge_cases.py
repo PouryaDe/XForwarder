@@ -696,7 +696,8 @@ class TestUIAndAPIEdgeCases(unittest.TestCase):
         # CSS has compact stack, 3-column engines strip, and adaptive tunnel grid
         self.assertIn(".topology-engines-grid", css)
         self.assertIn("grid-template-columns: repeat(3, minmax(0, 1fr))", css)
-        self.assertIn("grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr))", css)
+        self.assertIn("grid-template-columns: repeat(auto-fill, minmax(min(100%, 305px), 1fr))", css)
+        self.assertIn(".tunnel-grid.is-single", css)
         self.assertIn(".engine-item", css)
 
     def test_validate_rule_haproxy_requires_ipv6(self):

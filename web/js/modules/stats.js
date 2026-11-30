@@ -2,7 +2,7 @@
 // XForwarder Web UI - Host Telemetry & Topology Renderer (Native ES Module)
 // ============================================================================
 
-import { formatBytes, formatTrafficMB, formatEngineVersion, formatLoss50Badge, escapeHtml, showToast, getRuleId, copyText } from "./utils.js";
+import { formatBytes, formatTrafficMB, formatEngineVersion, formatLoss50Badge, escapeHtml, showToast, getRuleId, copyText, compareNatural } from "./utils.js";
 import { lastTrafficData, lastLatestLoss, lastRuntime, currentRules } from "./state.js";
 import { t } from "./i18n.js";
 
@@ -756,13 +756,13 @@ export function renderNetworkTopology(network) {
         "lo", "gre0", "gretap0", "erspan0", "tunl0", "sit0",
         "ip6tnl0", "ip6gre0", "ip6erspan0", "dummy0", "teql0"
     ]);
-    const tunnels = rawTunnels.filter(t => {
-        if (!t || !t.name) return false;
-        const name = String(t.name).toLowerCase().trim();
+    const tunnels = rawTunnels.filter(tun => {
+        if (!tun || !tun.name) return false;
+        const name = String(tun.name).toLowerCase().trim();
         if (ignoredIfaces.has(name)) return false;
         if (name.startsWith("veth") || name.startsWith("docker") || name.startsWith("br-") || name.startsWith("virbr")) return false;
         return true;
-    });
+    }).sort((a, b) => compareNatural(a.name, b.name));
 
     const netActiveTunnelsBadge = document.getElementById("netActiveTunnelsBadge");
     if (netActiveTunnelsBadge) {
@@ -771,6 +771,7 @@ export function renderNetworkTopology(network) {
     }
 
     if (tunnelGrid) {
+        tunnelGrid.classList.toggle("is-single", tunnels.length === 1);
         if (tunnels.length === 0) {
             tunnelGrid.innerHTML = `
                 <div class="tunnel-empty-box">
@@ -784,15 +785,15 @@ export function renderNetworkTopology(network) {
                 </div>
             `;
         } else {
-            tunnelGrid.innerHTML = tunnels.map(t => {
-                const isUp = t.state === "UP";
+            tunnelGrid.innerHTML = tunnels.map(tun => {
+                const isUp = tun.state === "UP";
                 let pingClass = "lat-down";
                 let pingText = "Interface Down";
                 if (isUp) {
-                    if (t.reachable && t.latency_ms !== null && t.latency_ms > 0) {
-                        pingClass = t.latency_ms < 60 ? "lat-good" : (t.latency_ms < 150 ? "lat-mid" : "lat-high");
-                        pingText = `${t.latency_ms} ms`;
-                    } else if (t.target_to_ping) {
+                    if (tun.reachable && tun.latency_ms !== null && tun.latency_ms > 0) {
+                        pingClass = tun.latency_ms < 60 ? "lat-good" : (tun.latency_ms < 150 ? "lat-mid" : "lat-high");
+                        pingText = `${tun.latency_ms} ms`;
+                    } else if (tun.target_to_ping) {
                         pingClass = "lat-unreachable";
                         pingText = "Unreachable";
                     } else {
@@ -801,7 +802,7 @@ export function renderNetworkTopology(network) {
                     }
                 }
 
-                const tName = String(t.name || "");
+                const tName = String(tun.name || "");
                 const encodedTName = encodeURIComponent(tName).replace(/'/g, "%27");
                 const tTraffic = (lastTrafficData && lastTrafficData.tunnels) ? lastTrafficData.tunnels[tName] : null;
                 const tTrafficHtml = tTraffic ? `
@@ -823,33 +824,44 @@ export function renderNetworkTopology(network) {
                     </div>
                 ` : '';
 
-                const localIpClean = String(t.ip || "").split("/")[0].trim();
-                const peerIpClean = String(t.peer_ip || "").split("/")[0].trim();
-                const tunnelLossBadge = _renderTunnelLossBadge(t, isUp);
+                const localIpClean = String(tun.ip || "").split("/")[0].trim();
+                const peerIpClean = String(tun.peer_ip || "").split("/")[0].trim();
+                const remoteIpClean = String(tun.remote_ip || "").trim();
+                const remoteLabelClean = String(tun.remote_label || "").trim();
+                const tunnelLossBadge = _renderTunnelLossBadge(tun, isUp);
                 const copySvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
                 return `
                     <div class="tunnel-card ${isUp ? 'is-up' : 'is-down'}">
                         <div class="tunnel-card-top">
                             <div class="tunnel-title-row">
-                                <span class="tunnel-name">${escapeHtml(t.name)}</span>
-                                <span class="tunnel-type-tag">${escapeHtml(t.type)}</span>
+                                <span class="tunnel-name">${escapeHtml(tun.name)}</span>
+                                <span class="tunnel-type-tag">${escapeHtml(tun.type)}</span>
                             </div>
-                            <span class="tunnel-status-pill ${isUp ? 'pill-online' : 'pill-offline'}"><span class="pill-dot"></span><span>${escapeHtml(t.state)}</span></span>
+                            <span class="tunnel-status-pill ${isUp ? 'pill-online' : 'pill-offline'}"><span class="pill-dot"></span><span>${escapeHtml(tun.state)}</span></span>
                         </div>
                         <div class="tunnel-body">
                             <div class="tunnel-ip-row">
                                 <span class="tunnel-label">Local</span>
                                 <span class="tunnel-val-wrap">
-                                    <span class="tunnel-val">${escapeHtml(t.ip)}</span>
+                                    <span class="tunnel-val">${escapeHtml(tun.ip)}</span>
                                     ${localIpClean && localIpClean !== "-" ? `<button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(localIpClean)}'), this)" title="Copy ${escapeHtml(localIpClean)}">${copySvg}</button>` : ""}
                                 </span>
                             </div>
-                            ${t.peer_ip ? `
+                            ${tun.peer_ip ? `
                             <div class="tunnel-ip-row">
                                 <span class="tunnel-label">Peer</span>
                                 <span class="tunnel-val-wrap">
-                                    <span class="tunnel-val text-cyan">${escapeHtml(t.peer_ip)}</span>
+                                    <span class="tunnel-val text-cyan">${escapeHtml(tun.peer_ip)}</span>
                                     ${peerIpClean && peerIpClean !== "-" ? `<button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(peerIpClean)}'), this)" title="Copy ${escapeHtml(peerIpClean)}">${copySvg}</button>` : ""}
+                                </span>
+                            </div>` : ""}
+                            ${remoteIpClean ? `
+                            <div class="tunnel-ip-row tunnel-remote-row">
+                                <span class="tunnel-label">${escapeHtml(t("overview.tunnel_remote", {}, "Server"))}</span>
+                                <span class="tunnel-val-wrap">
+                                    ${remoteLabelClean ? `<span class="tunnel-remote-name" title="${escapeHtml(remoteLabelClean)}">${escapeHtml(remoteLabelClean)}</span>` : ""}
+                                    <span class="tunnel-val">${escapeHtml(remoteIpClean)}</span>
+                                    <button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(remoteIpClean)}'), this)" title="Copy ${escapeHtml(remoteIpClean)}">${copySvg}</button>
                                 </span>
                             </div>` : ""}
                         </div>
@@ -862,7 +874,7 @@ export function renderNetworkTopology(network) {
                                 </div>
                                 ${tunnelLossBadge}
                             </div>
-                            <span class="tunnel-mtu-tag">MTU ${t.mtu || 1500}</span>
+                            <span class="tunnel-mtu-tag">MTU ${tun.mtu || 1500}</span>
                         </div>
                     </div>
                 `;

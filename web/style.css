@@ -2926,17 +2926,22 @@ input:-webkit-autofill:active {
 .tunnel-grid {
     margin-top: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
-    gap: 10px;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 305px), 1fr));
+    gap: 12px;
+}
+
+.tunnel-grid.is-single {
+    grid-template-columns: minmax(min(100%, 310px), 410px);
 }
 
 .tunnel-card {
     display: flex;
     flex-direction: column;
+    min-width: 0;
     background: var(--raise-2);
     border: 1px solid var(--line);
     border-radius: 12px;
-    padding: 11px 13px;
+    padding: 12px 14px;
     transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
 
@@ -2957,6 +2962,8 @@ input:-webkit-autofill:active {
     display: flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
+    flex-wrap: wrap;
 }
 
 .tunnel-name {
@@ -2979,6 +2986,10 @@ input:-webkit-autofill:active {
     color: var(--accent-text);
     border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
     line-height: 1;
+    white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
     text-box-trim: trim-both;
     text-box-edge: cap alphabetic;
 }
@@ -3093,12 +3104,28 @@ input:-webkit-autofill:active {
     align-items: center;
     gap: 6px;
     direction: ltr;
+    min-width: 0;
+}
+
+.tunnel-remote-name {
+    font-size: 0.69rem;
+    font-weight: 600;
+    color: var(--accent-text);
+    background: var(--accent-wash);
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+    padding: 1px 6px;
+    border-radius: 5px;
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .tunnel-card-footer {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
     margin-top: auto;
     padding-top: 8px;

@@ -1,12 +1,13 @@
 {
-  "last_updated": "2026-12-01T02:17:00+03:30",
-  "active_task": "Smooth Loading & Exit/Enter Animations for Tunnels & Nodes",
+  "last_updated": "2026-12-01T02:25:00+03:30",
+  "active_task": "Responsive Tunnel Topology Grid & Remote Endpoint IP Display",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Added modal shimmer bar (.modal-card.is-loading with overflow-x: hidden), wizard step spinner (.wiz-step-spinner), and button spinner sizing/contrast across dark & light themes",
-    "Added non-clipping .is-busy, .is-pending-delete, .is-deleting, .is-deleting-wire, and wire-safe .n8n-node.xfwd-enter-pop animations across Cards and Canvas views",
-    "Guarded pollTunnelDeploymentJob against closed modal state and added test_tunnels_and_nodes_loading_and_exit_animations"
+    "Added _discover_tunnel_remote_endpoints in core/system_info.py (CLI scripts, swanctl, tcptun units, ip -j -d link, ip -j xfrm state, and registered node label enrichment)",
+    "Updated #tunnelGrid in web/js/modules/stats.js with compareNatural sorting, is-single toggle, and remote Server IP/label row (without shadowing i18n t)",
+    "Updated .tunnel-grid (auto-fill minmax 305px) and .tunnel-grid.is-single (max 410px) + pill/footer polish across components.css and style.css",
+    "Added EN/FA overview.tunnel_remote keys in i18n.js and unit tests in tests/test_network_interfaces.py"
   ],
   "next_steps": [],
   "notes": "Verified full pipeline via .agents/scripts/verify-all.py and updated graphify-out AST knowledge graph."

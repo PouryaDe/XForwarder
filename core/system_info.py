@@ -6,14 +6,16 @@ and network interface & tunnel topology discovery.
 """
 
 import os
+import re
 import sys
+import glob
 import json
 import time
 import socket
 import shutil
 import threading
 import subprocess
-from typing import Dict, Any, Tuple, Optional, List
+from typing import Dict, Any, Tuple, Optional, List, Set
 
 from core.config_manager import load_config
 
@@ -464,6 +466,165 @@ def invalidate_network_cache() -> None:
         _NET_CACHE["expires"] = 0
 
 
+_REMOTE_REAL_RE = re.compile(r'^\s*REMOTE_REAL\s*=\s*["\']?([^"\'\s#]+)', re.MULTILINE)
+_TCPTUN_IFNAME_RE = re.compile(r'^\s*IFNAME\s*=\s*["\']?([^"\'\s#]+)', re.MULTILINE)
+_SWAN_REMOTE_RE = re.compile(r'^\s*remote_addrs\s*=\s*([^\s#,]+)', re.MULTILINE)
+_UNIT_IFNAME_RE = re.compile(r'--ifname(?:=|\s+)([^\s\'"]+)')
+_UNIT_REMOTE_RE = re.compile(r'--remote(?:=|\s+)([^\s\'"]+)')
+
+
+def _read_text_quiet(path: str) -> str:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read(65536)
+    except Exception:
+        return ""
+
+
+def _discover_tunnel_remote_endpoints(
+    tunnel_names: List[str],
+    local_wan_ips: Set[str],
+    up_bin_dir: str = "/usr/local/bin",
+    tcptun_dir: str = "/etc/tcptun",
+    swan_dir: str = "/etc/swanctl/conf.d",
+    systemd_dir: str = "/etc/systemd/system",
+) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """
+    Discovers the remote underlay server IP for each local tunnel interface using
+    tunnel config scripts, kernel netlink metadata (`ip -j -d link` / `ip -j xfrm`),
+    and registered SSH nodes for friendly server labels.
+    """
+    remote_by_if: Dict[str, str] = {}
+    if not tunnel_names:
+        return remote_by_if, {}
+
+    wanted = set(tunnel_names)
+
+    # 1. Local standalone/panel scripts & configs (fast zero-subprocess lookup)
+    for prefix in ("esp", "gre", "ipip"):
+        for up_path in glob.glob(os.path.join(up_bin_dir, f"{prefix}*-up.sh")):
+            m_id = re.search(rf"/{prefix}(\d+)-up\.sh$", up_path.replace("\\", "/"))
+            if not m_id:
+                continue
+            ifname = f"{prefix}{m_id.group(1)}"
+            if ifname not in wanted or ifname in remote_by_if:
+                continue
+            m_rem = _REMOTE_REAL_RE.search(_read_text_quiet(up_path))
+            if m_rem and m_rem.group(1):
+                remote_by_if[ifname] = m_rem.group(1).strip()
+
+    for tid_cfg in glob.glob(os.path.join(tcptun_dir, "tcptun-*.conf")):
+        m_id = re.search(r"/tcptun-(\d+)\.conf$", tid_cfg.replace("\\", "/"))
+        if not m_id:
+            continue
+        txt = _read_text_quiet(tid_cfg)
+        m_if = _TCPTUN_IFNAME_RE.search(txt)
+        ifname = (m_if.group(1).strip() if m_if else f"tcptun{m_id.group(1)}")
+        if ifname in wanted and ifname not in remote_by_if:
+            m_rem = _REMOTE_REAL_RE.search(txt)
+            if m_rem and m_rem.group(1):
+                remote_by_if[ifname] = m_rem.group(1).strip()
+
+    for swan_cfg in glob.glob(os.path.join(swan_dir, "esp-tun-*.conf")):
+        m_id = re.search(r"/esp-tun-(\d+)\.conf$", swan_cfg.replace("\\", "/"))
+        if not m_id:
+            continue
+        ifname = f"esp{m_id.group(1)}"
+        if ifname in wanted and ifname not in remote_by_if:
+            m_rem = _SWAN_REMOTE_RE.search(_read_text_quiet(swan_cfg))
+            if m_rem and m_rem.group(1):
+                remote_by_if[ifname] = m_rem.group(1).strip()
+
+    for unit_path in glob.glob(os.path.join(systemd_dir, "tcptun*.service")):
+        txt = _read_text_quiet(unit_path)
+        m_rem = _UNIT_REMOTE_RE.search(txt)
+        if not m_rem:
+            continue
+        m_if = _UNIT_IFNAME_RE.search(txt)
+        if m_if:
+            ifname = m_if.group(1).strip()
+        else:
+            m_id = re.search(r"/tcptun(?:-tunnel-|-)?(\d+)\.service$", unit_path.replace("\\", "/"))
+            ifname = f"tcptun{m_id.group(1)}" if m_id else ""
+        if ifname and ifname in wanted and ifname not in remote_by_if:
+            remote_by_if[ifname] = m_rem.group(1).strip()
+
+    # 2. Kernel fallback via ip -j -d link show & ip -j xfrm state show
+    missing = [n for n in tunnel_names if n not in remote_by_if]
+    if missing and sys.platform != "win32":
+        xfrm_if_ids: Dict[int, str] = {}
+        try:
+            proc = subprocess.run(["ip", "-j", "-d", "link", "show"], capture_output=True, text=True, timeout=1.5)
+            if proc.returncode == 0 and proc.stdout.strip():
+                links = json.loads(proc.stdout)
+                if isinstance(links, list):
+                    for lnk in links:
+                        if not isinstance(lnk, dict):
+                            continue
+                        ifname = lnk.get("ifname", "")
+                        if ifname not in wanted or ifname in remote_by_if:
+                            continue
+                        info_data = (lnk.get("linkinfo") or {}).get("info_data") or {}
+                        if not isinstance(info_data, dict):
+                            continue
+                        rem = str(info_data.get("remote") or "").strip()
+                        if rem and rem not in local_wan_ips and rem not in ("0.0.0.0", "::", "any"):
+                            remote_by_if[ifname] = rem
+                        elif info_data.get("if_id") is not None:
+                            try:
+                                xfrm_if_ids[int(info_data["if_id"])] = ifname
+                            except (ValueError, TypeError):
+                                pass
+        except Exception:
+            pass
+
+        if xfrm_if_ids:
+            try:
+                proc = subprocess.run(["ip", "-j", "xfrm", "state", "show"], capture_output=True, text=True, timeout=1.5)
+                if proc.returncode == 0 and proc.stdout.strip():
+                    states = json.loads(proc.stdout)
+                    if isinstance(states, list):
+                        for st in states:
+                            if not isinstance(st, dict):
+                                continue
+                            raw_ifid = st.get("if_id")
+                            if raw_ifid is None:
+                                continue
+                            try:
+                                if_id = int(raw_ifid, 0) if isinstance(raw_ifid, str) else int(raw_ifid)
+                            except (ValueError, TypeError):
+                                continue
+                            ifname = xfrm_if_ids.get(if_id)
+                            if not ifname or ifname in remote_by_if:
+                                continue
+                            saddr = str((st.get("id") or {}).get("saddr") or st.get("src") or "").strip()
+                            daddr = str((st.get("id") or {}).get("daddr") or st.get("dst") or "").strip()
+                            candidate = ""
+                            if daddr and daddr not in local_wan_ips and daddr not in ("0.0.0.0", "::"):
+                                candidate = daddr
+                            elif saddr and saddr not in local_wan_ips and saddr not in ("0.0.0.0", "::"):
+                                candidate = saddr
+                            if candidate:
+                                remote_by_if[ifname] = candidate
+            except Exception:
+                pass
+
+    # 3. Enrich with friendly node label from registered SSH nodes if available
+    label_by_ip: Dict[str, str] = {}
+    if remote_by_if:
+        try:
+            from core.ssh_nodes import load_nodes_store
+            for node in load_nodes_store():
+                host = str(node.get("host") or "").strip().strip("[]")
+                lbl = str(node.get("label") or "").strip()
+                if host and lbl:
+                    label_by_ip[host] = lbl
+        except Exception:
+            pass
+
+    return remote_by_if, label_by_ip
+
+
 def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[str, Any]:
     """
     Discovers all network interfaces, identifying server WAN IPs and all tunnel/virtual interfaces
@@ -651,6 +812,8 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
                 "name": ifname,
                 "ip": local_ip or "No IP assigned",
                 "peer_ip": peer_ip,
+                "remote_ip": "",
+                "remote_label": "",
                 "version": ip_version,
                 "state": "UP" if is_up else "DOWN",
                 "type": friendly_type,
@@ -659,6 +822,17 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
                 "reachable": False,
                 "latency_ms": None
             })
+
+    if tunnel_interfaces:
+        wan_ip_set = {str(s.get("ip") or "").strip() for s in server_ips if s.get("ip")}
+        remote_by_if, label_by_ip = _discover_tunnel_remote_endpoints(
+            [str(t["name"]) for t in tunnel_interfaces if t.get("name")],
+            wan_ip_set,
+        )
+        for t_info in tunnel_interfaces:
+            rem_ip = remote_by_if.get(t_info["name"], "")
+            t_info["remote_ip"] = rem_ip
+            t_info["remote_label"] = label_by_ip.get(rem_ip, "") if rem_ip else ""
 
     # Ping tunnels in parallel (bounded timeout)
     threads = []
