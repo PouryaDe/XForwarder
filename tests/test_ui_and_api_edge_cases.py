@@ -4248,6 +4248,46 @@ process.exit(0);
                     else:
                         os.environ.pop("XFWD_CONFIG_PATH", None)
 
+    def test_http11_keepalive_and_nonblocking_fonts(self):
+        """Verifies HTTP/1.1 Keep-Alive connection reuse, static asset caching, and non-render-blocking Google Fonts."""
+        import http.client
+
+        self.assertEqual(XForwarderWebHandler.protocol_version, "HTTP/1.1")
+        self.assertGreaterEqual(XForwarderWebHandler.timeout, 10)
+
+        with open(os.path.join(REPO_ROOT, "web", "index.html"), "r", encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn('media="print" onload="this.media=\'all\'"', html)
+        self.assertIn("<noscript>", html)
+
+        server = HTTPServer(("127.0.0.1", 0), XForwarderWebHandler)
+        port = server.server_port
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3.0)
+            try:
+                # 1. HTML keeps no-store while reusing Keep-Alive socket
+                conn.request("GET", "/xfwd-admin/", headers={"Accept-Encoding": "gzip"})
+                r1 = conn.getresponse()
+                r1.read()
+                self.assertEqual(r1.status, 200)
+                self.assertIn("no-store", r1.getheader("Cache-Control", ""))
+                sock1 = conn.sock
+
+                # 2. Static CSS/JS reuse the SAME TCP socket and return max-age=300
+                conn.request("GET", "/xfwd-admin/style.css", headers={"Accept-Encoding": "gzip"})
+                r2 = conn.getresponse()
+                r2.read()
+                self.assertEqual(r2.status, 200)
+                self.assertIn("max-age=300", r2.getheader("Cache-Control", ""))
+                self.assertIs(conn.sock, sock1, "Expected HTTP/1.1 Keep-Alive socket reuse")
+            finally:
+                conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -397,6 +397,8 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
     server_instance: 'XForwarderWebServer'
     server_version = "XForwarder-Shield/2.0"
     sys_version = ""
+    protocol_version = "HTTP/1.1"
+    timeout = 15
 
     def apply_security_headers(self, cookie_token: Optional[str] = None, include_cache_control: bool = True):
         """Applies comprehensive OWASP recommended security headers."""
@@ -469,8 +471,11 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
         if if_none_match and if_none_match == etag:
             self.send_response(304)
             self.send_header("ETag", etag)
-            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-            self.send_header("Pragma", "no-cache")
+            if content_type.startswith("text/html"):
+                self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+                self.send_header("Pragma", "no-cache")
+            else:
+                self.send_header("Cache-Control", "public, max-age=300, must-revalidate")
             self.apply_security_headers(include_cache_control=False)
             self.end_headers()
             return
@@ -501,9 +506,12 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("ETag", etag)
-        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-        self.send_header("Pragma", "no-cache")
-        self.send_header("Expires", "0")
+        if content_type.startswith("text/html"):
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("Expires", "0")
+        else:
+            self.send_header("Cache-Control", "public, max-age=300, must-revalidate")
         self.apply_security_headers(include_cache_control=False)
         self.end_headers()
         self.wfile.write(content)
@@ -654,6 +662,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
         if redirect_url:
             self.send_response(302)
             self.send_header("Location", redirect_url)
+            self.send_header("Content-Length", "0")
             self.apply_security_headers()
             self.end_headers()
             return
@@ -2602,6 +2611,7 @@ class XForwarderWebServer:
         XForwarderWebHandler.server_instance = self
         server_address = (self.bind_host, self.port)
         self.httpd = ThreadingHTTPServer(server_address, XForwarderWebHandler)
+        self.httpd.daemon_threads = True
 
         # SSL Configuration if cert and key provided
         if self.ssl_cert and self.ssl_key and os.path.exists(self.ssl_cert) and os.path.exists(self.ssl_key):
