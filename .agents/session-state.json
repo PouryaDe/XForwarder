@@ -1,15 +1,15 @@
 {
-  "last_updated": "2026-11-29T17:21:00+03:30",
-  "active_task": "Fix /secure/tunnels Tunnel Deletion Hang & SPA Routing (v1.13.6)",
+  "last_updated": "2026-12-01T01:00:00+03:30",
+  "active_task": "Automatic Panel Updates Subsystem (v1.14.0)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Added 'tunnels' to VALID_SECTIONS and SECTION_SUFFIX_RE in web/js/modules/api.js to fix API_BASE resolution on /secure/tunnels",
-    "Fixed positional askConfirm calls in web/js/modules/tunnels.js and added defensive object-arg support in web/js/modules/utils.js",
-    "Parallelized tunnel endpoint lifecycle actions, added async job support on POST /api/tunnels/action, skipped wasted sync retries on SSH errors, and prevented background job stalls on exceptions in core/tunnel_manager.py & core/web_server.py",
-    "Hardened cli_*_uninstall in all 4 tunnels/*.sh scripts with bounded timeout 12 systemctl stop + SIGKILL fallback",
-    "Added unit & edge-case tests in tests/test_tunnels_and_nodes.py and bumped synchronized patch version to v1.13.6"
+    "Added auto_update (default True) and auto_update_interval_hours (default 1h; choices 1/6/12/24) to system_update schema with strict validation and backward-compatible migration in core/config_manager.py",
+    "Implemented core/auto_updater.py (AutoUpdateScheduler daemon, atomic state persistence, stale-commit & missing-.commit loop guards, restart reconciliation, and exponential backoff)",
+    "Wired AutoUpdateScheduler into core/engine.py (with SIGUSR1 wakeup) and added GET/POST /api/system/update/auto + version telemetry in core/web_server.py & core/openapi_spec.py",
+    "Added Ovira-themed Auto-Update toggle, interval selector, and live status display in web/index.html, web/js/modules/system.js, web/js/modules/i18n.js, and synchronized web/css/components.css -> web/style.css",
+    "Added comprehensive unit & security tests in tests/test_auto_updater.py and bumped synchronized version to v1.14.0"
   ],
   "next_steps": [],
-  "notes": "Verified full test suite via .agents/scripts/verify-all.py, JS syntax via node --check, and AST knowledge graph via graphify update ."
+  "notes": "Verified full pipeline via .agents/scripts/verify-all.py, audited against code-review-audit skill, and updated graphify-out AST knowledge graph."
 }

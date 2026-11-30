@@ -282,7 +282,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.13.7</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.14.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2009,7 +2009,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.13.7</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.14.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -2022,6 +2022,39 @@
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.last_checked">Last Checked</span>
                                     <span class="update-tile-value" id="valLastChecked" data-i18n="security.never">Never</span>
+                                </div>
+                            </div>
+
+                            <!-- Unattended Automatic Panel Updates -->
+                            <div class="updates-transport-box updates-auto-box" id="autoUpdateBox">
+                                <div class="updates-transport-head">
+                                    <div class="updates-transport-title-group">
+                                        <span class="updates-transport-title" data-i18n="updates.auto_title">Automatic Panel Updates</span>
+                                        <span class="xfwd-info-tip" tabindex="0" data-tip-key="updates.auto_tip" data-tip-pos="top" aria-label="Info">?</span>
+                                        <span class="stat-badge badge-good ltr-mono" id="badgeAutoUpdateStatus" data-i18n="updates.auto_badge_on">Active · Every 1h</span>
+                                    </div>
+                                    <div class="updates-auto-controls">
+                                        <label class="updates-auto-toggle-wrap" for="chkAutoUpdate">
+                                            <span class="updates-auto-toggle-lbl" data-i18n="updates.auto_enable_lbl">Auto-Update</span>
+                                            <span class="dest-switch-control">
+                                                <input type="checkbox" id="chkAutoUpdate" checked="checked" />
+                                                <span class="dest-switch-slider"></span>
+                                            </span>
+                                        </label>
+                                        <div class="updates-auto-interval-wrap">
+                                            <label for="selAutoUpdateInterval" data-i18n="updates.auto_interval_lbl">Check Interval</label>
+                                            <select id="selAutoUpdateInterval" class="form-control">
+                                                <option value="1" selected="selected" data-i18n="updates.interval_1h">Every 1 hour</option>
+                                                <option value="6" data-i18n="updates.interval_6h">Every 6 hours</option>
+                                                <option value="12" data-i18n="updates.interval_12h">Every 12 hours</option>
+                                                <option value="24" data-i18n="updates.interval_24h">Every 24 hours</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="updates-auto-meta">
+                                    <span class="text-secondary" id="valAutoUpdateDesc" data-i18n="updates.auto_desc">Automatically checks GitHub on schedule and installs new releases in the background with atomic config backup.</span>
+                                    <span class="text-muted font-mono ltr-mono" id="valAutoUpdateSchedule"></span>
                                 </div>
                             </div>
 

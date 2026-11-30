@@ -38,7 +38,8 @@ from core.config_manager import (
     _CONFIG_MUTATION_LOCK,
     export_config_data, import_config_data, is_valid_target,
     is_port_in_use_by_external_service, migrate_and_normalize_config,
-    validate_update_transport_config, sanitize_config_for_api,
+    validate_update_transport_config, validate_auto_update_config,
+    normalize_update_transport_config, sanitize_config_for_api,
     CONFIG_PATH, LEGACY_CONFIG_PATH, LOCAL_CONFIG_PATH,
     STATE_FILE_PATH, LEGACY_STATE_FILE_PATH
 )
@@ -153,6 +154,15 @@ except ImportError:
     except ImportError:
         get_latest_metrics_per_target = None
         sanitize_target_host = lambda t: str(t).strip().strip("[]")
+
+try:
+    from core.auto_updater import get_auto_update_status, reset_auto_update_backoff
+except ImportError:
+    try:
+        from auto_updater import get_auto_update_status, reset_auto_update_backoff
+    except ImportError:
+        get_auto_update_status = lambda config=None: {"enabled": True, "interval_hours": 1, "last_status": "idle"}
+        reset_auto_update_backoff = lambda **kwargs: {}
 
 try:
     from core.ssh_nodes import (
@@ -1018,8 +1028,20 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 params = parse_qs(parsed_url.query)
                 force_check = params.get("check", ["0"])[0] in ("1", "true")
                 data = get_full_version_status(force=force_check)
-                data["transport_config"] = load_config().get("system_update", {})
+                cfg = load_config()
+                data["transport_config"] = cfg.get("system_update", {})
+                data["auto_update_state"] = get_auto_update_status(config=cfg)
                 self.send_json(data)
+                return
+            elif subpath == "/api/system/update/auto":
+                cfg = load_config()
+                st = get_auto_update_status(config=cfg)
+                self.send_json({
+                    "ok": True,
+                    "auto_update": st["enabled"],
+                    "auto_update_interval_hours": st["interval_hours"],
+                    "state": st,
+                })
                 return
             elif subpath == "/api/system/update/transports":
                 cfg = load_config()
@@ -2122,25 +2144,67 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "error": str(e)}, 500)
             return
 
+        elif subpath == "/api/system/update/auto":
+            if not _require_scope(self, "admin"):
+                return
+            if not isinstance(body, dict):
+                self.send_json({"ok": False, "error": "Invalid JSON body"}, 400)
+                return
+            with _CONFIG_MUTATION_LOCK:
+                cfg = load_config()
+                ok_v, err_v, clean_su = validate_auto_update_config(body, existing=cfg.get("system_update"))
+                if not ok_v:
+                    self.send_json({"ok": False, "error": err_v}, 400)
+                    return
+                cfg["system_update"] = clean_su
+                if not save_config(cfg):
+                    self.send_json({"ok": False, "error": "Failed to save auto-update settings"}, 500)
+                    return
+                reset_auto_update_backoff(
+                    enabled=clean_su["auto_update"],
+                    interval_hours=clean_su["auto_update_interval_hours"],
+                )
+            notify_engine_wakeup()
+            st = get_auto_update_status(config=cfg)
+            self.send_json({
+                "ok": True,
+                "system_update": clean_su,
+                "auto_update": st["enabled"],
+                "auto_update_interval_hours": st["interval_hours"],
+                "state": st,
+            })
+            return
+
         elif subpath == "/api/system/update/transports":
             if not _require_scope(self, "admin"):
                 return
             if not isinstance(body, dict):
                 self.send_json({"ok": False, "error": "Invalid JSON body"}, 400)
                 return
-            ok_v, err_v, clean_t = validate_update_transport_config(body, require_target=True)
-            if not ok_v:
-                self.send_json({"ok": False, "error": err_v}, 400)
-                return
-            cfg = load_config()
-            cfg["system_update"] = clean_t
-            if not save_config(cfg):
-                self.send_json({"ok": False, "error": "Failed to save update transport configuration"}, 500)
-                return
+            with _CONFIG_MUTATION_LOCK:
+                cfg = load_config()
+                ok_v, err_v, clean_t = validate_update_transport_config(
+                    body, require_target=True, existing=cfg.get("system_update")
+                )
+                if not ok_v:
+                    self.send_json({"ok": False, "error": err_v}, 400)
+                    return
+                cfg["system_update"] = clean_t
+                if not save_config(cfg):
+                    self.send_json({"ok": False, "error": "Failed to save update transport configuration"}, 500)
+                    return
+                reset_auto_update_backoff(
+                    enabled=clean_t.get("auto_update"),
+                    interval_hours=clean_t.get("auto_update_interval_hours"),
+                )
             invalidate_remote_version_cache()
+            notify_engine_wakeup()
             resp_payload: Dict[str, Any] = {"ok": True, "system_update": clean_t}
             if bool(body.get("test", False)):
-                resp_payload["version_status"] = get_full_version_status(force=True)
+                vs = get_full_version_status(force=True)
+                vs["transport_config"] = clean_t
+                vs["auto_update_state"] = get_auto_update_status(config=cfg)
+                resp_payload["version_status"] = vs
             self.send_json(resp_payload)
             return
 
@@ -2151,15 +2215,19 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
             if isinstance(body, dict) and any(
                 k in body for k in ("transport_mode", "tunnel_iface", "proxy_url", "mirror_url")
             ):
-                ok_v, err_v, clean_t = validate_update_transport_config(body, require_target=True)
-                if not ok_v:
-                    self.send_json({"ok": False, "status": "error", "error": err_v}, 400)
-                    return
-                cfg = load_config()
-                cfg["system_update"] = clean_t
-                save_config(cfg)
+                with _CONFIG_MUTATION_LOCK:
+                    cfg = load_config()
+                    ok_v, err_v, clean_t = validate_update_transport_config(
+                        body, require_target=True, existing=cfg.get("system_update")
+                    )
+                    if not ok_v:
+                        self.send_json({"ok": False, "status": "error", "error": err_v}, 400)
+                        return
+                    cfg["system_update"] = clean_t
+                    save_config(cfg)
+                    transport_override = clean_t
                 invalidate_remote_version_cache()
-                transport_override = clean_t
+                notify_engine_wakeup()
 
             ok, msg = start_system_update(transport_override=transport_override)
             if ok:

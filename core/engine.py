@@ -61,6 +61,7 @@ from core.route_quality import (
 try:
     from core.metrics import parse_ping_output, sanitize_target_host, LossMonitorScheduler
     from core.traffic import TrafficCollector, read_haproxy_backend_health
+    from core.auto_updater import AutoUpdateScheduler
 except ImportError:
     from metrics import parse_ping_output, sanitize_target_host, LossMonitorScheduler
     try:
@@ -68,6 +69,10 @@ except ImportError:
     except ImportError:
         TrafficCollector = None
         read_haproxy_backend_health = lambda sock_path=None: {}
+    try:
+        from auto_updater import AutoUpdateScheduler
+    except ImportError:
+        AutoUpdateScheduler = None
 
 PID_FILE_CANDIDATES = [
     "/run/xforwarder/engine.pid",
@@ -106,6 +111,7 @@ class XForwarderEngine:
         self._last_dsr_direct_routes: List[Dict[str, Any]] = []
         self._pid_path: Optional[str] = None
         self._loss_scheduler: Optional[Any] = None
+        self._auto_update_scheduler: Optional[Any] = None
         self._traffic_collector: Optional[Any] = None
         self._last_traffic_cycle: float = 0.0
         self._probe_executor: Optional[ThreadPoolExecutor] = None
@@ -2368,7 +2374,13 @@ class XForwarderEngine:
 
         if hasattr(signal, "SIGUSR1"):
             try:
-                signal.signal(signal.SIGUSR1, lambda sig, frame: self._wake_event.set())
+                def _on_sigusr1(sig, frame):
+                    self._wake_event.set()
+                    sched = getattr(self, "_auto_update_scheduler", None)
+                    if sched:
+                        sched.notify_config_changed()
+
+                signal.signal(signal.SIGUSR1, _on_sigusr1)
             except Exception:
                 pass
 
@@ -2378,11 +2390,17 @@ class XForwarderEngine:
         except Exception:
             pass
 
-        if LossMonitorScheduler and not self._loss_scheduler:
+        if LossMonitorScheduler and not getattr(self, "_loss_scheduler", None):
             self._loss_scheduler = LossMonitorScheduler(
                 config_loader_fn=lambda: (self.load_config() or getattr(self, "config", {}))
             )
             self._loss_scheduler.start()
+
+        if AutoUpdateScheduler and not getattr(self, "_auto_update_scheduler", None):
+            self._auto_update_scheduler = AutoUpdateScheduler(
+                config_loader_fn=lambda: (self.load_config() or getattr(self, "config", {}))
+            )
+            self._auto_update_scheduler.start()
 
         if TrafficCollector and not self._traffic_collector:
             try:
@@ -2475,10 +2493,14 @@ class XForwarderEngine:
                     self._wake_event.wait(timeout=5)
                     self._wake_event.clear()
         finally:
-            if self._loss_scheduler:
+            auto_sched = getattr(self, "_auto_update_scheduler", None)
+            if auto_sched:
+                auto_sched.stop()
+                self._auto_update_scheduler = None
+            if getattr(self, "_loss_scheduler", None):
                 self._loss_scheduler.stop()
                 self._loss_scheduler = None
-            if self._probe_executor:
+            if getattr(self, "_probe_executor", None):
                 try:
                     self._probe_executor.shutdown(wait=False)
                 except Exception:
@@ -2488,7 +2510,11 @@ class XForwarderEngine:
 
     def stop(self) -> None:
         self.running = False
-        if self._loss_scheduler:
+        auto_sched = getattr(self, "_auto_update_scheduler", None)
+        if auto_sched:
+            auto_sched.stop()
+            self._auto_update_scheduler = None
+        if getattr(self, "_loss_scheduler", None):
             self._loss_scheduler.stop()
             self._loss_scheduler = None
         if self._probe_executor:

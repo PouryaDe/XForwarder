@@ -577,6 +577,10 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
                 "get": {"tags": ["Services & System"], "summary": "Discover update transport options (read scope)", "responses": {"200": {"description": "Available transports"}}},
                 "post": {"tags": ["Services & System"], "summary": "Configure update transport mode (admin scope)", "responses": {"200": {"description": "Transport saved"}}},
             },
+            "/api/system/update/auto": {
+                "get": {"tags": ["Services & System"], "summary": "Get automatic update schedule configuration & state (read scope)", "responses": {"200": {"description": "Auto-update state"}}},
+                "post": {"tags": ["Services & System"], "summary": "Enable/disable automatic updates and set hourly interval (admin scope)", "responses": {"200": {"description": "Auto-update settings saved"}}},
+            },
             "/api/system/update": {
                 "post": {"tags": ["Services & System"], "summary": "Trigger asynchronous system update (admin scope)", "responses": {"200": {"description": "Update started"}}}
             },

@@ -5536,6 +5536,62 @@
     flex-wrap: wrap;
 }
 
+.updates-auto-controls {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.updates-auto-toggle-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    cursor: pointer;
+    user-select: none;
+}
+
+.updates-auto-toggle-lbl {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.updates-auto-interval-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.updates-auto-interval-wrap label {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    margin: 0;
+    white-space: nowrap;
+}
+
+.updates-auto-interval-wrap .form-control {
+    min-width: 148px;
+    padding: 6px 10px;
+    font-size: 0.78rem;
+}
+
+.updates-auto-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 0.78rem;
+    line-height: 1.5;
+}
+
+.updates-auto-meta #valAutoUpdateSchedule {
+    font-size: 0.74rem;
+}
+
 .updates-transport-controls {
     display: grid;
     grid-template-columns: minmax(230px, 1fr) minmax(260px, 1.35fr);

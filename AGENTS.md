@@ -18,6 +18,7 @@ XForwarder/
 │   ├── prober.py          # 10-probe ICMP bursts, socket health checks, route/interface isolation
 │   ├── system_info.py     # System telemetry, service status cache, network topology discovery
 │   ├── service_manager.py # Controlled service restarts, async updates, version detection
+│   ├── auto_updater.py    # Unattended hourly auto-update scheduler, restart reconciliation & failure backoff
 │   ├── metrics.py         # 50-probe packet loss engine, 15m SQLite scheduler, target deduplicator & 30d retention
 │   ├── route_quality.py   # Two-tier quality scoring, sliding window, hysteresis, streak confirmation
 │   ├── traffic.py         # Kernel & proxy byte accounting, hourly rollups, SQLite persistence
@@ -57,7 +58,9 @@ XForwarder/
 │   ├── test_load_balancing.py         # NFTables/Nginx LB pools, pruning, targeted conntrack & edge cases
 │   ├── test_api_keys_and_rest_api.py  # Scoped API keys, RESTful CRUD (PUT/PATCH/DELETE/OPTIONS), OpenAPI & docs IP hygiene
 │   ├── test_bulk_edit.py              # Smart multi-port bulk edit (heterogeneous models, DSR conflicts, LB sync & scopes)
-│   └── test_tunnels_and_nodes.py      # Multi-node SSH auth, hardware profiling, CLI tunnel discovery, rollback & REST API v1
+│   ├── test_tunnels_and_nodes.py      # Multi-node SSH auth, hardware profiling, CLI tunnel discovery, rollback & REST API v1
+│   ├── test_system_update_transports.py # Tunnel/proxy/mirror update transport discovery, validation & fallback
+│   └── test_auto_updater.py           # Unattended auto-updater scheduler, anti-loop, backoff & REST API tests
 ├── .agents/               # Antigravity agent configuration (constitution, rules, workflows, skills, scripts)
 │   ├── AGENTS.md          # Master architecture constitution
 │   ├── hooks.json         # Antigravity lifecycle hooks (pre-invocation and stop syntax checks)

@@ -34,6 +34,8 @@ VALID_LB_MODES_NGINX = ("ip_hash", "least_conn", "round_robin", "random")
 MAX_LB_TARGETS = 16
 VALID_UPDATE_TRANSPORT_MODES = ("auto", "direct", "iface", "proxy", "mirror")
 VALID_PROXY_SCHEMES = ("http", "https", "socks5", "socks5h", "socks4")
+VALID_AUTO_UPDATE_INTERVALS = (1, 6, 12, 24)
+DEFAULT_AUTO_UPDATE_INTERVAL_HOURS = 1
 _UNSAFE_URL_CHARS = set(";`$\\\"'<>|&\r\n\t ")
 
 
@@ -42,8 +44,72 @@ def _has_unsafe_url_chars(val: str) -> bool:
     return any(ord(c) < 32 or ord(c) == 127 or c in _UNSAFE_URL_CHARS for c in val)
 
 
-def validate_update_transport_config(raw: Any, require_target: bool = True) -> Tuple[bool, str, Dict[str, str]]:
-    """Validates and normalizes `system_update` transport configuration against injection and malformed URLs."""
+def _parse_strict_bool(val: Any) -> Tuple[bool, Optional[bool]]:
+    """Parses strict boolean values for API validation without accepting arbitrary strings/lists."""
+    if isinstance(val, bool):
+        return True, val
+    if isinstance(val, int) and val in (0, 1):
+        return True, bool(val)
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True, True
+        if low in ("false", "0", "no", "off"):
+            return True, False
+    return False, None
+
+
+def _parse_auto_update_interval(val: Any) -> Tuple[bool, Optional[int]]:
+    """Validates auto_update_interval_hours against allowed choices while rejecting booleans."""
+    if isinstance(val, bool):
+        return False, None
+    try:
+        if isinstance(val, float) and not val.is_integer():
+            return False, None
+        iv = int(val)
+    except (ValueError, TypeError):
+        return False, None
+    if iv not in VALID_AUTO_UPDATE_INTERVALS:
+        return False, None
+    return True, iv
+
+
+def validate_auto_update_config(raw: Any, existing: Optional[Dict[str, Any]] = None) -> Tuple[bool, str, Dict[str, Any]]:
+    """Validates auto_update toggle and interval fields, preserving existing transport settings."""
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        return False, "auto_update configuration must be an object", {}
+
+    base = normalize_update_transport_config(existing)
+    auto_update = base["auto_update"]
+    interval_hours = base["auto_update_interval_hours"]
+
+    if "auto_update" in raw:
+        ok_b, parsed_b = _parse_strict_bool(raw.get("auto_update"))
+        if not ok_b or parsed_b is None:
+            return False, "auto_update must be a boolean", {}
+        auto_update = parsed_b
+
+    if "auto_update_interval_hours" in raw:
+        ok_iv, parsed_iv = _parse_auto_update_interval(raw.get("auto_update_interval_hours"))
+        if not ok_iv or parsed_iv is None:
+            allowed = ", ".join(str(x) for x in VALID_AUTO_UPDATE_INTERVALS)
+            return False, f"auto_update_interval_hours must be one of: {allowed}", {}
+        interval_hours = parsed_iv
+
+    clean = dict(base)
+    clean["auto_update"] = auto_update
+    clean["auto_update_interval_hours"] = interval_hours
+    return True, "", clean
+
+
+def validate_update_transport_config(
+    raw: Any,
+    require_target: bool = True,
+    existing: Optional[Dict[str, Any]] = None
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """Validates and normalizes `system_update` configuration against injection and malformed URLs."""
     if raw is None:
         raw = {}
     if not isinstance(raw, dict):
@@ -94,22 +160,46 @@ def validate_update_transport_config(raw: Any, require_target: bool = True) -> T
     elif require_target and mode == "mirror":
         return False, "mirror_url is required when transport_mode is 'mirror'", {}
 
+    base = normalize_update_transport_config(existing) if isinstance(existing, dict) else {
+        "auto_update": True,
+        "auto_update_interval_hours": DEFAULT_AUTO_UPDATE_INTERVAL_HOURS,
+    }
+    auto_update = bool(base.get("auto_update", True))
+    interval_hours = int(base.get("auto_update_interval_hours", DEFAULT_AUTO_UPDATE_INTERVAL_HOURS))
+
+    if "auto_update" in raw:
+        ok_b, parsed_b = _parse_strict_bool(raw.get("auto_update"))
+        if not ok_b or parsed_b is None:
+            return False, "auto_update must be a boolean", {}
+        auto_update = parsed_b
+
+    if "auto_update_interval_hours" in raw:
+        ok_iv, parsed_iv = _parse_auto_update_interval(raw.get("auto_update_interval_hours"))
+        if not ok_iv or parsed_iv is None:
+            allowed = ", ".join(str(x) for x in VALID_AUTO_UPDATE_INTERVALS)
+            return False, f"auto_update_interval_hours must be one of: {allowed}", {}
+        interval_hours = parsed_iv
+
     clean = {
         "transport_mode": mode,
         "tunnel_iface": tunnel_iface,
         "proxy_url": proxy_url,
         "mirror_url": mirror_url,
+        "auto_update": auto_update,
+        "auto_update_interval_hours": interval_hours,
     }
     return True, "", clean
 
 
-def normalize_update_transport_config(raw: Any) -> Dict[str, str]:
-    """Self-healing normalizer for `system_update` block inside config.json."""
-    default_cfg = {
+def normalize_update_transport_config(raw: Any) -> Dict[str, Any]:
+    """Self-healing normalizer for `system_update` block inside config.json (auto_update enabled by default)."""
+    default_cfg: Dict[str, Any] = {
         "transport_mode": "auto",
         "tunnel_iface": "",
         "proxy_url": "",
         "mirror_url": "",
+        "auto_update": True,
+        "auto_update_interval_hours": DEFAULT_AUTO_UPDATE_INTERVAL_HOURS,
     }
     if not isinstance(raw, dict):
         return default_cfg
@@ -133,11 +223,17 @@ def normalize_update_transport_config(raw: Any) -> Dict[str, str]:
         if not ok_m:
             mirror_url = ""
 
+    auto_update = _coerce_bool(raw.get("auto_update"), True)
+    ok_iv, parsed_iv = _parse_auto_update_interval(raw.get("auto_update_interval_hours"))
+    interval_hours = parsed_iv if (ok_iv and parsed_iv is not None) else DEFAULT_AUTO_UPDATE_INTERVAL_HOURS
+
     return {
         "transport_mode": mode,
         "tunnel_iface": iface,
         "proxy_url": proxy_url,
         "mirror_url": mirror_url,
+        "auto_update": auto_update,
+        "auto_update_interval_hours": interval_hours,
     }
 
 

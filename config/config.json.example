@@ -19,6 +19,14 @@
   "priority_bias_ms": 0,
   "fast_probe_burst": 5,
   "max_primary_latency_ms": 150,
+  "system_update": {
+    "transport_mode": "auto",
+    "tunnel_iface": "",
+    "proxy_url": "",
+    "mirror_url": "",
+    "auto_update": true,
+    "auto_update_interval_hours": 1
+  },
   "web": {
     "bind_host": "0.0.0.0",
     "port": 8090,

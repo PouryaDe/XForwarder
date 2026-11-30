@@ -10,6 +10,8 @@ let updatePollTimer = null;
 let updatePollingActive = false;
 let updateReconnectTries = 0;
 let updateTransportsLoaded = false;
+let autoUpdateSaving = false;
+let lastSyncedAutoConfig = { enabled: true, interval: 1 };
 
 function getSelectedUpdateTransportPayload() {
     const mode = document.getElementById("selUpdateTransportMode")?.value || "auto";
@@ -148,6 +150,119 @@ export async function fetchUpdateTransports(showFeedback = false, preserveInputs
     }
 }
 
+function renderAutoUpdateState(autoState, transportConfig) {
+    const chkAutoUpdate = document.getElementById("chkAutoUpdate");
+    const selAutoInterval = document.getElementById("selAutoUpdateInterval");
+    const badgeAuto = document.getElementById("badgeAutoUpdateStatus");
+    const scheduleEl = document.getElementById("valAutoUpdateSchedule");
+
+    const cfg = transportConfig && typeof transportConfig === "object" ? transportConfig : {};
+    const st = autoState && typeof autoState === "object" ? autoState : {};
+
+    const enabled = st.enabled !== undefined
+        ? Boolean(st.enabled)
+        : (cfg.auto_update !== undefined ? Boolean(cfg.auto_update) : true);
+    const intervalHours = Number(st.interval_hours || cfg.auto_update_interval_hours || 1) || 1;
+    lastSyncedAutoConfig = { enabled, interval: intervalHours };
+
+    if (chkAutoUpdate && !autoUpdateSaving) {
+        chkAutoUpdate.checked = enabled;
+    }
+    if (selAutoInterval) {
+        if (!autoUpdateSaving) {
+            const valStr = String(intervalHours);
+            if (Array.from(selAutoInterval.options).some((o) => o.value === valStr)) {
+                selAutoInterval.value = valStr;
+            }
+        }
+        selAutoInterval.disabled = !enabled || autoUpdateSaving;
+    }
+
+    const lastStatus = String(st.last_status || (enabled ? "idle" : "disabled")).toLowerCase();
+    if (badgeAuto) {
+        if (!enabled) {
+            badgeAuto.className = "stat-badge badge-neutral ltr-mono";
+            badgeAuto.textContent = t("updates.auto_badge_off", {}, "Disabled");
+        } else if (lastStatus === "updating" || lastStatus === "checking") {
+            badgeAuto.className = "stat-badge badge-amber ltr-mono";
+            badgeAuto.textContent = lastStatus === "updating"
+                ? t("updates.auto_badge_updating", {}, "Updating...")
+                : t("updates.auto_badge_checking", {}, "Checking...");
+        } else if (lastStatus === "error") {
+            badgeAuto.className = "stat-badge badge-warn ltr-mono";
+            badgeAuto.textContent = t("updates.auto_badge_error", { hours: intervalHours }, `Retry Pending · ${intervalHours}h`);
+        } else {
+            badgeAuto.className = "stat-badge badge-good ltr-mono";
+            badgeAuto.textContent = t("updates.auto_badge_active", { hours: intervalHours }, `Active · Every ${intervalHours}h`);
+        }
+    }
+
+    if (scheduleEl) {
+        if (!enabled) {
+            scheduleEl.textContent = t("updates.auto_sched_off", {}, "Automatic background checks paused");
+            scheduleEl.title = "";
+            return;
+        }
+        const parts = [];
+        if (st.last_check_at && Number(st.last_check_at) > 0) {
+            parts.push(`${t("updates.auto_last_chk", {}, "Last check")}: ${new Date(Number(st.last_check_at) * 1000).toLocaleTimeString()}`);
+        }
+        if (st.next_check_at && Number(st.next_check_at) > 0) {
+            parts.push(`${t("updates.auto_next_chk", {}, "Next check")}: ${new Date(Number(st.next_check_at) * 1000).toLocaleTimeString()}`);
+        }
+        if (lastStatus === "updated" && st.last_applied_commit) {
+            parts.push(`${t("updates.auto_last_ok", {}, "Auto-updated")}: #${st.last_applied_commit}`);
+        } else if (lastStatus === "error" && st.last_error) {
+            parts.push(`${t("updates.auto_err_prefix", {}, "Last error")}: ${String(st.last_error).slice(0, 60)}`);
+        }
+        scheduleEl.textContent = parts.join(" · ") || t("updates.auto_sched_pending", {}, "Scheduled after startup grace");
+        scheduleEl.title = st.last_error ? String(st.last_error) : "";
+    }
+}
+
+async function saveAutoUpdatePreferences(prevEnabled, prevInterval) {
+    const chkAutoUpdate = document.getElementById("chkAutoUpdate");
+    const selAutoInterval = document.getElementById("selAutoUpdateInterval");
+    if (!chkAutoUpdate || !selAutoInterval || autoUpdateSaving) return;
+
+    const auto_update = Boolean(chkAutoUpdate.checked);
+    const auto_update_interval_hours = Number(selAutoInterval.value || 1) || 1;
+
+    autoUpdateSaving = true;
+    chkAutoUpdate.disabled = true;
+    selAutoInterval.disabled = true;
+    try {
+        const res = await fetch(`${API_BASE}/system/update/auto`, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify({ auto_update, auto_update_interval_hours })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        autoUpdateSaving = false;
+        renderAutoUpdateState(data.state, data.system_update);
+        if (auto_update) {
+            showToast(
+                t("updates.auto_saved_on", { hours: auto_update_interval_hours }, `Auto-update enabled (every ${auto_update_interval_hours}h)`),
+                "success"
+            );
+        } else {
+            showToast(t("updates.auto_saved_off", {}, "Automatic updates disabled"), "info");
+        }
+    } catch (err) {
+        chkAutoUpdate.checked = prevEnabled;
+        selAutoInterval.value = String(prevInterval);
+        showToast(t("updates.auto_save_err", { error: err.message }, `Failed to save auto-update settings: ${err.message}`), "error");
+    } finally {
+        autoUpdateSaving = false;
+        chkAutoUpdate.disabled = false;
+        selAutoInterval.disabled = !chkAutoUpdate.checked;
+    }
+}
+
 export function initSystemUpdateManager() {
     const btnCheckUpdates = document.getElementById("btnCheckUpdates");
     const btnTriggerUpdate = document.getElementById("btnTriggerUpdate");
@@ -158,6 +273,18 @@ export function initSystemUpdateManager() {
     const selUpdateTransportMode = document.getElementById("selUpdateTransportMode");
     const btnScanUpdateTunnels = document.getElementById("btnScanUpdateTunnels");
     const btnSaveUpdateTransport = document.getElementById("btnSaveUpdateTransport");
+    const chkAutoUpdate = document.getElementById("chkAutoUpdate");
+    const selAutoUpdateInterval = document.getElementById("selAutoUpdateInterval");
+
+    if (chkAutoUpdate && selAutoUpdateInterval) {
+        chkAutoUpdate.addEventListener("change", () => {
+            saveAutoUpdatePreferences(lastSyncedAutoConfig.enabled, lastSyncedAutoConfig.interval);
+        });
+
+        selAutoUpdateInterval.addEventListener("change", () => {
+            saveAutoUpdatePreferences(lastSyncedAutoConfig.enabled, lastSyncedAutoConfig.interval);
+        });
+    }
 
     if (selUpdateTransportMode) {
         selUpdateTransportMode.addEventListener("change", syncUpdateTransportVisibility);
@@ -288,6 +415,9 @@ function renderVersionStatusData(data) {
 
     if (valInstalledVersion && data.current_version) {
         valInstalledVersion.textContent = `v${data.current_version}`;
+    }
+    if (data.auto_update_state || data.transport_config) {
+        renderAutoUpdateState(data.auto_update_state, data.transport_config);
     }
     const brandVersionBadge = document.getElementById("brandVersionBadge");
     if (brandVersionBadge && data.current_version) {
