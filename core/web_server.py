@@ -1150,7 +1150,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
         payload["id"] = rule_id
 
         if create_only and any(r.get("id") == rule_id for r in rules if isinstance(r, dict)):
-            self.send_json({"ok": False, "error": f"Rule '{rule_id}' already exists"}, 409)
+            self.send_json({"ok": False, "error": f"Port {rule_label} already exists (rule '{rule_id}')"}, 409)
             return
 
         new_start, new_end, _ = get_rule_port_bounds(payload)

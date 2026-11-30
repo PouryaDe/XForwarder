@@ -3783,6 +3783,403 @@ stream {
                 else:
                     os.environ.pop("XFWD_CONFIG_PATH", None)
 
+    def test_rule_clone_and_duplicate_port_guard(self):
+        """Verifies rule Clone buttons, pre-populated create modal, duplicate-port rejection, and POST /api/rules vs PUT /api/rules/{id}."""
+        import shutil
+        import subprocess
+        from core.auth import generate_api_key
+
+        rules_js_path = os.path.join(REPO_ROOT, "web", "js", "modules", "rules.js")
+        modal_js_path = os.path.join(REPO_ROOT, "web", "js", "modules", "rule_modal.js")
+        app_js_path = os.path.join(REPO_ROOT, "web", "app.js")
+        with open(rules_js_path, "r", encoding="utf-8") as f:
+            rules_js = f.read()
+        with open(modal_js_path, "r", encoding="utf-8") as f:
+            modal_js = f.read()
+        with open(app_js_path, "r", encoding="utf-8") as f:
+            app_js = f.read()
+
+        # 1. Card & List views expose Clone button wired to openCloneRuleModal
+        self.assertEqual(rules_js.count("openCloneRuleModal(decodeURIComponent"), 2)
+        self.assertIn("btn-rule-clone", rules_js)
+        self.assertIn("window.openCloneRuleModal = openCloneRuleModal", app_js)
+        self.assertIn("export function openCloneRuleModal", modal_js)
+        self.assertIn("export function findConflictingInboundRule", modal_js)
+
+        # 2. Node.js functional verification of findConflictingInboundRule + openCloneRuleModal + submit guard
+        node_bin = shutil.which("node")
+        if node_bin:
+            modal_url = "file:///" + modal_js_path.replace("\\", "/")
+            state_url = "file:///" + os.path.join(REPO_ROOT, "web", "js", "modules", "state.js").replace("\\", "/")
+            node_script = """
+import assert from "node:assert/strict";
+
+const elements = new Map();
+const fetchCalls = [];
+const toastCalls = [];
+
+const priorityBoxes = [];
+function syncMockBoxesFromRule(rule) {
+    priorityBoxes.length = 0;
+    (rule.destinations || []).forEach(d => {
+        const sub = {
+            ".dest-type": { value: d.type || "haproxy" },
+            ".dest-target": { value: d.target || "" },
+            ".dest-port": { value: d.port !== undefined && d.port !== null ? String(d.port) : "", dataset: {} },
+            ".dest-enabled-check": { checked: d.enabled !== false },
+            ".dest-proxy-proto": { checked: Boolean(d.proxy_protocol) },
+            ".dest-is-relay": { checked: Boolean(d.is_relay) },
+            ".dest-comment": { value: d.comment || "" },
+            ".dest-lb-enabled": { checked: Boolean(d.lb_enabled) }
+        };
+        priorityBoxes.push({
+            querySelector: (s) => sub[s] || null,
+            querySelectorAll: () => [],
+            _sub: sub
+        });
+    });
+}
+
+function makeEl(id, initial = {}) {
+    const listeners = {};
+    const el = {
+        id,
+        value: "",
+        innerText: "",
+        innerHTML: "",
+        disabled: false,
+        checked: false,
+        style: {},
+        dataset: {},
+        classList: {
+            _set: new Set(),
+            add(c) { this._set.add(c); },
+            remove(c) { this._set.delete(c); },
+            contains(c) { return this._set.has(c); }
+        },
+        listeners,
+        addEventListener(type, fn) {
+            if (!listeners[type]) listeners[type] = [];
+            listeners[type].push(fn);
+        },
+        dispatchEvent(ev) {
+            (listeners[ev.type] || []).forEach(fn => fn(ev));
+        },
+        hasAttribute(k) { return Boolean(this._attrs && k in this._attrs); },
+        getAttribute(k) { return (this._attrs && k in this._attrs) ? this._attrs[k] : null; },
+        setAttribute(k, v) { if (!this._attrs) this._attrs = {}; this._attrs[k] = String(v); },
+        removeAttribute(k) { if (this._attrs) delete this._attrs[k]; },
+        focusCalled: false,
+        selectCalled: false,
+        focus() { this.focusCalled = true; },
+        select() { this.selectCalled = true; },
+        reset() {
+            ["editRuleId", "ruleId", "formPort", "formName", "formProto", "formCategory",
+             "activePriority", "forceOverride", "ruleCreatedAt", "formExcludedPorts"].forEach(k => {
+                if (elements.has(k)) elements.get(k).value = "";
+            });
+        },
+        querySelector() { return null; },
+        querySelectorAll(sel) {
+            if (id === "destinationsContainer" && sel === ".priority-box") return priorityBoxes;
+            return [];
+        },
+        appendChild() {},
+        remove() {},
+        ...initial
+    };
+    elements.set(id, el);
+    return el;
+}
+
+const formEl = makeEl("ruleForm");
+const modalEl = makeEl("ruleModal");
+makeEl("modalTitle");
+makeEl("editRuleId");
+makeEl("formPort");
+makeEl("formName");
+makeEl("formProto", { value: "both" });
+makeEl("formCategory");
+makeEl("activePriority", { value: "1" });
+makeEl("forceOverride", { value: "0" });
+makeEl("ruleCreatedAt");
+makeEl("formExcludedPorts");
+makeEl("excludedTagChips");
+makeEl("excludedTagText");
+makeEl("excludedTagEditor");
+makeEl("destinationsContainer");
+makeEl("btnSaveRule");
+makeEl("categoryDatalist");
+makeEl("toastContainer");
+
+function documentQueryAll(sel) {
+    if (sel === "#destinationsContainer .dest-port") {
+        return priorityBoxes.map(b => b.querySelector(".dest-port")).filter(Boolean);
+    }
+    return [];
+}
+
+globalThis.window = {
+    location: { pathname: "/xfwd-admin/", search: "" },
+    addEventListener() {},
+    localStorage: { getItem: () => null, setItem: () => {} }
+};
+globalThis.localStorage = globalThis.window.localStorage;
+globalThis.fetch = async (url, opts) => {
+    fetchCalls.push({ url, opts });
+    return {
+        ok: true,
+        status: 201,
+        json: async () => ({ ok: true })
+    };
+};
+globalThis.document = {
+    readyState: "complete",
+    documentElement: { setAttribute() {}, getAttribute() { return "en"; } },
+    body: { appendChild() {} },
+    getElementById: (id) => elements.get(id) || null,
+    querySelector: (sel) => (sel && sel.startsWith("#") ? elements.get(sel.slice(1)) || null : null),
+    querySelectorAll: documentQueryAll,
+    createElement: (tag) => {
+        const node = makeEl("_anon_" + tag + "_" + Math.random());
+        if (tag === "div" && node.className === undefined) node.className = "";
+        Object.defineProperty(node, "innerText", {
+            set(v) {
+                if (typeof v === "string" && v.length > 0 && node.className && node.className.includes("toast")) {
+                    toastCalls.push({ className: node.className, text: v });
+                }
+            },
+            get() { return ""; }
+        });
+        return node;
+    },
+    addEventListener() {}
+};
+
+const stateMod = await import(""" + json.dumps(state_url) + """);
+const modalMod = await import(""" + json.dumps(modal_url) + """);
+
+const sampleRules = [
+    {
+        id: "rule-443",
+        port: 443,
+        protocol: "tcp",
+        name: "Port 443",
+        category: "VIP",
+        created_at: 1700000000,
+        active_priority: 2,
+        force_override: 1,
+        destinations: [
+            { priority: 1, type: "haproxy", target: "203.0.113.10", port: 443, comment: "Primary", enabled: true },
+            { priority: 2, type: "nftables", target: "10.87.1.2", port: 443, tunnel_iface: "esp1", comment: "Backup", enabled: true }
+        ]
+    },
+    {
+        id: "legacy-haproxy-8000-8010",
+        port: 8000,
+        port_range: "8000-8010",
+        protocol: "both",
+        name: "Gaming Range",
+        destinations: [{ priority: 1, type: "nftables", target: "10.87.1.2", port_range: "8000-8010", enabled: true }]
+    },
+    {
+        id: "rule-excl-22-443-8090",
+        port: 1,
+        port_range: "1-65535",
+        excluded_ports: [22, 443, 8090],
+        protocol: "both",
+        destinations: [{ priority: 1, type: "nftables", target: "10.87.1.2", port: 1, enabled: true }]
+    }
+];
+stateMod.setCurrentRules(sampleRules);
+
+// A. Overlap & duplicate detection unit checks
+assert.equal(modalMod.findConflictingInboundRule({ start: 443, end: 443 }, [], sampleRules, null)?.id, "rule-443");
+assert.equal(modalMod.findConflictingInboundRule({ start: 443, end: 443 }, [], sampleRules, "rule-443")?.id, "rule-excl-22-443-8090" ? undefined : undefined);
+// Explicitly check against single + excl rules:
+const rulesNoWildcard = sampleRules.slice(0, 2);
+assert.equal(modalMod.findConflictingInboundRule({ start: 443, end: 443 }, [], rulesNoWildcard, null)?.id, "rule-443");
+assert.equal(modalMod.findConflictingInboundRule({ start: 443, end: 443 }, [], rulesNoWildcard, "rule-443"), null);
+assert.equal(modalMod.findConflictingInboundRule({ start: 8005, end: 8005 }, [], rulesNoWildcard, null)?.id, "legacy-haproxy-8000-8010");
+assert.equal(modalMod.findConflictingInboundRule({ start: 8008, end: 8020, rangeStr: "8008-8020" }, [], rulesNoWildcard, null)?.id, "legacy-haproxy-8000-8010");
+assert.equal(modalMod.findConflictingInboundRule({ start: 9000, end: 9010, rangeStr: "9000-9010" }, [], rulesNoWildcard, null), null);
+// Excluded rule allows dedicated rule on excluded port (443), blocks non-excluded port (555):
+const onlyExclRule = [sampleRules[2]];
+assert.equal(modalMod.findConflictingInboundRule({ start: 443, end: 443 }, [], onlyExclRule, null), null);
+assert.equal(modalMod.findConflictingInboundRule({ start: 555, end: 555 }, [], onlyExclRule, null)?.id, "rule-excl-22-443-8090");
+
+// B. Bind rule modal submit handler and verify Clone -> reject duplicate -> change port -> POST /api/rules
+stateMod.setLastNetwork({ primary_interface: "eth0", interfaces: ["eth0"], tunnels: [], server_ips: [] });
+stateMod.setCurrentRules(rulesNoWildcard);
+modalMod.initRuleModal(() => {});
+modalMod.openCloneRuleModal("rule-443");
+syncMockBoxesFromRule(rulesNoWildcard[0]);
+
+assert.equal(modalEl.classList.contains("show"), true);
+assert.equal(elements.get("editRuleId").value, "");
+assert.equal(elements.get("ruleCreatedAt").value, "");
+assert.equal(elements.get("activePriority").value, "1");
+assert.equal(elements.get("forceOverride").value, "0");
+assert.equal(elements.get("formPort").value, "443");
+assert.equal(elements.get("formProto").value, "tcp");
+assert.equal(elements.get("formCategory").value, "VIP");
+assert.equal(elements.get("formName").value, "Port 443");
+assert.ok(elements.get("modalTitle").innerText.includes("Clone"));
+
+// Submitting cloned rule without changing port 443 must fail client-side with ZERO rule save API calls
+const ruleSaves = () => fetchCalls.filter(c => !c.url.endsWith("/network"));
+await (async () => {
+    const handlers = formEl.listeners.submit || [];
+    for (const h of handlers) {
+        await h({ preventDefault() {} });
+    }
+})();
+assert.equal(ruleSaves().length, 0, "Duplicate cloned port 443 must not call API");
+
+// Now change port to 8443 -> auto-updates auto-named 'Port 443' -> 'Port 8443' and auto-synced dest ports -> 8443
+elements.get("formPort").value = "8443";
+elements.get("formPort").dispatchEvent({ type: "input" });
+assert.equal(elements.get("formName").value, "Port 8443");
+assert.equal(priorityBoxes[0].querySelector(".dest-port").value, "8443");
+
+await (async () => {
+    const handlers = formEl.listeners.submit || [];
+    for (const h of handlers) {
+        await h({ preventDefault() {} });
+    }
+})();
+assert.equal(ruleSaves().length, 1);
+assert.equal(ruleSaves()[0].url, "/xfwd-admin/api/rules");
+assert.equal(ruleSaves()[0].opts.method, "POST");
+const createdBody = JSON.parse(ruleSaves()[0].opts.body);
+assert.equal(createdBody.port, 8443);
+assert.equal(createdBody.id, "rule-8443");
+assert.equal(createdBody.category, "VIP");
+assert.equal(createdBody.destinations.length, 2);
+assert.equal(createdBody.destinations[0].target, "203.0.113.10");
+assert.equal(createdBody.destinations[0].port, 8443);
+
+// C. Edit mode uses PUT /api/rules/{id}
+fetchCalls.length = 0;
+modalMod.openEditRuleModal("rule-443");
+syncMockBoxesFromRule(rulesNoWildcard[0]);
+assert.equal(elements.get("editRuleId").value, "rule-443");
+await (async () => {
+    const handlers = formEl.listeners.submit || [];
+    for (const h of handlers) {
+        await h({ preventDefault() {} });
+    }
+})();
+assert.equal(ruleSaves().length, 1);
+assert.equal(ruleSaves()[0].url, "/xfwd-admin/api/rules/rule-443");
+assert.equal(ruleSaves()[0].opts.method, "PUT");
+console.log("NODE_RULE_CLONE_OK");
+process.exit(0);
+"""
+            proc = subprocess.run(
+                [node_bin, "--input-type=module", "-e", node_script],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, f"Node test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+            self.assertIn("NODE_RULE_CLONE_OK", proc.stdout)
+
+        # 3. Backend HTTP POST /api/v1/rules duplicate port rejection (409) vs new port creation (201)
+        orig_cfg_path = os.environ.get("XFWD_CONFIG_PATH")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            os.environ["XFWD_CONFIG_PATH"] = cfg_path
+            write_raw, write_rec = generate_api_key("rw", scope="write")
+            init_cfg = {
+                "schema_version": 3,
+                "web": {
+                    "port": 8090,
+                    "secret_path": "xfwd-admin",
+                    "auth": {"username": "admin", "password_hash": "x"},
+                    "api_keys": [write_rec],
+                },
+                "rules": [
+                    {
+                        "id": "rule-443",
+                        "port": 443,
+                        "protocol": "tcp",
+                        "name": "Existing 443",
+                        "destinations": [{"priority": 1, "type": "haproxy", "target": "2001:db8::10", "port": 443}],
+                    }
+                ],
+            }
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(init_cfg, f)
+
+            server = HTTPServer(("127.0.0.1", 0), XForwarderWebHandler)
+            port = server.server_port
+
+            def post_rule(path, payload):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {write_raw}",
+                    },
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=3.0) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as e:
+                    raw = e.read().decode("utf-8", "replace")
+                    return e.code, (json.loads(raw) if raw.lstrip().startswith("{") else {"raw": raw})
+
+            with patch("core.web_server.sync_rules_and_notify", return_value=(True, [])), \
+                 patch("core.web_server.is_port_in_use_by_external_service", return_value=False):
+                t = threading.Thread(target=server.serve_forever, daemon=True)
+                t.start()
+                try:
+                    # Duplicate single port via POST /api/v1/rules must reject 409 without overwriting
+                    code, body = post_rule("/api/v1/rules", {
+                        "id": "rule-443",
+                        "port": 443,
+                        "protocol": "tcp",
+                        "name": "Should Not Overwrite",
+                        "destinations": [{"priority": 1, "type": "haproxy", "target": "2001:db8::99", "port": 443}],
+                    })
+                    self.assertEqual(code, 409, f"Unexpected status {code}: {body}")
+                    self.assertIn("already exists", body.get("error", ""))
+
+                    # Overlapping range must also reject 409
+                    code2, body2 = post_rule("/api/v1/rules", {
+                        "port": 440,
+                        "port_range": "440-450",
+                        "protocol": "tcp",
+                        "destinations": [{"priority": 1, "type": "nftables", "target": "10.87.1.2", "port_range": "440-450"}],
+                    })
+                    self.assertEqual(code2, 409, f"Unexpected status {code2}: {body2}")
+                    self.assertIn("overlaps", body2.get("error", ""))
+
+                    # Cloned rule on unused port 8443 succeeds cleanly
+                    code3, body3 = post_rule("/api/v1/rules", {
+                        "id": "rule-8443",
+                        "port": 8443,
+                        "protocol": "tcp",
+                        "name": "Cloned 8443",
+                        "destinations": [{"priority": 1, "type": "haproxy", "target": "2001:db8::10", "port": 8443}],
+                    })
+                    self.assertEqual(code3, 201, f"Unexpected status {code3}: {body3}")
+                    self.assertTrue(body3.get("ok"))
+
+                    saved = load_config()
+                    r443 = next(r for r in saved["rules"] if r["id"] == "rule-443")
+                    self.assertEqual(r443["name"], "Existing 443")
+                    self.assertEqual(len(saved["rules"]), 2)
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    if orig_cfg_path is not None:
+                        os.environ["XFWD_CONFIG_PATH"] = orig_cfg_path
+                    else:
+                        os.environ.pop("XFWD_CONFIG_PATH", None)
+
 
 if __name__ == "__main__":
     unittest.main()

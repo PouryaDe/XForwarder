@@ -12,6 +12,7 @@ let currentModalDestinations = [];
 let draggedModalPrioIndex = null;
 let currentEditingRuleId = null;
 let lastAutoInboundPort = "";
+let lastAutoRuleName = "";
 
 /**
  * Parses comma/space separated excluded ports or small sub-ranges (e.g. "22, 443, 1001").
@@ -393,6 +394,7 @@ export function openAddRuleModal() {
 
     setExcludedTags([]);
     lastAutoInboundPort = "";
+    lastAutoRuleName = "";
 
     currentModalDestinations = [
         { priority: 1, type: "haproxy", target: "", port: "", comment: "", proxy_protocol: false, is_relay: false, enabled: true },
@@ -429,54 +431,66 @@ export function prefillRuleModalFromTunnel({ type = "nftables", target = "", tun
     refreshRangeConstraintUI();
 }
 
-export function openEditRuleModal(ruleId) {
-    currentEditingRuleId = String(ruleId);
-    const rule = (currentRules || []).find(r => getRuleId(r) === currentEditingRuleId);
-    if (!rule) {
-        showToast("Rule not found", "error");
-        return;
+/**
+ * Detects whether a candidate inbound port/range/excluded spec overlaps any existing rule
+ * (mirroring core/config_manager.py:rules_ports_overlap).
+ */
+export function findConflictingInboundRule(inbound, excludedPorts, rulesList, excludeRuleId = null) {
+    if (!inbound || !Array.isArray(rulesList)) return null;
+    const exclCandidate = Array.isArray(excludedPorts)
+        ? excludedPorts.map(Number).filter(n => !isNaN(n))
+        : [];
+    const candStart = exclCandidate.length > 0 && !inbound.rangeStr ? 1 : Number(inbound.start);
+    const candEnd = exclCandidate.length > 0 && !inbound.rangeStr ? 65535 : Number(inbound.end);
+    if (isNaN(candStart) || isNaN(candEnd)) return null;
+    const exclCandSet = new Set(exclCandidate);
+
+    for (const r of rulesList) {
+        if (!r || typeof r !== "object") continue;
+        const rid = getRuleId(r);
+        if (excludeRuleId && rid === String(excludeRuleId)) continue;
+
+        const rExcl = Array.isArray(r.excluded_ports)
+            ? r.excluded_ports.map(Number).filter(n => !isNaN(n))
+            : [];
+        const rSpec = parsePortSpec(r.port_range || r.port);
+        const rStart = rSpec ? rSpec.start : (rExcl.length > 0 ? 1 : parseInt(r.port, 10));
+        const rEnd = rSpec ? rSpec.end : (rExcl.length > 0 ? 65535 : rStart);
+        if (isNaN(rStart) || isNaN(rEnd)) continue;
+
+        if (!(candStart <= rEnd && rStart <= candEnd)) continue;
+
+        if (exclCandSet.size > 0 && (rEnd - rStart) <= 2000) {
+            let allCovered = true;
+            for (let p = rStart; p <= rEnd; p++) {
+                if (!exclCandSet.has(p)) {
+                    allCovered = false;
+                    break;
+                }
+            }
+            if (allCovered) continue;
+        }
+        if (rExcl.length > 0 && (candEnd - candStart) <= 2000) {
+            const rExclSet = new Set(rExcl);
+            let allCovered = true;
+            for (let p = candStart; p <= candEnd; p++) {
+                if (!rExclSet.has(p)) {
+                    allCovered = false;
+                    break;
+                }
+            }
+            if (allCovered) continue;
+        }
+        return r;
     }
+    return null;
+}
 
-    const modal = document.getElementById("ruleModal");
-    const title = document.getElementById("modalTitle");
-    const form = document.getElementById("ruleForm");
-    if (!modal) return;
-
-    const displayPort = (Array.isArray(rule.excluded_ports) && rule.excluded_ports.length > 0)
-        ? `!= ${rule.excluded_ports.join(", ")}`
-        : (rule.port_range || rule.port);
-    if (form) form.reset();
-    if (title) title.innerText = `${t("modal.rule_title_configure")} :${displayPort}`;
-    updateCategoryDatalist(currentRules);
-
-    const ruleIdInput = document.getElementById("editRuleId") || document.getElementById("ruleId");
-    if (ruleIdInput) ruleIdInput.value = getRuleId(rule);
-
-    const portInput = document.getElementById("formPort");
-    if (portInput) portInput.value = rule.port_range || rule.port || "1-65535";
-    lastAutoInboundPort = String(rule.port_range || rule.port || "");
-
-    setExcludedTags(Array.isArray(rule.excluded_ports) ? rule.excluded_ports : []);
-
-    const nameInput = document.getElementById("formName");
-    if (nameInput) nameInput.value = rule.name || "";
-
-    const protoInput = document.getElementById("formProto");
-    if (protoInput) protoInput.value = rule.protocol || "both";
-
-    const catInput = document.getElementById("formCategory");
-    if (catInput) catInput.value = rule.category || "";
-
-    const activePriorityInput = document.getElementById("activePriority");
-    if (activePriorityInput) activePriorityInput.value = rule.active_priority || 1;
-
-    const forceOverrideInput = document.getElementById("forceOverride");
-    if (forceOverrideInput) forceOverrideInput.value = rule.force_override !== undefined ? rule.force_override : 0;
-
-    const ruleCreatedAtInput = document.getElementById("ruleCreatedAt");
-    if (ruleCreatedAtInput) ruleCreatedAtInput.value = rule.created_at !== undefined ? String(rule.created_at) : "";
-
-    currentModalDestinations = (rule.destinations || []).map(d => {
+/**
+ * Deep-clones a rule's destination chain into modal-editable objects.
+ */
+function cloneRuleDestinationsForModal(rule) {
+    const dests = (rule.destinations || []).map(d => {
         const normType = (rule.port_range && !isNftablesType(d.type)) ? "nftables" : (d.type || "haproxy");
         return {
             priority: d.priority || 1,
@@ -508,8 +522,8 @@ export function openEditRuleModal(ruleId) {
         };
     });
 
-    if (currentModalDestinations.length === 0) {
-        currentModalDestinations.push({
+    if (dests.length === 0) {
+        dests.push({
             priority: 1,
             type: rule.port_range ? "nftables" : "haproxy",
             target: "",
@@ -520,10 +534,98 @@ export function openEditRuleModal(ruleId) {
             enabled: true
         });
     }
+    return dests;
+}
 
+/**
+ * Shared modal populator for Edit (isClone=false) and Clone/Create (isClone=true).
+ */
+function _populateRuleModalFromRule(rule, { isClone = false } = {}) {
+    const modal = document.getElementById("ruleModal");
+    const title = document.getElementById("modalTitle");
+    const form = document.getElementById("ruleForm");
+    if (!modal) return;
+
+    const ruleId = getRuleId(rule);
+    currentEditingRuleId = isClone ? null : ruleId;
+
+    const displayPort = (Array.isArray(rule.excluded_ports) && rule.excluded_ports.length > 0)
+        ? `!= ${rule.excluded_ports.join(", ")}`
+        : (rule.port_range || rule.port);
+    if (form) form.reset();
+    if (title) {
+        title.innerText = isClone
+            ? t("modal.rule_title_clone", { port: displayPort }, `Clone Port Rule :${displayPort}`)
+            : `${t("modal.rule_title_configure")} :${displayPort}`;
+    }
+    updateCategoryDatalist(currentRules);
+
+    const ruleIdInput = document.getElementById("editRuleId") || document.getElementById("ruleId");
+    if (ruleIdInput) ruleIdInput.value = isClone ? "" : ruleId;
+
+    const portInput = document.getElementById("formPort");
+    const portValStr = String(rule.port_range || rule.port || "1-65535");
+    if (portInput) portInput.value = portValStr;
+    lastAutoInboundPort = String(rule.port_range || rule.port || "");
+
+    setExcludedTags(Array.isArray(rule.excluded_ports) ? rule.excluded_ports : []);
+
+    const nameInput = document.getElementById("formName");
+    const rawName = rule.name || "";
+    if (nameInput) nameInput.value = rawName;
+    lastAutoRuleName = (lastAutoInboundPort && rawName === `Port ${lastAutoInboundPort}`) ? rawName : "";
+
+    const protoInput = document.getElementById("formProto");
+    if (protoInput) protoInput.value = rule.protocol || "both";
+
+    const catInput = document.getElementById("formCategory");
+    if (catInput) catInput.value = rule.category || "";
+
+    const activePriorityInput = document.getElementById("activePriority");
+    if (activePriorityInput) activePriorityInput.value = isClone ? "1" : (rule.active_priority || 1);
+
+    const forceOverrideInput = document.getElementById("forceOverride");
+    if (forceOverrideInput) forceOverrideInput.value = isClone ? "0" : (rule.force_override !== undefined ? rule.force_override : 0);
+
+    const ruleCreatedAtInput = document.getElementById("ruleCreatedAt");
+    if (ruleCreatedAtInput) ruleCreatedAtInput.value = isClone ? "" : (rule.created_at !== undefined ? String(rule.created_at) : "");
+
+    currentModalDestinations = cloneRuleDestinationsForModal(rule);
     renderDestinationsList();
     refreshRangeConstraintUI();
     modal.classList.add("show");
+
+    if (isClone) {
+        setTimeout(() => {
+            if (portInput) {
+                portInput.focus();
+                if (typeof portInput.select === "function") portInput.select();
+            }
+        }, 50);
+    }
+}
+
+export function openEditRuleModal(ruleId) {
+    const idStr = String(ruleId);
+    const rule = (currentRules || []).find(r => getRuleId(r) === idStr);
+    if (!rule) {
+        showToast("Rule not found", "error");
+        return;
+    }
+    _populateRuleModalFromRule(rule, { isClone: false });
+}
+
+/**
+ * Opens the Rule Modal in Create mode pre-populated with all settings from an existing rule.
+ */
+export function openCloneRuleModal(ruleId) {
+    const idStr = String(ruleId);
+    const rule = (currentRules || []).find(r => getRuleId(r) === idStr);
+    if (!rule) {
+        showToast("Rule not found", "error");
+        return;
+    }
+    _populateRuleModalFromRule(rule, { isClone: true });
 }
 
 export function closeRuleModal() {
@@ -2343,6 +2445,12 @@ export function initRuleModal(fetchStatusCallback) {
                 }
             });
             lastAutoInboundPort = fillVal;
+            const formNameInput = document.getElementById("formName");
+            if (formNameInput && fillVal && lastAutoRuleName && formNameInput.value.trim() === lastAutoRuleName) {
+                const nextAutoName = `Port ${fillVal}`;
+                formNameInput.value = nextAutoName;
+                lastAutoRuleName = nextAutoName;
+            }
             document.querySelectorAll("#destinationsContainer .priority-box").forEach(b => refreshDsrFlowPreview(b));
         });
     }
@@ -2395,6 +2503,24 @@ export function initRuleModal(fetchStatusCallback) {
             const inboundLabel = excludedPorts.length > 0
                 ? `!=${excludedPorts.slice(0, 4).join(",")}`
                 : (inbound.rangeStr || String(inbound.start));
+
+            const conflictingRule = findConflictingInboundRule(inbound, excludedPorts, currentRules, currentEditingRuleId);
+            if (conflictingRule) {
+                const ovExcl = Array.isArray(conflictingRule.excluded_ports) ? conflictingRule.excluded_ports : [];
+                const ovLabel = ovExcl.length > 0
+                    ? `!= ${ovExcl.join(", ")}`
+                    : String(conflictingRule.port_range || conflictingRule.port || "");
+                const conflictMsg = (ovLabel === inboundLabel && !inbound.rangeStr && excludedPorts.length === 0)
+                    ? t("modal.port_already_exists", { port: inboundLabel }, `Port :${inboundLabel} already exists`)
+                    : t("modal.range_already_exists", { port: inboundLabel, existing: ovLabel }, `Port / range :${inboundLabel} overlaps with existing rule :${ovLabel}`);
+                showToast(conflictMsg, "error");
+                const portEl = document.getElementById("formPort");
+                if (portEl) {
+                    portEl.focus();
+                    if (typeof portEl.select === "function") portEl.select();
+                }
+                return;
+            }
 
             if (currentModalDestinations.length === 0) {
                 showToast("At least one forwarding destination path is required", "error");
@@ -2576,8 +2702,16 @@ export function initRuleModal(fetchStatusCallback) {
             const forceOverrideInput = document.getElementById("forceOverride");
             const ruleCreatedAtInput = document.getElementById("ruleCreatedAt");
 
+            const isEditing = Boolean(currentEditingRuleId);
+            const fallbackNewId = excludedPorts.length > 0
+                ? `rule-excl-${excludedPorts.slice(0, 5).join("-")}`
+                : `rule-${inboundLabel}`;
+            const resolvedRuleId = isEditing
+                ? ((ruleIdInput && ruleIdInput.value) ? ruleIdInput.value : currentEditingRuleId)
+                : fallbackNewId;
+
             const rulePayload = {
-                id: (ruleIdInput && ruleIdInput.value) ? ruleIdInput.value : `rule-${inboundLabel}`,
+                id: resolvedRuleId,
                 name: (nameInput && nameInput.value ? nameInput.value.trim() : "") || `Port ${inboundLabel}`,
                 port: inbound.start,
                 protocol: (protoInput && protoInput.value) ? protoInput.value : "both",
@@ -2597,7 +2731,7 @@ export function initRuleModal(fetchStatusCallback) {
             }
 
             const createdAtStr = ruleCreatedAtInput ? ruleCreatedAtInput.value : "";
-            if (createdAtStr && !isNaN(parseFloat(createdAtStr))) {
+            if (isEditing && createdAtStr && !isNaN(parseFloat(createdAtStr))) {
                 rulePayload.created_at = parseFloat(createdAtStr);
             }
 
@@ -2608,8 +2742,12 @@ export function initRuleModal(fetchStatusCallback) {
             }
 
             try {
-                const res = await fetch(`${API_BASE}/rule`, {
-                    method: "POST",
+                const targetUrl = isEditing
+                    ? `${API_BASE}/rules/${encodeURIComponent(currentEditingRuleId)}`
+                    : `${API_BASE}/rules`;
+                const targetMethod = isEditing ? "PUT" : "POST";
+                const res = await fetch(targetUrl, {
+                    method: targetMethod,
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(rulePayload)
                 });

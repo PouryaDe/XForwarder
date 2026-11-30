@@ -67,6 +67,7 @@ import {
 import {
     openAddRuleModal,
     openEditRuleModal,
+    openCloneRuleModal,
     closeRuleModal,
     renderDestinationsList,
     handleModalPrioDragStart,
@@ -152,6 +153,7 @@ import {
 // Re-expose public functions on window for inline HTML event handlers (e.g. onclick="...")
 window.openAddRuleModal = openAddRuleModal;
 window.openEditRuleModal = openEditRuleModal;
+window.openCloneRuleModal = openCloneRuleModal;
 window.editRule = openEditRuleModal;
 window.closeRuleModal = closeRuleModal;
 window.closeModal = closeRuleModal;

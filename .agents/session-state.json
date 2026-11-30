@@ -1,13 +1,13 @@
 {
-  "last_updated": "2026-12-01T02:25:00+03:30",
-  "active_task": "Responsive Tunnel Topology Grid & Remote Endpoint IP Display",
+  "last_updated": "2026-12-01T02:55:00+03:30",
+  "active_task": "Rule Clone Action & Duplicate-Port Creation Guard",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Added _discover_tunnel_remote_endpoints in core/system_info.py (CLI scripts, swanctl, tcptun units, ip -j -d link, ip -j xfrm state, and registered node label enrichment)",
-    "Updated #tunnelGrid in web/js/modules/stats.js with compareNatural sorting, is-single toggle, and remote Server IP/label row (without shadowing i18n t)",
-    "Updated .tunnel-grid (auto-fill minmax 305px) and .tunnel-grid.is-single (max 410px) + pill/footer polish across components.css and style.css",
-    "Added EN/FA overview.tunnel_remote keys in i18n.js and unit tests in tests/test_network_interfaces.py"
+    "Added Clone action button (.btn-rule-clone -> openCloneRuleModal) to both card and compact list views in web/js/modules/rules.js and exposed window.openCloneRuleModal in web/app.js",
+    "Refactored web/js/modules/rule_modal.js to share _populateRuleModalFromRule / cloneRuleDestinationsForModal between Edit and Clone while forcing create mode on Clone (cleared editRuleId, ruleCreatedAt, priority reset)",
+    "Implemented client-side findConflictingInboundRule duplicate/overlap check and switched create submits to POST /api/rules (create_only=True, 409 conflict rejection) and edits to PUT /api/rules/{id}",
+    "Updated core/web_server.py 409 error text, EN/FA i18n keys in web/js/modules/i18n.js, and added Node.js + live HTTP unit tests in tests/test_ui_and_api_edge_cases.py"
   ],
   "next_steps": [],
   "notes": "Verified full pipeline via .agents/scripts/verify-all.py and updated graphify-out AST knowledge graph."
