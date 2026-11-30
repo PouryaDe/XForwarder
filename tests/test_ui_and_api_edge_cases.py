@@ -3855,7 +3855,13 @@ function makeEl(id, initial = {}) {
             _set: new Set(),
             add(c) { this._set.add(c); },
             remove(c) { this._set.delete(c); },
-            contains(c) { return this._set.has(c); }
+            contains(c) { return this._set.has(c); },
+            toggle(c, force) {
+                const on = force !== undefined ? Boolean(force) : !this._set.has(c);
+                if (on) this._set.add(c);
+                else this._set.delete(c);
+                return on;
+            }
         },
         listeners,
         addEventListener(type, fn) {
@@ -3897,6 +3903,7 @@ const modalEl = makeEl("ruleModal");
 makeEl("modalTitle");
 makeEl("editRuleId");
 makeEl("formPort");
+makeEl("inboundPortAlert");
 makeEl("formName");
 makeEl("formProto", { value: "both" });
 makeEl("formCategory");
@@ -4028,6 +4035,13 @@ assert.ok(elements.get("modalTitle").innerText.includes("Clone"));
 
 // Submitting cloned rule without changing port 443 must fail client-side with ZERO rule save API calls
 const ruleSaves = () => fetchCalls.filter(c => !c.url.endsWith("/network"));
+// Top #inboundPortAlert must show live on Clone with suggested free port :444
+const topAlert = elements.get("inboundPortAlert");
+assert.equal(topAlert.style.display, "flex");
+assert.ok(topAlert.innerHTML.includes("already exists"));
+assert.ok(topAlert.innerHTML.includes("applySuggestedInboundPort(444)"));
+assert.equal(elements.get("formPort").classList.contains("is-conflict"), true);
+
 await (async () => {
     const handlers = formEl.listeners.submit || [];
     for (const h of handlers) {
@@ -4036,11 +4050,65 @@ await (async () => {
 })();
 assert.equal(ruleSaves().length, 0, "Duplicate cloned port 443 must not call API");
 
-// Now change port to 8443 -> auto-updates auto-named 'Port 443' -> 'Port 8443' and auto-synced dest ports -> 8443
+// Now change port via suggested button -> clears top alert and auto-syncs fields
+globalThis.window.applySuggestedInboundPort(444);
+assert.equal(elements.get("formPort").value, "444");
+assert.equal(topAlert.style.display, "none");
+assert.equal(elements.get("formPort").classList.contains("is-conflict"), false);
+
+// Now change port to 8443 -> auto-updates auto-named 'Port 444' -> 'Port 8443' and auto-synced dest ports -> 8443
 elements.get("formPort").value = "8443";
 elements.get("formPort").dispatchEvent({ type: "input" });
 assert.equal(elements.get("formName").value, "Port 8443");
 assert.equal(priorityBoxes[0].querySelector(".dest-port").value, "8443");
+
+// D. Cloning an nftables_dsr_synack rule shows top Inbound Port error and suppresses redundant bottom DSR alert
+const dsrRules = [
+    {
+        id: "rule-9104",
+        port: 9104,
+        protocol: "tcp",
+        name: "Port 9104",
+        destinations: [
+            { priority: 1, type: "nftables_dsr_synack", target: "10.87.12.2", port: 9104, tunnel_iface: "esp12", enabled: true }
+        ]
+    }
+];
+stateMod.setCurrentRules(dsrRules);
+const guideEl = makeEl("_dsrGuide");
+const dsrBox = {
+    querySelector: (s) => ({
+        ".dest-dsr-flow-guide": guideEl,
+        ".dest-type": { value: "nftables_dsr_synack" },
+        ".dest-target": { value: "10.87.12.2" },
+        ".dest-port": { value: "9104", dataset: {} },
+        ".dest-enabled-check": { checked: true },
+        ".dest-spoof-ip": { value: "" },
+        ".dest-tunnel-iface": { value: "esp12" },
+        ".dest-exit-target": { value: "" },
+        ".dest-exit-port": { value: "" }
+    })[s] || null,
+    querySelectorAll: () => []
+};
+modalMod.openCloneRuleModal("rule-9104");
+assert.equal(topAlert.style.display, "flex");
+assert.ok(topAlert.innerHTML.includes("9104"));
+assert.ok(topAlert.innerHTML.includes("applySuggestedInboundPort(9105)"));
+modalMod.refreshDsrFlowPreview(dsrBox);
+assert.ok(!guideEl.innerHTML.includes("dsr-conflict-alert"), "Redundant bottom DSR alert should be hidden while Inbound Port conflicts on same rule");
+// When Inbound Port is changed to non-conflicting 9106 while DSR relay port stays 9104, bottom cross-rule DSR alert appears
+elements.get("formPort").value = "9106";
+modalMod.refreshInboundPortConflictAlert();
+assert.equal(topAlert.style.display, "none");
+modalMod.refreshDsrFlowPreview(dsrBox);
+assert.ok(guideEl.innerHTML.includes("dsr-conflict-alert"));
+
+// Restore sample state before E2E submit verification
+stateMod.setCurrentRules(rulesNoWildcard);
+modalMod.openCloneRuleModal("rule-443");
+elements.get("formPort").value = "8443";
+elements.get("formPort").dispatchEvent({ type: "input" });
+syncMockBoxesFromRule({ ...rulesNoWildcard[0], destinations: rulesNoWildcard[0].destinations.map(d => ({ ...d, port: 8443 })) });
 
 await (async () => {
     const handlers = formEl.listeners.submit || [];

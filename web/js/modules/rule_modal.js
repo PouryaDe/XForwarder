@@ -360,6 +360,8 @@ function refreshRangeConstraintUI() {
                 : "Default";
         });
     });
+
+    refreshInboundPortConflictAlert();
 }
 
 function getPrioTagClass(prio) {
@@ -484,6 +486,91 @@ export function findConflictingInboundRule(inbound, excludedPorts, rulesList, ex
         return r;
     }
     return null;
+}
+
+/**
+ * Formats a localized duplicate/overlap conflict message for a candidate inbound rule.
+ */
+function formatInboundConflictMessage(inbound, excludedPorts, conflictRule) {
+    const excl = Array.isArray(excludedPorts) ? excludedPorts : [];
+    const inboundLabel = excl.length > 0
+        ? `!=${excl.slice(0, 4).join(",")}`
+        : String(inbound.rangeStr || inbound.start);
+    const ovExcl = Array.isArray(conflictRule.excluded_ports) ? conflictRule.excluded_ports : [];
+    const ovLabel = ovExcl.length > 0
+        ? `!= ${ovExcl.join(", ")}`
+        : String(conflictRule.port_range || conflictRule.port || "");
+    return (ovLabel === inboundLabel && !inbound.rangeStr && excl.length === 0)
+        ? t("modal.port_already_exists", { port: inboundLabel }, `Port :${inboundLabel} already exists`)
+        : t("modal.range_already_exists", { port: inboundLabel, existing: ovLabel }, `Port / range :${inboundLabel} overlaps with existing rule :${ovLabel}`);
+}
+
+/**
+ * Finds the next available single inbound port starting near `startFrom`.
+ */
+function suggestFreeInboundPort(startFrom, rulesList, excludeRuleId = null) {
+    const raw = parseInt(startFrom || "0", 10);
+    const base = (raw >= 1 && raw <= 65535) ? raw : 1024;
+    for (let p = base; p <= 65535; p++) {
+        if (p === 22) continue;
+        if (!findConflictingInboundRule({ start: p, end: p }, [], rulesList, excludeRuleId)) {
+            return p;
+        }
+    }
+    for (let p = 1024; p < base; p++) {
+        if (!findConflictingInboundRule({ start: p, end: p }, [], rulesList, excludeRuleId)) {
+            return p;
+        }
+    }
+    return null;
+}
+
+/**
+ * Updates the inline top Inbound Port conflict banner and input highlight live.
+ */
+export function refreshInboundPortConflictAlert() {
+    const alertEl = document.getElementById("inboundPortAlert");
+    const portEl = document.getElementById("formPort");
+    const spec = getCurrentInboundSpec();
+    const excl = (spec && Array.isArray(spec.excludedPorts)) ? spec.excludedPorts : [];
+    const conflict = spec
+        ? findConflictingInboundRule(spec, excl, currentRules, currentEditingRuleId)
+        : null;
+
+    if (portEl) {
+        portEl.classList.toggle("is-conflict", Boolean(conflict));
+    }
+    if (!alertEl) return conflict;
+    if (!conflict) {
+        alertEl.style.display = "none";
+        alertEl.innerHTML = "";
+        return null;
+    }
+
+    const msg = formatInboundConflictMessage(spec, excl, conflict);
+    let btnHtml = "";
+    if (!spec.rangeStr && excl.length === 0) {
+        const sug = suggestFreeInboundPort(spec.start + 1, currentRules, currentEditingRuleId);
+        if (sug) {
+            const btnTxt = t("modal.dsr_use_port", { port: sug }, `Use :${sug}`);
+            btnHtml = `<button type="button" class="btn-dsr-use-port font-mono" onclick="window.applySuggestedInboundPort(${sug})">${escapeHtml(btnTxt)}</button>`;
+        }
+    }
+
+    alertEl.innerHTML = `<span class="dsr-conflict-text">${escapeHtml(msg)}</span>${btnHtml}`;
+    alertEl.style.display = "flex";
+    return conflict;
+}
+
+if (typeof window !== "undefined") {
+    window.applySuggestedInboundPort = function (portNum) {
+        const portEl = document.getElementById("formPort");
+        if (!portEl || !portNum) return;
+        portEl.value = String(portNum);
+        portEl.dispatchEvent(new Event("input", { bubbles: true }));
+        portEl.dispatchEvent(new Event("change", { bubbles: true }));
+        portEl.focus();
+    };
 }
 
 /**
@@ -632,6 +719,13 @@ export function closeRuleModal() {
     const modal = document.getElementById("ruleModal");
     if (modal) modal.classList.remove("show");
     currentEditingRuleId = null;
+    const portEl = document.getElementById("formPort");
+    if (portEl) portEl.classList.remove("is-conflict");
+    const alertEl = document.getElementById("inboundPortAlert");
+    if (alertEl) {
+        alertEl.style.display = "none";
+        alertEl.innerHTML = "";
+    }
 }
 
 export function renderDestinationsList() {
@@ -1173,7 +1267,16 @@ export function refreshDsrFlowPreview(box) {
     const primaryWanIp = ((net.server_ips || []).find(s => s && s.is_primary && s.version === 4) || {}).ip || "";
     const isEnabled = box.querySelector(".dest-enabled-check")?.checked ?? true;
     const effPortNum = parseInt(port || (inboundSpec ? inboundSpec.start : inboundPort) || "0", 10);
-    const conflictInfo = isEnabled ? findConflictingDsrRule(type, target, effPortNum) : null;
+    const rawDsrConflict = isEnabled ? findConflictingDsrRule(type, target, effPortNum) : null;
+    const inboundExcl = (inboundSpec && Array.isArray(inboundSpec.excludedPorts)) ? inboundSpec.excludedPorts : [];
+    const inboundConflict = inboundSpec
+        ? findConflictingInboundRule(inboundSpec, inboundExcl, currentRules, currentEditingRuleId)
+        : null;
+    // Suppress redundant bottom DSR warning when Inbound Port itself is already flagged for that same rule.
+    const conflictInfo = (
+        rawDsrConflict && rawDsrConflict.conflictRule && inboundConflict
+        && getRuleId(rawDsrConflict.conflictRule) === getRuleId(inboundConflict)
+    ) ? null : rawDsrConflict;
     guideEl.innerHTML = buildDsrFlowPreviewHtml({
         type,
         inboundPort,
@@ -2506,14 +2609,8 @@ export function initRuleModal(fetchStatusCallback) {
 
             const conflictingRule = findConflictingInboundRule(inbound, excludedPorts, currentRules, currentEditingRuleId);
             if (conflictingRule) {
-                const ovExcl = Array.isArray(conflictingRule.excluded_ports) ? conflictingRule.excluded_ports : [];
-                const ovLabel = ovExcl.length > 0
-                    ? `!= ${ovExcl.join(", ")}`
-                    : String(conflictingRule.port_range || conflictingRule.port || "");
-                const conflictMsg = (ovLabel === inboundLabel && !inbound.rangeStr && excludedPorts.length === 0)
-                    ? t("modal.port_already_exists", { port: inboundLabel }, `Port :${inboundLabel} already exists`)
-                    : t("modal.range_already_exists", { port: inboundLabel, existing: ovLabel }, `Port / range :${inboundLabel} overlaps with existing rule :${ovLabel}`);
-                showToast(conflictMsg, "error");
+                refreshInboundPortConflictAlert();
+                showToast(formatInboundConflictMessage(inbound, excludedPorts, conflictingRule), "error");
                 const portEl = document.getElementById("formPort");
                 if (portEl) {
                     portEl.focus();

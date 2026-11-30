@@ -13499,6 +13499,16 @@ input#formCategory::-webkit-list-button {
     border-color: rgba(185, 28, 28, 0.35);
 }
 
+.inbound-port-alert {
+    margin-top: -6px;
+    margin-bottom: 14px;
+}
+
+.form-control.is-conflict {
+    border-color: rgba(239, 68, 68, 0.72) !important;
+    box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.14);
+}
+
 
 
 
