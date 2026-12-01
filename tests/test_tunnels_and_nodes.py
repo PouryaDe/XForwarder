@@ -1583,6 +1583,208 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
                 self.assertEqual(captured_socks["user"], "u@x")
                 self.assertEqual(captured_socks["pass"], "p@ss")
 
+    def test_esp_optimize_aligns_mismatched_sibling_ike_ports_and_auto_upgrades_500(self):
+        """Verifies Optimize aligns ESP IKEv2 ports across both endpoints instead of ping-ponging charon."""
+        with open(os.path.join(REPO_ROOT, "tunnels", "ESP-Direct", "esp-tunnel.sh"), "r", encoding="utf-8") as ef:
+            esp_txt = ef.read()
+        self.assertIn("get_sibling_esp_port_conflicts", esp_txt)
+        self.assertIn("port_conflict=", esp_txt)
+        self.assertIn('ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port"', esp_txt)
+
+        # Recommend warns when a node already has an ESP tunnel on a different IKEv2 port
+        rec = tunnel_manager.recommend_tunnel_params(
+            "esp_direct",
+            {"id": "primary", "host": "198.51.100.1", "profile": {"wan_ips": ["198.51.100.1"]}},
+            {"id": "kh-1", "host": "203.0.113.2", "profile": {"wan_ips": ["203.0.113.2"]}},
+            existing_endpoints=[{"node_id": "kh-1", "protocol": "esp_direct", "id": 13, "ifname": "esp13", "port": 500}],
+        )
+        self.assertTrue(any("port 500" in w and "4501" in w for w in rec["warnings"]), rec["warnings"])
+
+        # Malformed existing endpoint ports must not crash recommend_tunnel_params or build_lifecycle_command
+        rec_malformed = tunnel_manager.recommend_tunnel_params(
+            "esp_direct",
+            {"id": "primary", "host": "198.51.100.1", "profile": {"wan_ips": ["198.51.100.1"]}},
+            {"id": "kh-1", "host": "203.0.113.2", "profile": {"wan_ips": ["203.0.113.2"]}},
+            existing_endpoints=[
+                {"node_id": "kh-1", "protocol": "esp_direct", "id": 15, "port": "bad"},
+                {"node_id": "kh-1", "protocol": "esp_direct", "id": 16, "port": True},
+                {"node_id": "kh-1", "protocol": "esp_direct", "id": 17, "port": None},
+            ],
+        )
+        self.assertEqual(rec_malformed["port"], 4501)
+        self.assertNotIn("--ike-port", tunnel_manager.build_lifecycle_command("/tmp/esp.sh", "optimize", 13, ike_port=True))
+        self.assertNotIn("--ike-port", tunnel_manager.build_lifecycle_command("/tmp/esp.sh", "optimize", 13, ike_port=99999))
+        self.assertIn("--ike-port 4501", tunnel_manager.build_lifecycle_command("/tmp/esp.sh", "optimize", 13, ike_port=4501))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_path = os.path.join(tmpdir, "nodes.json")
+            tunnels_path = os.path.join(tmpdir, "tunnels.json")
+            ssh_dir = os.path.join(tmpdir, "ssh")
+            os.makedirs(ssh_dir, exist_ok=True)
+            with open(os.path.join(ssh_dir, "id_ed25519"), "w", encoding="utf-8") as kf:
+                kf.write("MOCK_PRIV")
+            ssh_nodes.save_nodes_store([
+                {"id": "ir-1", "host": "198.51.100.10", "username": "root", "port": 22, "key_enrolled": True},
+                {"id": "kh-1", "host": "203.0.113.10", "username": "root", "port": 22, "key_enrolled": True},
+            ], nodes_path)
+            pair_13 = "esp_direct:ir-1:13->kh-1:13"
+            tunnel_manager.save_managed_tunnels([{
+                "pair_id": pair_13, "label": "ESP #13", "protocol": "esp_direct",
+                "iran_node_id": "ir-1", "kharej_node_id": "kh-1", "tunnel_id": 13, "port": 500,
+            }], tunnels_path)
+
+            # Case 1: esp13 on 500 shares kh-1 with active sibling esp14 on 4501 -> Optimize aligns both sides of esp13 to 4501
+            opt_cmds = []
+            def align_runner(args, **kwargs):
+                cmd = " ".join(str(a) for a in args)
+                if "198.51.100.10" in cmd and "esp-tunnel.sh" not in cmd:
+                    return SimpleNamespace(returncode=0, stdout=json.dumps([
+                        {"id": 13, "protocol": "esp_direct", "ifname": "esp13", "port": 500, "status": "inactive", "link_up": False},
+                    ]), stderr="")
+                if "203.0.113.10" in cmd and "esp-tunnel.sh" not in cmd:
+                    return SimpleNamespace(returncode=0, stdout=json.dumps([
+                        {"id": 13, "protocol": "esp_direct", "ifname": "esp13", "port": 500, "status": "active", "link_up": True, "remote_real": "198.51.100.10"},
+                        {"id": 14, "protocol": "esp_direct", "ifname": "esp14", "port": 4501, "status": "active", "link_up": True, "remote_real": "198.51.100.20"},
+                    ]), stderr="")
+                opt_cmds.append(cmd)
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout="XFWD_DIAG: id=13 encap=no ike_port=4501 charon_port=4501 sa_installed=1 port_conflict=0 tun_loss=0 wan_loss=0\n",
+                    stderr="",
+                )
+
+            with patch("core.ssh_nodes.shutil.which", return_value="/usr/bin/ssh"):
+                ok, err, res = tunnel_manager.execute_tunnel_action(
+                    {
+                        "action": "optimize",
+                        "protocol": "esp_direct",
+                        "pair_id": pair_13,
+                        "iran": {"node_id": "ir-1", "id": 13},
+                        "kharej": {"node_id": "kh-1", "id": 13},
+                    },
+                    nodes_path_override=nodes_path,
+                    tunnels_path_override=tunnels_path,
+                    ssh_dir_override=ssh_dir,
+                    runner=align_runner,
+                )
+            self.assertTrue(ok, err)
+            self.assertEqual(len(opt_cmds), 2)
+            for c in opt_cmds:
+                self.assertIn("--ike-port 4501", c)
+            self.assertIn("500 -> 4501", res.get("auto_port_note", ""))
+            stored_13 = tunnel_manager.load_managed_tunnels(tunnels_path)[0]
+            self.assertEqual(stored_13["port"], 4501)
+
+            # Case 2: No sibling conflict, but port 500 fails SA while WAN is clean -> auto-switches 500 -> 4501
+            tunnel_manager.save_managed_tunnels([{
+                "pair_id": pair_13, "label": "ESP #13", "protocol": "esp_direct",
+                "iran_node_id": "ir-1", "kharej_node_id": "kh-1", "tunnel_id": 13, "port": 500,
+            }], tunnels_path)
+            retry_cmds = []
+            def blocked_500_runner(args, **kwargs):
+                cmd = " ".join(str(a) for a in args)
+                if "esp-tunnel.sh" not in cmd:
+                    return SimpleNamespace(returncode=0, stdout=json.dumps([
+                        {"id": 13, "protocol": "esp_direct", "ifname": "esp13", "port": 500, "status": "active", "link_up": True},
+                    ]), stderr="")
+                retry_cmds.append(cmd)
+                if "--ike-port 4501" in cmd:
+                    return SimpleNamespace(
+                        returncode=0,
+                        stdout="XFWD_DIAG: id=13 encap=no ike_port=4501 charon_port=4501 sa_installed=1 port_conflict=0 tun_loss=0 wan_loss=0\n",
+                        stderr="",
+                    )
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout="XFWD_DIAG: id=13 encap=no ike_port=500 charon_port=500 sa_installed=0 port_conflict=0 tun_loss=100 wan_loss=0\n",
+                    stderr="",
+                )
+
+            with patch("core.ssh_nodes.shutil.which", return_value="/usr/bin/ssh"):
+                ok2, err2, res2 = tunnel_manager.execute_tunnel_action(
+                    {
+                        "action": "optimize",
+                        "protocol": "esp_direct",
+                        "pair_id": pair_13,
+                        "iran": {"node_id": "ir-1", "id": 13},
+                        "kharej": {"node_id": "kh-1", "id": 13},
+                    },
+                    nodes_path_override=nodes_path,
+                    tunnels_path_override=tunnels_path,
+                    ssh_dir_override=ssh_dir,
+                    runner=blocked_500_runner,
+                )
+            self.assertTrue(ok2, err2)
+            self.assertEqual(len(retry_cmds), 4)
+            self.assertIn("500 -> 4501", res2.get("auto_port_note", ""))
+            self.assertEqual(tunnel_manager.load_managed_tunnels(tunnels_path)[0]["port"], 4501)
+
+            # Case 3: Optimizing esp14 (4501) when unmanaged esp13 (500) exists keeps 4501 & reports conflict
+            tunnel_manager.save_managed_tunnels([{
+                "pair_id": "esp_direct:ir-2:14->kh-1:14", "label": "ESP #14", "protocol": "esp_direct",
+                "iran_node_id": "ir-2", "kharej_node_id": "kh-1", "tunnel_id": 14, "port": 4501,
+            }], tunnels_path)
+            ssh_nodes.save_nodes_store([
+                {"id": "ir-1", "host": "198.51.100.10", "username": "root", "port": 22, "key_enrolled": True},
+                {"id": "ir-2", "host": "198.51.100.20", "username": "root", "port": 22, "key_enrolled": True},
+                {"id": "kh-1", "host": "203.0.113.10", "username": "root", "port": 22, "key_enrolled": True},
+            ], nodes_path)
+            esp14_cmds = []
+            def unm_sibling_runner(args, **kwargs):
+                cmd = " ".join(str(a) for a in args)
+                if "198.51.100.20" in cmd and "esp-tunnel.sh" not in cmd:
+                    return SimpleNamespace(returncode=0, stdout=json.dumps([
+                        {"id": 14, "protocol": "esp_direct", "ifname": "esp14", "port": 4501, "status": "active", "link_up": True},
+                    ]), stderr="")
+                if "203.0.113.10" in cmd and "esp-tunnel.sh" not in cmd:
+                    return SimpleNamespace(returncode=0, stdout=json.dumps([
+                        {"id": 13, "protocol": "esp_direct", "ifname": "esp13", "port": 500, "status": "inactive", "link_up": False, "remote_real": "198.51.100.10"},
+                        {"id": 14, "protocol": "esp_direct", "ifname": "esp14", "port": 4501, "status": "active", "link_up": True, "remote_real": "198.51.100.20"},
+                    ]), stderr="")
+                esp14_cmds.append(cmd)
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout="XFWD_DIAG: id=14 encap=no ike_port=4501 charon_port=4501 sa_installed=1 port_conflict=0 tun_loss=0 wan_loss=0\n",
+                    stderr="",
+                )
+
+            with patch("core.ssh_nodes.shutil.which", return_value="/usr/bin/ssh"):
+                ok3, err3, res3 = tunnel_manager.execute_tunnel_action(
+                    {
+                        "action": "optimize",
+                        "protocol": "esp_direct",
+                        "pair_id": "esp_direct:ir-2:14->kh-1:14",
+                        "iran": {"node_id": "ir-2", "id": 14},
+                        "kharej": {"node_id": "kh-1", "id": 14},
+                    },
+                    nodes_path_override=nodes_path,
+                    tunnels_path_override=tunnels_path,
+                    ssh_dir_override=ssh_dir,
+                    runner=unm_sibling_runner,
+                )
+            self.assertTrue(ok3, err3)
+            self.assertEqual(len(esp14_cmds), 2)
+            self.assertIn("esp13", res3.get("auto_port_note", ""))
+            self.assertIn("port 500", res3.get("auto_port_note", ""))
+
+            # Case 4: Single-endpoint optimize reports port_conflict=1 cleanly without changing port alone
+            def single_conflict_runner(args, **kwargs):
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout="XFWD_DIAG: id=13 encap=yes ike_port=500 charon_port=4501 sa_installed=0 port_conflict=1 tun_loss=100 wan_loss=0\n",
+                    stderr="",
+                )
+            with patch("core.ssh_nodes.shutil.which", return_value="/usr/bin/ssh"):
+                ok4, err4, res4 = tunnel_manager.execute_tunnel_action(
+                    {"action": "optimize", "protocol": "esp_direct", "node_id": "kh-1", "id": 13},
+                    nodes_path_override=nodes_path,
+                    tunnels_path_override=tunnels_path,
+                    ssh_dir_override=ssh_dir,
+                    runner=single_conflict_runner,
+                )
+            self.assertTrue(ok4, err4)
+            self.assertIn("4501", res4.get("auto_port_note", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

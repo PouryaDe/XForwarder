@@ -474,11 +474,19 @@ def build_lifecycle_command(
     tunnel_id: int,
     *,
     encap: Optional[str] = None,
+    ike_port: Optional[int] = None,
 ) -> str:
     """Builds a shell-quoted non-interactive lifecycle command."""
     args = ["bash", script_path, "--non-interactive", "--action", action, "--id", str(tunnel_id)]
     if encap in ("yes", "no"):
         args.extend(["--encap", encap])
+    if ike_port is not None and not isinstance(ike_port, bool):
+        try:
+            port_num = int(ike_port)
+            if 1 <= port_num <= 65535:
+                args.extend(["--ike-port", str(port_num)])
+        except (TypeError, ValueError):
+            pass
     return " ".join(shlex.quote(a) for a in args)
 
 
@@ -497,6 +505,10 @@ def _parse_xfwd_diag(stdout: str) -> Optional[Dict[str, Any]]:
         try:
             parsed = {
                 "encap": kv.get("encap", ""),
+                "ike_port": int(kv["ike_port"]) if kv.get("ike_port", "").isdigit() else None,
+                "charon_port": int(kv["charon_port"]) if kv.get("charon_port", "").isdigit() else None,
+                "sa_installed": int(kv["sa_installed"]) if kv.get("sa_installed", "").isdigit() else None,
+                "port_conflict": kv.get("port_conflict") == "1",
                 "tun_loss": int(kv["tun_loss"]) if kv.get("tun_loss", "").isdigit() else None,
                 "wan_loss": int(kv["wan_loss"]) if kv.get("wan_loss", "").isdigit() else None,
                 "suggest_encap": kv.get("suggest_encap", ""),
@@ -735,6 +747,7 @@ def _execute_single_tunnel_endpoint(
     local_dir: str,
     *,
     encap: Optional[str] = None,
+    ike_port: Optional[int] = None,
     skip_sync: bool = False,
     nodes_path_override: Optional[str] = None,
     ssh_dir_override: Optional[str] = None,
@@ -764,7 +777,7 @@ def _execute_single_tunnel_endpoint(
             if not sync_res.get("ok"):
                 return sync_res
     return run_node_command(
-        nid, build_lifecycle_command(script_path, cli_action, tid, encap=encap), timeout=45.0,
+        nid, build_lifecycle_command(script_path, cli_action, tid, encap=encap, ike_port=ike_port), timeout=45.0,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
 
@@ -776,6 +789,7 @@ def _run_tunnel_targets(
     local_dir: str,
     *,
     encap: Optional[str] = None,
+    ike_port: Optional[int] = None,
     skip_sync: bool = False,
     nodes_path_override: Optional[str] = None,
     ssh_dir_override: Optional[str] = None,
@@ -786,7 +800,7 @@ def _run_tunnel_targets(
     if len(targets) == 1:
         nid, tid = targets[0]
         per_target_res[0] = _execute_single_tunnel_endpoint(
-            nid, tid, proto, cli_action, local_dir, encap=encap, skip_sync=skip_sync,
+            nid, tid, proto, cli_action, local_dir, encap=encap, ike_port=ike_port, skip_sync=skip_sync,
             nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
         )
     else:
@@ -794,7 +808,7 @@ def _run_tunnel_targets(
 
         def _worker(idx_t: int, target_nid: str, target_tid: int) -> None:
             r = _execute_single_tunnel_endpoint(
-                target_nid, target_tid, proto, cli_action, local_dir, encap=encap, skip_sync=skip_sync,
+                target_nid, target_tid, proto, cli_action, local_dir, encap=encap, ike_port=ike_port, skip_sync=skip_sync,
                 nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
             )
             with res_lock:
@@ -819,6 +833,228 @@ def _run_tunnel_targets(
     return errors, results
 
 
+def _update_managed_tunnel_fields(
+    pair_id: str,
+    updates: Dict[str, Any],
+    tunnels_path_override: Optional[str] = None,
+) -> None:
+    if not pair_id or not updates:
+        return
+    with _TUNNELS_LOCK:
+        managed = load_managed_tunnels(tunnels_path_override)
+        changed = False
+        for m in managed:
+            if m.get("pair_id") == pair_id:
+                m.update(updates)
+                changed = True
+        if changed:
+            save_managed_tunnels(managed, tunnels_path_override)
+
+
+def _collect_node_esp_endpoints(
+    node_ids: List[str],
+    *,
+    nodes_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Discovers ESP-Direct endpoints across unique node IDs in parallel."""
+    unique_nids: List[str] = []
+    for nid in node_ids:
+        if nid and nid not in unique_nids:
+            unique_nids.append(nid)
+    by_node: Dict[str, List[Dict[str, Any]]] = {nid: [] for nid in unique_nids}
+    if not unique_nids:
+        return by_node
+
+    lock = threading.Lock()
+
+    def _probe(nid: str) -> None:
+        try:
+            res = discover_node_tunnels(
+                nid, nid,
+                nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+            )
+            eps = [ep for ep in (res.get("tunnels") or []) if isinstance(ep, dict) and ep.get("protocol") == "esp_direct"] if res.get("ok") else []
+            with lock:
+                by_node[nid] = eps
+        except Exception:
+            pass
+
+    if len(unique_nids) == 1:
+        _probe(unique_nids[0])
+    else:
+        threads = [threading.Thread(target=_probe, args=(nid,), daemon=True) for nid in unique_nids]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=14.0)
+    return by_node
+
+
+def _resolve_esp_optimize_ike_port(
+    targets: List[Tuple[str, int]],
+    *,
+    pair_id: str = "",
+    nodes_path_override: Optional[str] = None,
+    tunnels_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Tuple[Optional[int], Optional[str], List[Dict[str, Any]]]:
+    """
+    Detects IKEv2 port mismatches across both endpoints of an ESP-Direct pair and sibling
+    ESP tunnels sharing either host, returning `(aligned_ike_port, note, sibling_pairs_to_align)`.
+    """
+    if len(targets) != 2:
+        return None, None, []
+
+    by_node = _collect_node_esp_endpoints(
+        [nid for nid, _ in targets],
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+    target_set = set(targets)
+    this_eps: List[Dict[str, Any]] = []
+    this_ports: List[int] = []
+    siblings: List[Tuple[str, Dict[str, Any]]] = []
+    for nid, eps in by_node.items():
+        for ep in eps:
+            try:
+                ep_tid = int(ep.get("id") or 0)
+                ep_port = int(ep.get("port") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not (1 <= ep_port <= 65535):
+                continue
+            if (nid, ep_tid) in target_set:
+                this_eps.append(ep)
+                this_ports.append(ep_port)
+            else:
+                siblings.append((nid, ep))
+
+    sibling_ports = [int(ep["port"]) for _, ep in siblings]
+    active_sibling_ports = [
+        int(ep["port"]) for _, ep in siblings
+        if ep.get("status") == "active" or ep.get("link_up")
+    ]
+    has_ep_mismatch = len(set(this_ports)) > 1
+    has_sibling_conflict = bool(this_ports) and any(p not in this_ports for p in sibling_ports)
+    if not has_ep_mismatch and not has_sibling_conflict:
+        return None, None, []
+
+    def _pick_canonical(ports: List[int]) -> int:
+        counts: Dict[int, int] = {}
+        for p in ports:
+            counts[p] = counts.get(p, 0) + 1
+        return sorted(counts.keys(), key=lambda p: (counts[p], 1 if p == 4501 else 0, p), reverse=True)[0]
+
+    this_active = any(ep.get("status") == "active" or ep.get("link_up") for ep in this_eps)
+    if (
+        4501 in active_sibling_ports
+        or (4501 in sibling_ports and not active_sibling_ports)
+        or (4501 in this_ports and (this_active or not active_sibling_ports))
+    ):
+        target_port = 4501
+    elif active_sibling_ports:
+        target_port = _pick_canonical(active_sibling_ports)
+    elif this_active and this_ports:
+        target_port = _pick_canonical(this_ports)
+    elif sibling_ports:
+        target_port = _pick_canonical(sibling_ports)
+    else:
+        target_port = 4501
+
+    align_port: Optional[int] = target_port if set(this_ports) != {target_port} else None
+    managed = load_managed_tunnels(tunnels_path_override)
+    sibling_pairs: List[Dict[str, Any]] = []
+    seen_pair_ids = {pair_id} if pair_id else set()
+    unmanaged_conflicts: List[str] = []
+
+    for sib_nid, sib_ep in siblings:
+        sib_port = int(sib_ep.get("port") or 0)
+        if sib_port == target_port:
+            continue
+        sib_tid = int(sib_ep.get("id") or 0)
+        matched_pair = next(
+            (
+                m for m in managed
+                if m.get("protocol") == "esp_direct"
+                and (
+                    (m.get("iran_node_id") == sib_nid and int(m.get("tunnel_id") or 0) == sib_tid)
+                    or (m.get("kharej_node_id") == sib_nid and int(m.get("kharej_tunnel_id") or m.get("tunnel_id") or 0) == sib_tid)
+                )
+            ),
+            None,
+        )
+        if matched_pair and matched_pair.get("iran_node_id") and matched_pair.get("kharej_node_id"):
+            mpid = str(matched_pair.get("pair_id") or "")
+            if mpid not in seen_pair_ids:
+                seen_pair_ids.add(mpid)
+                sibling_pairs.append(matched_pair)
+        else:
+            iface = str(sib_ep.get("ifname") or f"esp{sib_tid}")
+            peer_ip = str(sib_ep.get("remote_real") or sib_nid)
+            unmanaged_conflicts.append(f"{iface} ({peer_ip}, port {sib_port})")
+
+    notes: List[str] = []
+    if align_port is not None:
+        old_desc = "/".join(str(p) for p in sorted(set(this_ports))) or "legacy"
+        notes.append(f"Aligned ESP-Direct IKEv2 port {old_desc} -> {align_port} on both endpoints to match sibling tunnel(s).")
+    if unmanaged_conflicts:
+        notes.append(
+            f"Sibling tunnel(s) {', '.join(unmanaged_conflicts)} use a different port while strongSwan listens on {target_port}; run Optimize on those tunnel pair(s) to align them to {target_port}."
+        )
+    return align_port, (" ".join(notes) if notes else None), sibling_pairs
+
+
+def _maybe_auto_switch_esp_ike_port(
+    targets: List[Tuple[str, int]],
+    proto: str,
+    cli_action: str,
+    local_dir: str,
+    results: Dict[str, Any],
+    *,
+    aligned_port: Optional[int] = None,
+    pair_id: str = "",
+    nodes_path_override: Optional[str] = None,
+    tunnels_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Tuple[Dict[str, Any], Optional[int], Optional[str]]:
+    """
+    If `optimize` ran on IKEv2 port 500 without conflict and `XFWD_DIAG` shows SA failed to
+    establish while WAN ICMP is clean, tests migrating both endpoints to port 4501.
+    """
+    if cli_action != "optimize" or proto != "esp_direct" or len(targets) != 2 or aligned_port is not None:
+        return results, aligned_port, None
+    diags = [d for d in (_parse_xfwd_diag(str(r.get("stdout", ""))) for r in results.values()) if d]
+    if any(d.get("port_conflict") for d in diags):
+        return results, aligned_port, "IKEv2 port conflict detected on endpoint(s); optimize both sides of the conflicting tunnel pair to align ports."
+    blocked_500 = any(
+        d.get("ike_port") == 500 and d.get("sa_installed") == 0 and d.get("wan_loss") is not None and d["wan_loss"] <= 3
+        for d in diags
+    )
+    if not blocked_500:
+        return results, aligned_port, None
+
+    alt_errors, alt_results = _run_tunnel_targets(
+        targets, proto, "optimize", local_dir, ike_port=4501, skip_sync=True,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+    alt_diags = [d for d in (_parse_xfwd_diag(str(r.get("stdout", ""))) for r in alt_results.values()) if d]
+    orig_loss = max((d["tun_loss"] for d in diags if d.get("tun_loss") is not None), default=100)
+    alt_loss = max((d["tun_loss"] for d in alt_diags if d.get("tun_loss") is not None), default=100)
+    alt_sa_ok = any(d.get("sa_installed") == 1 for d in alt_diags)
+    if not alt_errors and alt_diags and (alt_sa_ok or alt_loss <= orig_loss - 5):
+        _update_managed_tunnel_fields(pair_id, {"port": 4501}, tunnels_path_override)
+        return alt_results, 4501, f"Auto-switched ESP-Direct IKEv2 port 500 -> 4501 (tunnel loss {orig_loss}% -> {alt_loss}%)."
+
+    _run_tunnel_targets(
+        targets, proto, "optimize", local_dir, ike_port=500, skip_sync=True,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+    return results, aligned_port, None
+
+
 def _maybe_auto_switch_esp_encap(
     targets: List[Tuple[str, int]],
     proto: str,
@@ -826,6 +1062,7 @@ def _maybe_auto_switch_esp_encap(
     local_dir: str,
     results: Dict[str, Any],
     *,
+    ike_port: Optional[int] = None,
     pair_id: str = "",
     nodes_path_override: Optional[str] = None,
     tunnels_path_override: Optional[str] = None,
@@ -849,24 +1086,18 @@ def _maybe_auto_switch_esp_encap(
     orig_loss = max((d["tun_loss"] for d in diags if d.get("tun_loss") is not None), default=100)
 
     alt_errors, alt_results = _run_tunnel_targets(
-        targets, proto, "optimize", local_dir, encap=alt_encap, skip_sync=True,
+        targets, proto, "optimize", local_dir, encap=alt_encap, ike_port=ike_port, skip_sync=True,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
     alt_diags = [d for d in (_parse_xfwd_diag(str(r.get("stdout", ""))) for r in alt_results.values()) if d]
     alt_loss = max((d["tun_loss"] for d in alt_diags if d.get("tun_loss") is not None), default=100)
 
     if not alt_errors and alt_diags and alt_loss <= orig_loss - 5:
-        if pair_id:
-            with _TUNNELS_LOCK:
-                managed = load_managed_tunnels(tunnels_path_override)
-                for m in managed:
-                    if m.get("pair_id") == pair_id:
-                        m["encap"] = alt_encap
-                save_managed_tunnels(managed, tunnels_path_override)
+        _update_managed_tunnel_fields(pair_id, {"encap": alt_encap}, tunnels_path_override)
         return alt_results, f"Auto-switched ESP encap '{orig_encap}' -> '{alt_encap}' (tunnel loss {orig_loss}% -> {alt_loss}%)."
 
     _run_tunnel_targets(
-        targets, proto, "optimize", local_dir, encap=orig_encap, skip_sync=True,
+        targets, proto, "optimize", local_dir, encap=orig_encap, ike_port=ike_port, skip_sync=True,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
     return results, f"Kept ESP encap '{orig_encap}' (alternate '{alt_encap}' did not improve loss: {alt_loss}% vs {orig_loss}%)."
@@ -898,18 +1129,74 @@ def execute_tunnel_action(
         return False, local_dir_or_err, {}
     local_dir = local_dir_or_err
 
+    aligned_port: Optional[int] = None
+    port_note: Optional[str] = None
+    sibling_pairs_to_align: List[Dict[str, Any]] = []
+    if cli_action == "optimize" and proto == "esp_direct":
+        aligned_port, port_note, sibling_pairs_to_align = _resolve_esp_optimize_ike_port(
+            targets,
+            pair_id=pair_id,
+            nodes_path_override=nodes_path_override,
+            tunnels_path_override=tunnels_path_override,
+            ssh_dir_override=ssh_dir_override,
+            runner=runner,
+        )
+
     errors, results = _run_tunnel_targets(
-        targets, proto, cli_action, local_dir,
+        targets, proto, cli_action, local_dir, ike_port=aligned_port,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
 
+    if not errors and aligned_port is not None:
+        _update_managed_tunnel_fields(pair_id, {"port": aligned_port}, tunnels_path_override)
+
     auto_note: Optional[str] = None
     if not errors:
-        results, auto_note = _maybe_auto_switch_esp_encap(
-            targets, proto, cli_action, local_dir, results, pair_id=pair_id,
+        results, aligned_port, port_auto_note = _maybe_auto_switch_esp_ike_port(
+            targets, proto, cli_action, local_dir, results,
+            aligned_port=aligned_port, pair_id=pair_id,
             nodes_path_override=nodes_path_override, tunnels_path_override=tunnels_path_override,
             ssh_dir_override=ssh_dir_override, runner=runner,
         )
+        if port_auto_note:
+            port_note = f"{port_note} {port_auto_note}".strip() if port_note else port_auto_note
+        results, auto_note = _maybe_auto_switch_esp_encap(
+            targets, proto, cli_action, local_dir, results,
+            ike_port=aligned_port, pair_id=pair_id,
+            nodes_path_override=nodes_path_override, tunnels_path_override=tunnels_path_override,
+            ssh_dir_override=ssh_dir_override, runner=runner,
+        )
+        if sibling_pairs_to_align:
+            sib_port = aligned_port or 4501
+            aligned_labels: List[str] = []
+            failed_siblings: List[str] = []
+            for sp in sibling_pairs_to_align:
+                sp_targets = [
+                    (str(sp["iran_node_id"]), int(sp["tunnel_id"])),
+                    (str(sp["kharej_node_id"]), int(sp.get("kharej_tunnel_id") or sp["tunnel_id"])),
+                ]
+                sp_label = str(sp.get("label") or f"esp{sp['tunnel_id']}")
+                sp_errs, _ = _run_tunnel_targets(
+                    sp_targets, "esp_direct", "optimize", local_dir, ike_port=sib_port,
+                    nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+                )
+                if not sp_errs:
+                    _update_managed_tunnel_fields(str(sp.get("pair_id") or ""), {"port": sib_port}, tunnels_path_override)
+                    aligned_labels.append(sp_label)
+                else:
+                    failed_siblings.append(f"{sp_label}: {'; '.join(sp_errs)}")
+            if aligned_labels:
+                msg_sib = f"Also aligned managed sibling(s) {', '.join(aligned_labels)} to IKEv2 port {sib_port}."
+                port_note = f"{port_note} {msg_sib}".strip() if port_note else msg_sib
+            if failed_siblings:
+                msg_fail = f"Failed to align sibling(s) to port {sib_port}: {' | '.join(failed_siblings)}."
+                port_note = f"{port_note} {msg_fail}".strip() if port_note else msg_fail
+
+    if not errors and not port_note and cli_action == "optimize" and proto == "esp_direct" and len(targets) == 1:
+        diags = [d for d in (_parse_xfwd_diag(str(r.get("stdout", ""))) for r in results.values()) if d]
+        if any(d.get("port_conflict") for d in diags):
+            c_port = next((d["charon_port"] for d in diags if d.get("charon_port")), 4501)
+            port_note = f"Endpoint IKEv2 port differs from active charon port ({c_port}); optimize the paired tunnel on both servers with '--ike-port {c_port}'."
 
     if cli_action == "uninstall" and pair_id:
         any_ok = any(isinstance(r, dict) and r.get("ok") for r in results.values())
@@ -924,6 +1211,8 @@ def execute_tunnel_action(
     extra: Dict[str, Any] = {"results": results}
     if auto_note:
         extra["auto_encap_note"] = auto_note
+    if port_note:
+        extra["auto_port_note"] = port_note
     return (False, "; ".join(errors), extra) if errors else (True, "", extra)
 
 

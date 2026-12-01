@@ -734,6 +734,23 @@ def recommend_tunnel_params(
         rec["mode"] = "xforwarder"
         rec["encap"] = "no"
         rec["psk"] = secrets.token_hex(32)
+        mismatched_esp: List[str] = []
+        for ep in endpoints:
+            if ep.get("protocol") != "esp_direct" or ep.get("node_id") not in (iran_node["id"], kharej_node["id"]):
+                continue
+            raw_ep_port = ep.get("port")
+            if isinstance(raw_ep_port, bool):
+                continue
+            try:
+                ep_port = int(raw_ep_port) if raw_ep_port not in (None, "") else 4501
+            except (TypeError, ValueError):
+                continue
+            if 1 <= ep_port <= 65535 and ep_port != port:
+                mismatched_esp.append(f"{ep.get('ifname') or ('esp' + str(ep.get('id', '?')))} (port {ep_port})")
+        if mismatched_esp:
+            warnings.append(
+                f"Existing ESP-Direct tunnel(s) {', '.join(mismatched_esp)} use a different IKEv2 port than {port}; strongSwan shares one global port per server. Run Optimize on existing tunnel(s) after creation to align all ESP tunnels to {port}."
+            )
     elif protocol == "tcp_tun":
         if min_ram < 1000 or min_cores <= 1:
             rec["streams"], rec["race"], rec["race_small"] = 4, 1, 2

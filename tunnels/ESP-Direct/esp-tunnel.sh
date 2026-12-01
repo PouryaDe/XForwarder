@@ -616,8 +616,46 @@ read_charon_configured_port() {
     echo "500"
 }
 
+get_sibling_esp_port_conflicts() {
+    local exclude_tid="${1:-}" target_port="${2:-}" active_port="${3:-}"
+    local f="" base="" other_tid="" other_port="" up_f=""
+    local all_conflicts="" active_conflicts=""
+    local sas_out=""
+    if command -v swanctl &>/dev/null && systemctl is-active --quiet strongswan 2>/dev/null; then
+        sas_out=$(swanctl --list-sas 2>/dev/null || true)
+    fi
+    for f in "${SWANCTL_DIR}"/esp-tun-*.conf; do
+        [ -e "$f" ] || continue
+        base=$(basename "$f")
+        other_tid="${base#esp-tun-}"
+        other_tid="${other_tid%.conf}"
+        [[ "$other_tid" =~ ^[0-9]+$ ]] || continue
+        [ -n "$exclude_tid" ] && [ "$other_tid" = "$exclude_tid" ] && continue
+
+        other_port=$(grep -E '^[[:space:]]*local_port[[:space:]]*=' "$f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
+        if [ -z "$other_port" ]; then
+            up_f="${SCRIPTS_DIR}/esp${other_tid}-up.sh"
+            [ -f "$up_f" ] && other_port=$(extract_up_var "IKE_PORT" "$up_f")
+        fi
+        [[ "$other_port" =~ ^[0-9]+$ ]] && [ "$other_port" -ge 1 ] && [ "$other_port" -le 65535 ] || other_port="500"
+
+        if [ -n "$target_port" ] && [ "$other_port" != "$target_port" ]; then
+            all_conflicts="${all_conflicts:+${all_conflicts}, }esp${other_tid}:${other_port}"
+            if [ -n "$active_port" ] && [ "$other_port" = "$active_port" ]; then
+                # Check actual established/installed SA rather than RemainAfterExit oneshot unit state
+                if printf '%s\n' "$sas_out" | grep -Eq "esp-tun-${other_tid}:.*ESTABLISHED|esp-tun-${other_tid}-child:.*INSTALLED"; then
+                    active_conflicts="${active_conflicts:+${active_conflicts}, }esp${other_tid}:${other_port}"
+                fi
+            fi
+        fi
+    done
+    printf '%s|%s\n' "$all_conflicts" "$active_conflicts"
+}
+
 ensure_charon_no_routes() {
     local ike_port="${1:-${DEFAULT_IKE_PORT}}"
+    local tid="${2:-}"
+    local force_port="${3:-0}"
     [[ "$ike_port" =~ ^[0-9]+$ ]] && [ "$ike_port" -ge 1 ] && [ "$ike_port" -le 65535 ] || ike_port="${DEFAULT_IKE_PORT}"
     local nat_t_port
     nat_t_port=$(calc_nat_t_port "$ike_port")
@@ -635,6 +673,19 @@ ensure_charon_no_routes() {
         local prev_port had_port_override=0
         prev_port=$(read_charon_configured_port)
         [ -f "${STRONGSWAN_DIR}/xmanager-esp-port.conf" ] && had_port_override=1
+        local conflict_pair all_conflicts="" active_conflicts=""
+        if [ -n "$tid" ]; then
+            conflict_pair=$(get_sibling_esp_port_conflicts "$tid" "$ike_port" "$prev_port")
+            all_conflicts="${conflict_pair%%|*}"
+            active_conflicts="${conflict_pair#*|}"
+        fi
+        if [ "$force_port" != "1" ] && [ -f "${STRONGSWAN_DIR}/xmanager-esp.conf" ] && [ "$prev_port" != "$ike_port" ] && [ -n "$active_conflicts" ]; then
+            msg_warn "Preserving active strongSwan IKEv2 port ${prev_port} used by sibling tunnel(s) (${active_conflicts}) so running tunnels stay up; align esp${tid} on BOTH servers with '--ike-port ${prev_port}' (or align all tunnels to ${DEFAULT_IKE_PORT})."
+            return 0
+        fi
+        if [ -n "$all_conflicts" ]; then
+            msg_warn "esp${tid} uses IKEv2 port ${ike_port}, which differs from sibling tunnel(s) (${all_conflicts}). strongSwan shares one global port per host; align all ESP tunnels to one IKEv2 port (recommended: ${DEFAULT_IKE_PORT})."
+        fi
         mkdir -p "${STRONGSWAN_DIR}"
         rm -f "${STRONGSWAN_DIR}/xmanager-esp-port.conf"
         cat > "${STRONGSWAN_DIR}/xmanager-esp.conf" <<CHARON
@@ -1324,7 +1375,9 @@ setup_role() {
     local wd_script="${SCRIPTS_DIR}/${tun_if}-watchdog.sh"
 
     persist_sysctl_tuning
-    ensure_charon_no_routes "$ike_port"
+    local force_ike_port=0
+    [ -n "${CLI_UPGRADE_IKE_PORT:-}" ] && force_ike_port=1
+    ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port"
     generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port"
     generate_esp_up "$up_script"
     generate_esp_down "$down_script"
@@ -1678,22 +1731,31 @@ diagnose_esp_health() {
     [ -n "$remote_tun_ip" ] && tun_loss=$(_ping_loss_pct "$remote_tun_ip" 10 0.2)
     [ -n "$remote_real" ] && wan_loss=$(_ping_loss_pct "$remote_real" 10 0.2)
 
+    local charon_port port_conflict=0
+    charon_port=$(read_charon_configured_port)
+    if [ "$ike_port" != "$charon_port" ] && { [ -f "${STRONGSWAN_DIR}/xmanager-esp.conf" ] || [ -f "${STRONGSWAN_DIR}/xmanager-esp-port.conf" ]; }; then
+        port_conflict=1
+    fi
+
     local alt_encap=""
-    if [ "$tun_loss" -ge 10 ] && [ "$wan_loss" -le 3 ]; then
+    if [ "$port_conflict" -eq 0 ] && [ "$tun_loss" -ge 10 ] && [ "$wan_loss" -le 3 ]; then
         [ "$encap_mode" = "yes" ] && alt_encap="no" || alt_encap="yes"
     fi
-    if [ "$sa_installed" -eq 0 ] && [ "$wan_loss" -le 3 ] && [ "$ike_port" = "500" ]; then
-        echo "XFWD_DIAG: id=${tid} encap=${encap_mode} ike_port=${ike_port} tun_loss=${tun_loss} wan_loss=${wan_loss}"
+    if [ "$port_conflict" -eq 1 ]; then
+        echo "XFWD_DIAG: id=${tid} encap=${encap_mode} ike_port=${ike_port} charon_port=${charon_port} sa_installed=${sa_installed} port_conflict=1 tun_loss=${tun_loss} wan_loss=${wan_loss}"
+        msg_warn "esp${tid}: IKEv2 port (${ike_port}) differs from active charon port (${charon_port}) — align both servers with '--ike-port ${charon_port}' (or '${DEFAULT_IKE_PORT}')."
+    elif [ "$sa_installed" -eq 0 ] && [ "$wan_loss" -le 3 ] && [ "$ike_port" = "500" ]; then
+        echo "XFWD_DIAG: id=${tid} encap=${encap_mode} ike_port=${ike_port} charon_port=${charon_port} sa_installed=0 port_conflict=0 tun_loss=${tun_loss} wan_loss=${wan_loss}"
         msg_warn "esp${tid}: IKEv2 SA did not establish on UDP/500 while WAN ICMP is clean (${wan_loss}%) — ISP NAT/ALG on port 500 suspected; re-run with '--ike-port ${DEFAULT_IKE_PORT}' on both servers."
     elif [ -n "$alt_encap" ]; then
-        echo "XFWD_DIAG: id=${tid} encap=${encap_mode} tun_loss=${tun_loss} wan_loss=${wan_loss} suggest_encap=${alt_encap}"
+        echo "XFWD_DIAG: id=${tid} encap=${encap_mode} ike_port=${ike_port} charon_port=${charon_port} sa_installed=${sa_installed} port_conflict=0 tun_loss=${tun_loss} wan_loss=${wan_loss} suggest_encap=${alt_encap}"
         if [ "$encap_mode" = "yes" ]; then
             msg_warn "esp${tid}: UDP 4500 tunnel loss (${tun_loss}%) >> WAN ICMP loss (${wan_loss}%) — UDP-4500 throttling suspected; switching to Raw ESP (--encap no) recommended."
         else
             msg_warn "esp${tid}: Raw ESP Proto-50 loss (${tun_loss}%) >> WAN ICMP loss (${wan_loss}%) — Proto-50 filtering suspected; switching to ESP-in-UDP (--encap yes) recommended."
         fi
     else
-        echo "XFWD_DIAG: id=${tid} encap=${encap_mode} tun_loss=${tun_loss} wan_loss=${wan_loss}"
+        echo "XFWD_DIAG: id=${tid} encap=${encap_mode} ike_port=${ike_port} charon_port=${charon_port} sa_installed=${sa_installed} port_conflict=0 tun_loss=${tun_loss} wan_loss=${wan_loss}"
         if [ "$tun_loss" -le 3 ]; then
             msg_ok "esp${tid} post-optimize probe: tunnel loss=${tun_loss}%, WAN loss=${wan_loss}% (encap=${encap_mode})."
         elif [ "$wan_loss" -ge 5 ]; then
@@ -1768,7 +1830,7 @@ upgrade_single_tunnel() {
     if [ -z "$ike_port" ] && [ -f "$swan_f" ]; then
         ike_port=$(grep -E '^[[:space:]]*local_port[[:space:]]*=' "$swan_f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
     fi
-    if [ -z "$ike_port" ] && [ -f "${STRONGSWAN_DIR}/xmanager-esp-port.conf" ]; then
+    if [ -z "$ike_port" ] && { [ -f "${STRONGSWAN_DIR}/xmanager-esp-port.conf" ] || [ -f "${STRONGSWAN_DIR}/xmanager-esp.conf" ]; }; then
         ike_port=$(read_charon_configured_port)
     fi
     [[ "$ike_port" =~ ^[0-9]+$ ]] && [ "$ike_port" -ge 1 ] && [ "$ike_port" -le 65535 ] || ike_port="500"
@@ -1831,7 +1893,9 @@ upgrade_single_tunnel() {
     RULE_PRIORITY="$rule_prio"
     ROUTE_MARK="$route_mark"
 
-    ensure_charon_no_routes "$ike_port"
+    local force_ike_port=0
+    [ -n "${CLI_UPGRADE_IKE_PORT:-}" ] && force_ike_port=1
+    ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port"
     generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port"
     generate_esp_up "$up_f"
     generate_esp_down "$down_f"
@@ -1910,6 +1974,20 @@ do_upgrade_tunnels() {
             fail_cnt=$(( fail_cnt + 1 ))
         fi
     done
+
+    if [ ${#ids[@]} -gt 1 ]; then
+        local active_cport mismatch_list="" p_check=""
+        active_cport=$(read_charon_configured_port)
+        for tid in "${ids[@]}"; do
+            p_check=$(extract_up_var "IKE_PORT" "${SCRIPTS_DIR}/esp${tid}-up.sh")
+            if [ -n "$p_check" ] && [ "$p_check" != "$active_cport" ]; then
+                mismatch_list="${mismatch_list:+${mismatch_list}, }esp${tid}:${p_check}"
+            fi
+        done
+        if [ -n "$mismatch_list" ]; then
+            msg_warn "IKEv2 port mismatch detected against active charon port ${active_cport}: ${mismatch_list}. Run '--action optimize --id <ID> --ike-port ${active_cport}' on BOTH servers for those tunnel(s)."
+        fi
+    fi
 
     echo ""
     if [ "$fail_cnt" -eq 0 ]; then
@@ -2147,7 +2225,9 @@ cli_esp_install() {
     local wd_script="${SCRIPTS_DIR}/${tun_if}-watchdog.sh"
 
     persist_sysctl_tuning
-    ensure_charon_no_routes "$ike_port"
+    local force_ike_port=0
+    [ -n "${CLI_UPGRADE_IKE_PORT:-}" ] && force_ike_port=1
+    ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port"
     generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port"
     generate_esp_up "$up_script"
     generate_esp_down "$down_script"

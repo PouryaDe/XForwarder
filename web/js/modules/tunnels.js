@@ -1126,14 +1126,18 @@ export async function triggerTunnelAction(idx, action) {
         });
         const data = await parseJsonSafe(res);
         if (!res.ok || !data.ok) throw new Error(data.error || "Tunnel action failed");
+        let actionResult = data;
         if (res.status === 202 && data.job_id) {
-            await pollTunnelActionJob(data.job_id);
+            const job = await pollTunnelActionJob(data.job_id);
+            actionResult = job?.result || {};
         }
         succeeded = true;
         if (action === "delete") {
             await animateSmoothExit(visualEls);
         }
-        showToast(t("tunnels.action_done", { action }, `Tunnel '${action}' completed`), "success");
+        const extraNotes = [actionResult?.auto_port_note, actionResult?.auto_encap_note].filter(Boolean).join(" ");
+        const doneMsg = extraNotes || t("tunnels.action_done", { action }, `Tunnel '${action}' completed`);
+        showToast(doneMsg, "success");
     } catch (e) {
         setTunnelVisualState(idx, actionKey, visualCls, false);
         showToast(e.message || "Tunnel action failed", "error");
