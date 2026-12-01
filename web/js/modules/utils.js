@@ -626,3 +626,73 @@ if (typeof document !== "undefined") {
     }
 }
 
+/** Default IANA timezone used across all dashboard timestamps and charts. */
+export const DEFAULT_PANEL_TIMEZONE = "Asia/Tehran";
+
+/**
+ * Normalizes a Date, Unix epoch (seconds or ms), or ISO timestamp into a valid Date.
+ * Returns null for invalid/empty values; omitted (undefined) defaults to now.
+ */
+function _toValidDate(dateOrTs) {
+    if (dateOrTs === undefined) return new Date();
+    if (dateOrTs === null) return null;
+    if (dateOrTs instanceof Date) {
+        return isNaN(dateOrTs.getTime()) ? null : dateOrTs;
+    }
+    if (typeof dateOrTs === "number") {
+        if (!isFinite(dateOrTs) || dateOrTs <= 0) return null;
+        const ms = dateOrTs < 1e12 ? dateOrTs * 1000 : dateOrTs;
+        const d = new Date(ms);
+        return isNaN(d.getTime()) ? null : d;
+    }
+    if (typeof dateOrTs === "string") {
+        const trimmed = dateOrTs.trim();
+        if (!trimmed) return null;
+        const num = Number(trimmed);
+        if (!isNaN(num)) return num > 0 ? _toValidDate(num) : null;
+        const d = new Date(trimmed);
+        return isNaN(d.getTime()) ? null : d;
+    }
+    return null;
+}
+
+/** Formats date + time in 24-hour (`h23`) panel timezone (defaults to Asia/Tehran). */
+export function formatPanelDateTime(dateOrTs = new Date(), options = {}, timeZone = DEFAULT_PANEL_TIMEZONE) {
+    const dt = _toValidDate(dateOrTs);
+    if (!dt) return "-";
+    const fmtOpts = { hourCycle: "h23", timeZone, ...options };
+    try {
+        return dt.toLocaleString("en-CA", fmtOpts);
+    } catch (_) {
+        const { timeZone: _tz, ...rest } = fmtOpts;
+        return dt.toLocaleString(undefined, rest);
+    }
+}
+
+/** Formats time (`HH:MM:SS` by default) in 24-hour (`h23`) panel timezone. */
+export function formatPanelTime(dateOrTs = new Date(), options = {}, timeZone = DEFAULT_PANEL_TIMEZONE) {
+    const dt = _toValidDate(dateOrTs);
+    if (!dt) return "-";
+    const fmtOpts = { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23", timeZone, ...options };
+    try {
+        return dt.toLocaleTimeString("en-GB", fmtOpts);
+    } catch (_) {
+        const { timeZone: _tz, ...rest } = fmtOpts;
+        return dt.toLocaleTimeString(undefined, rest);
+    }
+}
+
+/** Formats calendar date (`YYYY-MM-DD` by default) in panel timezone. */
+export function formatPanelDate(dateOrTs = new Date(), options = {}, timeZone = DEFAULT_PANEL_TIMEZONE) {
+    const dt = _toValidDate(dateOrTs);
+    if (!dt) return "-";
+    const fmtOpts = { timeZone, ...options };
+    try {
+        return dt.toLocaleDateString("en-CA", fmtOpts);
+    } catch (_) {
+        const { timeZone: _tz, ...rest } = fmtOpts;
+        return dt.toLocaleDateString(undefined, rest);
+    }
+}
+
+

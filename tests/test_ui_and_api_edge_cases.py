@@ -2205,11 +2205,11 @@ stream {
         with open(sh_path, "r", encoding="utf-8") as f:
             sh_code = f.read()
 
-        # 1. Version 1.14.2 alignment across stack
-        self.assertIn('APP_VERSION = "1.14.3"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.14.3"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.14.3</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.14.3</span>', html)
+        # 1. Version 1.14.4 alignment across stack
+        self.assertIn('APP_VERSION = "1.14.4"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.14.4"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.14.4</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.14.4</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
 
@@ -4249,23 +4249,39 @@ process.exit(0);
                         os.environ.pop("XFWD_CONFIG_PATH", None)
 
     def test_http11_keepalive_and_nonblocking_fonts(self):
-        """Verifies HTTP/1.1 Keep-Alive connection reuse, static asset caching, and non-render-blocking Google Fonts."""
+        """Verifies HTTP/1.1 Keep-Alive connection reuse, TCP_NODELAY, listen backlog, /api/network alias, and non-render-blocking Google Fonts."""
         import http.client
+        from core.web_server import _XForwarderThreadingHTTPServer
 
         self.assertEqual(XForwarderWebHandler.protocol_version, "HTTP/1.1")
         self.assertGreaterEqual(XForwarderWebHandler.timeout, 60)
+        self.assertTrue(XForwarderWebHandler.disable_nagle_algorithm)
+        self.assertGreaterEqual(_XForwarderThreadingHTTPServer.request_queue_size, 128)
 
         with open(os.path.join(REPO_ROOT, "web", "index.html"), "r", encoding="utf-8") as f:
             html = f.read()
         self.assertIn('media="print" onload="this.media=\'all\'"', html)
         self.assertIn("<noscript>", html)
 
-        server = HTTPServer(("127.0.0.1", 0), XForwarderWebHandler)
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "api.js"), "r", encoding="utf-8") as f:
+            api_js = f.read()
+        self.assertIn("AbortController", api_js)
+        self.assertIn("TimeoutError", api_js)
+
+        server = _XForwarderThreadingHTTPServer(("127.0.0.1", 0), XForwarderWebHandler)
         port = server.server_port
         t = threading.Thread(target=server.serve_forever, daemon=True)
         t.start()
         try:
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3.0)
+            with SESSION_LOCK:
+                ACTIVE_SESSIONS["test-net-alias-tok"] = {
+                    "username": "admin",
+                    "created_at": time.time(),
+                    "last_active": time.time(),
+                    "expires_at": time.time() + 3600,
+                    "ip": "127.0.0.1",
+                }
             try:
                 # 1. HTML keeps no-store while reusing Keep-Alive socket
                 conn.request("GET", "/xfwd-admin/", headers={"Accept-Encoding": "gzip"})
@@ -4282,11 +4298,138 @@ process.exit(0);
                 self.assertEqual(r2.status, 200)
                 self.assertIn("max-age=300", r2.getheader("Cache-Control", ""))
                 self.assertIs(conn.sock, sock1, "Expected HTTP/1.1 Keep-Alive socket reuse")
+
+                # 3. /api/network alias works cleanly alongside /api/network/interfaces
+                with patch("core.web_server.get_network_interfaces_info", return_value={"ok": True, "tunnel_interfaces": []}):
+                    conn.request("GET", "/xfwd-admin/api/network", headers={"X-Session-Token": "test-net-alias-tok"})
+                    r3 = conn.getresponse()
+                    r3.read()
+                    self.assertEqual(r3.status, 200)
+                    self.assertIs(conn.sock, sock1)
             finally:
+                with SESSION_LOCK:
+                    ACTIVE_SESSIONS.pop("test-net-alias-tok", None)
                 conn.close()
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_panel_default_tehran_timezone(self):
+        """Verifies panel timestamp formatters default to Asia/Tehran and SQLite traffic buckets use localtime."""
+        import shutil
+        import subprocess
+
+        utils_path = os.path.join(REPO_ROOT, "web", "js", "modules", "utils.js")
+        with open(utils_path, "r", encoding="utf-8") as f:
+            utils_src = f.read()
+        self.assertIn('DEFAULT_PANEL_TIMEZONE = "Asia/Tehran"', utils_src)
+
+        for mod_name in ("logs.js", "api_keys.js", "rules.js", "system.js", "traffic.js", "quality.js"):
+            mod_path = os.path.join(REPO_ROOT, "web", "js", "modules", mod_name)
+            with open(mod_path, "r", encoding="utf-8") as f:
+                mod_src = f.read()
+            self.assertNotIn("toLocaleTimeString(", mod_src, f"{mod_name} should use formatPanelTime instead of raw toLocaleTimeString")
+            self.assertIsNone(re.search(r"new Date\([^)]*\)\s*\.\s*toLocale(?:Date|Time)?String\(", mod_src), f"{mod_name} should use formatPanelDateTime instead of raw Date.toLocale*String")
+
+        with open(os.path.join(REPO_ROOT, "core", "traffic.py"), "r", encoding="utf-8") as f:
+            traffic_py = f.read()
+        self.assertIn("'unixepoch', 'localtime'", traffic_py)
+
+        if shutil.which("node"):
+            node_script = (
+                "import { DEFAULT_PANEL_TIMEZONE, formatPanelTime, formatPanelDateTime, formatPanelDate } from "
+                + json.dumps("file:///" + utils_path.replace("\\", "/"))
+                + ";\n"
+                "const ts = 1700000000;\n"  # 2023-11-14 22:13:20 UTC -> 2023-11-15 01:43:20 Asia/Tehran (+03:30)
+                "const midnightIso = '2026-12-01T20:30:00Z';\n"  # 00:00:00 Asia/Tehran
+                "console.log(JSON.stringify({\n"
+                "  tz: DEFAULT_PANEL_TIMEZONE,\n"
+                "  t: formatPanelTime(ts),\n"
+                "  dt: formatPanelDateTime(ts),\n"
+                "  midT: formatPanelTime(midnightIso),\n"
+                "  midDt: formatPanelDateTime(midnightIso),\n"
+                "  midD: formatPanelDate(midnightIso),\n"
+                "  badEmpty: formatPanelTime(''),\n"
+                "  badSpace: formatPanelTime('   '),\n"
+                "  badNull: formatPanelDateTime(null),\n"
+                "  badZero: formatPanelTime(0),\n"
+                "  badNeg: formatPanelDate(-5),\n"
+                "  badStr: formatPanelDateTime('not-a-date')\n"
+                "}));\n"
+            )
+            proc = subprocess.run(
+                ["node", "--input-type=module", "-e", node_script],
+                capture_output=True, text=True, timeout=10, check=True,
+            )
+            res = json.loads(proc.stdout.strip())
+            self.assertEqual(res["tz"], "Asia/Tehran")
+            self.assertEqual(res["t"], "01:43:20")
+            self.assertIn("2023-11-15", res["dt"])
+            self.assertIn("01:43:20", res["dt"])
+            self.assertEqual(res["midT"], "00:00:00")
+            self.assertIn("00:00:00", res["midDt"])
+            self.assertEqual(res["midD"], "2026-12-02")
+            for k in ("badEmpty", "badSpace", "badNull", "badZero", "badNeg", "badStr"):
+                self.assertEqual(res[k], "-", f"Expected '-' for invalid input {k}")
+
+    def test_http11_body_framing_and_fetch_interceptor_edge_cases(self):
+        """Verifies 400/413 HTTP framing safety on malformed/oversized bodies and api.js AbortController timeout routing."""
+        import socket as _sock
+        import shutil
+        import subprocess
+        from core.web_server import _XForwarderThreadingHTTPServer
+
+        server = _XForwarderThreadingHTTPServer(("127.0.0.1", 0), XForwarderWebHandler)
+        port = server.server_port
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            for bad_len, expected_code in (("invalid", "400"), ("-10", "400"), ("70000", "413")):
+                s = _sock.create_connection(("127.0.0.1", port), timeout=3.0)
+                try:
+                    raw_req = (
+                        f"POST /xfwd-admin/api/login HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{port}\r\n"
+                        f"Origin: http://127.0.0.1:{port}\r\n"
+                        f"Content-Length: {bad_len}\r\n\r\n"
+                    ).encode("ascii")
+                    s.sendall(raw_req)
+                    resp = s.recv(4096).decode("utf-8", errors="replace")
+                    self.assertIn(f"HTTP/1.1 {expected_code}", resp)
+                    self.assertIn("connection: close", resp.lower())
+                finally:
+                    s.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        if shutil.which("node"):
+            api_path = os.path.join(REPO_ROOT, "web", "js", "modules", "api.js")
+            node_script = (
+                "const calls = [];\n"
+                "globalThis.window = {\n"
+                "  location: { pathname: '/xfwd-admin/overview' },\n"
+                "  fetch: async (res, init) => { calls.push({ res, hasSignal: Boolean(init && init.signal) }); return { ok: true, status: 200 }; }\n"
+                "};\n"
+                "globalThis.localStorage = { getItem: () => 'tok123' };\n"
+                "const origSetTimeout = globalThis.setTimeout;\n"
+                "const timeouts = [];\n"
+                "globalThis.setTimeout = (fn, ms, ...args) => { timeouts.push(ms); return origSetTimeout(fn, ms, ...args); };\n"
+                "await import(" + json.dumps("file:///" + api_path.replace("\\", "/")) + ");\n"
+                "await window.fetch('/xfwd-admin/api/rules');\n"
+                "await window.fetch('/xfwd-admin/api/rules/bulk-edit', { method: 'POST' });\n"
+                "const callerCtrl = new AbortController();\n"
+                "await window.fetch('/xfwd-admin/api/rules', { signal: callerCtrl.signal });\n"
+                "console.log(JSON.stringify({ calls, timeouts }));\n"
+            )
+            proc = subprocess.run(
+                ["node", "--input-type=module", "-e", node_script],
+                capture_output=True, text=True, timeout=10, check=True,
+            )
+            res = json.loads(proc.stdout.strip())
+            self.assertEqual(len(res["calls"]), 3)
+            self.assertTrue(all(c["hasSignal"] for c in res["calls"]))
+            self.assertEqual(res["timeouts"], [25000, 90000])
 
 
 if __name__ == "__main__":

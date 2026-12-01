@@ -361,10 +361,21 @@ def _require_scope(handler: Any, required_scope: str = "read") -> bool:
 def _parse_json_body(handler: Any) -> Tuple[bool, Any]:
     """Reads and parses up to 64KB JSON request payload."""
     headers = getattr(handler, "headers", None)
-    content_len = int((headers.get("Content-Length", 0) if headers else 0) or 0)
-    if content_len <= 0:
+    raw_len = (headers.get("Content-Length", "0") if headers else "0") or "0"
+    try:
+        content_len = int(raw_len)
+    except (ValueError, TypeError):
+        handler.close_connection = True
+        handler.send_json({"ok": False, "error": "Invalid Content-Length"}, 400)
+        return False, None
+    if content_len < 0:
+        handler.close_connection = True
+        handler.send_json({"ok": False, "error": "Invalid Content-Length"}, 400)
+        return False, None
+    if content_len == 0:
         return True, {}
     if content_len > 65536:
+        handler.close_connection = True
         handler.send_json({"ok": False, "error": "Payload too large"}, 413)
         return False, None
     raw_body = handler.rfile.read(content_len).decode("utf-8", errors="replace")
@@ -386,8 +397,11 @@ def _reject_disallowed_origin(handler: Any) -> bool:
             drain_len = int((headers.get("Content-Length", 0) if headers else 0) or 0)
             if 0 < drain_len <= 65536:
                 handler.rfile.read(drain_len)
+            elif drain_len > 65536 or drain_len < 0:
+                handler.close_connection = True
         except Exception:
-            pass
+            # Close keep-alive stream if unread/malformed body framing cannot be drained
+            handler.close_connection = True
         handler.send_json({"ok": False, "error": "Cross-origin request rejected"}, 403)
         return True
     return False
@@ -399,6 +413,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
     sys_version = ""
     protocol_version = "HTTP/1.1"
     timeout = 75
+    disable_nagle_algorithm = True
 
     def apply_security_headers(self, cookie_token: Optional[str] = None, include_cache_control: bool = True):
         """Applies comprehensive OWASP recommended security headers."""
@@ -438,7 +453,9 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", f"xfwd_session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict{secure_flag}")
             self.send_header("Set-Cookie", f"fwdman_session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict{secure_flag}")
 
-        if not getattr(self, "close_connection", False):
+        if getattr(self, "close_connection", False):
+            self.send_header("Connection", "close")
+        else:
             self.send_header("Keep-Alive", "timeout=60, max=100")
 
     def send_json(self, data: dict, status: int = 200, cookie_token: Optional[str] = None):
@@ -958,7 +975,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
             elif subpath == "/api/services/status":
                 self.send_json(get_services_status())
                 return
-            elif subpath == "/api/network/interfaces":
+            elif subpath in ("/api/network/interfaces", "/api/network"):
                 self.send_json(get_network_interfaces_info())
                 return
             elif subpath == "/api/nodes":
@@ -2599,6 +2616,13 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
         self.send_error(404, "Not Found")
 
 
+class _XForwarderThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer with expanded listen backlog for concurrent HTTP/1.1 browser pools."""
+    allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 128
+
+
 class XForwarderWebServer:
     def __init__(self, bind_host: Optional[str] = None, port: Optional[int] = None):
         cfg = load_config()
@@ -2613,7 +2637,7 @@ class XForwarderWebServer:
     def start(self):
         XForwarderWebHandler.server_instance = self
         server_address = (self.bind_host, self.port)
-        self.httpd = ThreadingHTTPServer(server_address, XForwarderWebHandler)
+        self.httpd = _XForwarderThreadingHTTPServer(server_address, XForwarderWebHandler)
         self.httpd.daemon_threads = True
 
         # SSL Configuration if cert and key provided

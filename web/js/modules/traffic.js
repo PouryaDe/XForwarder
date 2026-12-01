@@ -3,13 +3,41 @@
 // ============================================================================
 
 import { API_BASE } from "./api.js";
-import { formatBytes, showToast, escapeHtml, askConfirm, compareNatural } from "./utils.js";
+import { formatBytes, showToast, escapeHtml, askConfirm, compareNatural, formatPanelTime, formatPanelDate, formatPanelDateTime } from "./utils.js";
 import { currentRules, lastRuntime, lastTrafficData } from "./state.js";
 import { t } from "./i18n.js";
 
 let currentTrafficEntity = "all:all";
 let currentTrafficPeriod = "24h";
 let trafficModalLoading = false;
+
+/** Formats SQLite traffic bucket timestamps into Tehran-localized chart and table labels. */
+function formatTrafficBucket(row, period) {
+    const rawLabel = (row && (row.period || row.label)) ? String(row.period || row.label) : "";
+    const ts = row && row.timestamp ? Number(row.timestamp) : 0;
+    if (ts > 0) {
+        if (period === "24h") {
+            const hm = formatPanelTime(ts, { hour: "2-digit", minute: "2-digit", second: undefined });
+            const full = formatPanelDateTime(ts, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+            return { shortLabel: hm, fullLabel: full };
+        }
+        if (period === "7d" || period === "30d") {
+            const md = formatPanelDate(ts, { month: "2-digit", day: "2-digit" }).replace(/-/g, "/");
+            const full = formatPanelDate(ts, { year: "numeric", month: "2-digit", day: "2-digit" });
+            return { shortLabel: md, fullLabel: full };
+        }
+        const ym = formatPanelDate(ts, { year: "numeric", month: "2-digit" });
+        return { shortLabel: ym, fullLabel: ym };
+    }
+    let shortLabel = rawLabel;
+    if (period === "24h" && shortLabel.includes(" ")) {
+        shortLabel = shortLabel.split(" ")[1] || shortLabel;
+    } else if (shortLabel.includes("-")) {
+        const parts = shortLabel.split("-");
+        if (parts.length === 3) shortLabel = `${parts[1]}/${parts[2]}`;
+    }
+    return { shortLabel, fullLabel: rawLabel };
+}
 
 export function populateTrafficEntitySelect(selectedType, selectedId) {
     const portOptgroup = document.getElementById("trafficPortOptgroup");
@@ -200,15 +228,7 @@ export function renderTrafficBarsChart(rows) {
         const txPct = total > 0 ? Math.round((tx / total) * 100) : 50;
         const rxPct = 100 - txPct;
 
-        let label = r.period || r.label || "";
-        if (currentTrafficPeriod === "24h" && label.includes(" ")) {
-            label = label.split(" ")[1] || label;
-        } else if ((currentTrafficPeriod === "7d" || currentTrafficPeriod === "30d") && label.includes("-")) {
-            const parts = label.split("-");
-            if (parts.length === 3) label = `${parts[1]}/${parts[2]}`;
-        }
-
-        const fullTime = r.period || r.label || "";
+        const { shortLabel: label, fullLabel: fullTime } = formatTrafficBucket(r, currentTrafficPeriod);
         const isPeak = total === maxVal && total > 0;
 
         let posClass = "pos-center";
@@ -255,7 +275,7 @@ export function renderTrafficTable(rows) {
         const tx = r.tx_bytes || 0;
         const rx = r.rx_bytes || 0;
         const sharePct = Math.min(100, Math.round((total / totalSum) * 100));
-        const timeLabel = r.period || r.label || "";
+        const { fullLabel: timeLabel } = formatTrafficBucket(r, currentTrafficPeriod);
 
         return `
             <tr>
@@ -362,8 +382,7 @@ export async function loadTrafficModalData() {
         if (cycleTotalEl) cycleTotalEl.textContent = formatBytes(cycleBytes);
         if (cycleMetaEl) {
             if (summary.reset_timestamp) {
-                const dt = new Date(summary.reset_timestamp * 1000);
-                cycleMetaEl.textContent = `Reset: ${dt.toLocaleDateString()} ${dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+                cycleMetaEl.textContent = `Reset: ${formatPanelDateTime(summary.reset_timestamp, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}`;
             } else {
                 cycleMetaEl.textContent = "Active since service install";
             }
@@ -639,8 +658,7 @@ export async function loadOverviewTrafficChart(period = currentOverviewPeriod) {
                 if ((r.total_bytes || 0) > (maxRow.total_bytes || 0)) maxRow = r;
             });
             const pVal = maxRow.total_bytes || 0;
-            let pLabel = maxRow.period || maxRow.label || "";
-            if (pLabel.includes(" ")) pLabel = pLabel.split(" ")[1] || pLabel;
+            const { shortLabel: pLabel } = formatTrafficBucket(maxRow, period);
             if (kpiPeak) kpiPeak.textContent = pVal > 0 ? `${formatBytes(pVal)}/${period === "24h" ? "h" : "d"}` : "0 B";
             if (kpiPeakTime) kpiPeakTime.textContent = pVal > 0 ? `Peak window at ${pLabel}` : "No peak usage recorded";
         } else {
@@ -696,15 +714,7 @@ export function renderOverviewTrafficBars(rows, period) {
         const txPct = total > 0 ? Math.round((tx / total) * 100) : 0;
         const rxPct = total > 0 ? (100 - txPct) : 0;
 
-        let label = r.period || r.label || "";
-        if (period === "24h" && label.includes(" ")) {
-            label = label.split(" ")[1] || label;
-        } else if (label.includes("-")) {
-            const parts = label.split("-");
-            if (parts.length === 3) label = `${parts[1]}/${parts[2]}`;
-        }
-
-        const fullTime = r.period || r.label || "";
+        const { shortLabel: label, fullLabel: fullTime } = formatTrafficBucket(r, period);
         const isPeak = total === maxVal && total > 0;
 
         // Smart position alignment to keep tooltip cleanly within viewport bounds

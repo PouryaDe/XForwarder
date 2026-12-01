@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { API_BASE } from "./api.js";
-import { escapeHtml, safeInlineArg, encodeInlineParam, getRuleId, formatLatencyBadge, formatLoss50Badge, formatLoss50Inline, formatConciseReason, formatProtoBadge, formatBytes, showToast, askConfirm, compareNatural, compareCategoryKeys } from "./utils.js";
+import { escapeHtml, safeInlineArg, encodeInlineParam, getRuleId, formatLatencyBadge, formatLoss50Badge, formatLoss50Inline, formatConciseReason, formatProtoBadge, formatBytes, showToast, askConfirm, compareNatural, compareCategoryKeys, formatPanelTime, formatPanelDateTime } from "./utils.js";
 import { currentRules, lastRuntime, lastTrafficData, lastLatestLoss } from "./state.js";
 import { t } from "./i18n.js";
 
@@ -1932,7 +1932,7 @@ export function renderSwitchLogsContent(filterRuleId = "all") {
     }
 
     const html = events.map(ev => {
-        const timeStr = escapeHtml(ev.time_str || (ev.timestamp ? new Date(ev.timestamp * 1000).toLocaleTimeString() : 'N/A'));
+        const timeStr = escapeHtml(ev.timestamp ? formatPanelDateTime(ev.timestamp) : (ev.time_str || 'N/A'));
         const portStr = escapeHtml(String(ev.port || ''));
         const fromP = ev.from_priority || 1;
         const toP = ev.to_priority || 1;
@@ -2041,13 +2041,13 @@ export function copySwitchLogsToClipboard() {
 
     const lines = [
         `=== XForwarder Switch Decision Logs (${filterRuleId === 'all' ? 'All Port Rules' : 'Rule: ' + filterRuleId}) ===`,
-        `Exported at: ${new Date().toLocaleString()}`,
+        `Exported at: ${formatPanelDateTime(new Date())} (Asia/Tehran)`,
         `Total switch events: ${events.length}`,
         ""
     ];
 
     events.forEach((ev, idx) => {
-        const timeStr = ev.time_str || (ev.timestamp ? new Date(ev.timestamp * 1000).toLocaleString() : 'N/A');
+        const timeStr = ev.timestamp ? formatPanelDateTime(ev.timestamp) : (ev.time_str || 'N/A');
         const portStr = ev.port ? `Port :${ev.port}` : (ev.rule_id || 'Global');
         const fromP = ev.from_priority || 1;
         const toP = ev.to_priority || 1;

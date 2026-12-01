@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { API_BASE } from "./api.js";
-import { showToast, escapeHtml, copyText, askConfirm } from "./utils.js";
+import { showToast, escapeHtml, copyText, askConfirm, formatPanelDateTime } from "./utils.js";
 import { t, getCurrentLang } from "./i18n.js";
 
 const API_DOCS_ENDPOINTS = [
@@ -221,7 +221,7 @@ let currentDocsFilter = "all";
 function formatShortTime(ts) {
     if (!ts || Number(ts) <= 0) return t("api.never", {}, "Never");
     try {
-        return new Date(Number(ts) * 1000).toLocaleString();
+        return formatPanelDateTime(Number(ts));
     } catch (_) {
         return "-";
     }

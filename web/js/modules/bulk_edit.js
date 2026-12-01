@@ -316,7 +316,7 @@ function resetBulkModalForm(preselectedIp = "") {
     updateAdvancedActiveBadge();
 
     if (!lastNetwork) {
-        fetch(`${API_BASE}/network`)
+        fetch(`${API_BASE}/network/interfaces`)
             .then(r => (r.ok ? r.json() : null))
             .then(net => {
                 if (net && typeof net === "object") {

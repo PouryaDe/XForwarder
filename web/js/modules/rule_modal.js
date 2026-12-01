@@ -749,7 +749,7 @@ export function renderDestinationsList() {
 let networkFetchPromise = null;
 function ensureNetworkInterfacesLoaded() {
     if (networkFetchPromise) return;
-    networkFetchPromise = fetch(`${API_BASE}/network`)
+    networkFetchPromise = fetch(`${API_BASE}/network/interfaces`)
         .then(r => (r.ok ? r.json() : null))
         .then(net => {
             if (net && typeof net === "object") {

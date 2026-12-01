@@ -1,14 +1,14 @@
 {
-  "last_updated": "2026-12-01T18:10:00+03:30",
-  "active_task": "Optional SOCKS5 Proxy Fallback for SSH Remote Nodes",
+  "last_updated": "2026-12-01T21:25:00+03:30",
+  "active_task": "HTTP/1.1 API Resilience, Tehran Default Timezone & Audit Release (v1.14.4)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Added pure stdlib OpenSSH SOCKS5 ProxyCommand bridge (core/ssh_socks5_bridge.py) supporting unauthenticated, user:pass, and 3x-ui Base64 socks:// URLs + IPv4/IPv6/domain targets",
-    "Added encrypted enc_socks5_proxy storage, masked API sanitization, direct-first fast ConnectTimeout=5 with transport-only retry (exit 255/network error), and automatic SOCKS5 fallback in core/ssh_nodes.py",
-    "Added self-healing _ensure_local_tunnel_dir in core/tunnel_manager.py (thread-safe lock, percent-decoded SOCKS5 creds, node proxy fallback) and fixed curl_cmd array expansion in xforwarder.sh",
-    "Added #nodeSocks5Proxy UI, saved masked hint, clear toggle, Proxy/SOCKS5 badges, EN/FA translations, and verified all unit tests via .agents/scripts/verify-all.py"
+    "Hardened HTTP/1.1 Keep-Alive & concurrency in core/web_server.py (_XForwarderThreadingHTTPServer backlog 128, TCP_NODELAY, Connection: close + 400/413 body framing guards, /api/network alias) and bounded AbortController timeouts in web/js/modules/api.js",
+    "Set panel default timezone to Asia/Tehran across web/js/modules/utils.js (h23 formatting, null/empty/bad input sanitization) and UI modules + SQLite localtime traffic bucketing in core/traffic.py",
+    "Added unit & edge-case tests in tests/test_ui_and_api_edge_cases.py and synchronized SemVer v1.14.4 across all targets",
+    "Verified clean repo & remote /tmp cleanup, synced AGENTS.md/.agents docs, updated graphify-out, and passed verify-all.py"
   ],
   "next_steps": [],
-  "notes": "Verified full pipeline via .agents/scripts/verify-all.py and updated graphify-out AST knowledge graph."
+  "notes": "Verified full pipeline via .agents/scripts/verify-all.py, updated graphify-out AST knowledge graph, and prepared v1.14.4 release commit."
 }

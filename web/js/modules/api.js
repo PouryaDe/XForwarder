@@ -13,9 +13,11 @@ const rawCleanPath = window.location.pathname.replace(/\/index\.html?$/i, "").re
 export const BASE_PATH = rawCleanPath.replace(SECTION_SUFFIX_RE, "");
 export const API_BASE = BASE_PATH ? `${BASE_PATH}/api` : "/api";
 
-// Global fetch interceptor: guarantees credentials: "same-origin" and X-Session-Token header across ALL modules
+// Global fetch interceptor: guarantees credentials: "same-origin", X-Session-Token, and bounded timeout across ALL modules
 if (typeof window !== "undefined" && typeof window.fetch === "function") {
     const _nativeFetch = window.fetch;
+    // Endpoints allowed extra time (90s) for remote SSH/update/bulk sync or 50-probe sweeps
+    const _LONG_API_RE = /\/api\/(?:v1\/)?(?:system\/(?:update|optimize|transport-test|spoof-test)|services\/restart|tunnels|nodes|test-loss|test-target|metrics\/trigger-round|import|config\/import|rules\/bulk-edit)(?=\/|\?|$)/;
     window.fetch = async function (resource, init = {}) {
         let url = "";
         if (typeof resource === "string") {
@@ -25,9 +27,10 @@ if (typeof window !== "undefined" && typeof window.fetch === "function") {
         }
 
         const isApiCall = url.includes("/api/") || (typeof resource === "string" && resource.startsWith("/api"));
+        let timeoutId = null;
 
         if (isApiCall) {
-            init = init || {};
+            init = { ...(init || {}) };
             const headers = new Headers(init.headers || {});
 
             if (!init.credentials) {
@@ -42,9 +45,29 @@ if (typeof window !== "undefined" && typeof window.fetch === "function") {
             } catch (e) {}
 
             init.headers = headers;
+
+            const hasCallerSignal = Boolean(
+                init.signal || (typeof Request !== "undefined" && resource instanceof Request && resource.signal)
+            );
+            if (!hasCallerSignal && typeof AbortController === "function") {
+                const controller = new AbortController();
+                init.signal = controller.signal;
+                const timeoutMs = _LONG_API_RE.test(url) ? 90000 : 25000;
+                timeoutId = setTimeout(() => {
+                    try {
+                        controller.abort(new DOMException("Request timed out", "TimeoutError"));
+                    } catch (_) {
+                        controller.abort();
+                    }
+                }, timeoutMs);
+            }
         }
 
-        return _nativeFetch.call(this, resource, init);
+        try {
+            return await _nativeFetch.call(this, resource, init);
+        } finally {
+            if (timeoutId !== null) clearTimeout(timeoutId);
+        }
     };
 }
 

@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { API_BASE } from "./api.js";
-import { showToast, escapeHtml, askConfirm, askChoice } from "./utils.js";
+import { showToast, escapeHtml, askConfirm, askChoice, formatPanelTime } from "./utils.js";
 import { t } from "./i18n.js";
 
 let updatePollTimer = null;
@@ -205,10 +205,10 @@ function renderAutoUpdateState(autoState, transportConfig) {
         }
         const parts = [];
         if (st.last_check_at && Number(st.last_check_at) > 0) {
-            parts.push(`${t("updates.auto_last_chk", {}, "Last check")}: ${new Date(Number(st.last_check_at) * 1000).toLocaleTimeString()}`);
+            parts.push(`${t("updates.auto_last_chk", {}, "Last check")}: ${formatPanelTime(Number(st.last_check_at))}`);
         }
         if (st.next_check_at && Number(st.next_check_at) > 0) {
-            parts.push(`${t("updates.auto_next_chk", {}, "Next check")}: ${new Date(Number(st.next_check_at) * 1000).toLocaleTimeString()}`);
+            parts.push(`${t("updates.auto_next_chk", {}, "Next check")}: ${formatPanelTime(Number(st.next_check_at))}`);
         }
         if (lastStatus === "updated" && st.last_applied_commit) {
             parts.push(`${t("updates.auto_last_ok", {}, "Auto-updated")}: #${st.last_applied_commit}`);
@@ -461,7 +461,7 @@ function renderVersionStatusData(data) {
     }
     if (valLastChecked) {
         valLastChecked.textContent = data.checked_at
-            ? new Date(data.checked_at * 1000).toLocaleTimeString()
+            ? formatPanelTime(data.checked_at)
             : "Just now";
     }
 

@@ -1118,9 +1118,10 @@ def get_traffic_timeseries(
             else:  # 12m
                 group_fmt = "%Y-%m"
 
+            # Group SQLite buckets in host localtime (Asia/Tehran on managed relays) so day/hour rollups match panel display
             query = f"""
                 SELECT
-                    strftime('{group_fmt}', period_start, 'unixepoch') AS bucket_label,
+                    strftime('{group_fmt}', period_start, 'unixepoch', 'localtime') AS bucket_label,
                     min(period_start) AS bucket_start,
                     sum(rx_bytes) AS rx,
                     sum(tx_bytes) AS tx,
@@ -1149,7 +1150,7 @@ def get_traffic_timeseries(
                 query += " AND entity_id = ?"
                 params.append(clean_eid)
 
-            query += f" GROUP BY strftime('{group_fmt}', period_start, 'unixepoch') ORDER BY bucket_start ASC;"
+            query += f" GROUP BY strftime('{group_fmt}', period_start, 'unixepoch', 'localtime') ORDER BY bucket_start ASC;"
 
             cursor.execute(query, params)
             for label, b_start, rx, tx, tot in cursor.fetchall():

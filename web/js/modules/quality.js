@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { API_BASE } from "./api.js";
-import { showToast, escapeHtml } from "./utils.js";
+import { showToast, escapeHtml, formatPanelTime, formatPanelDateTime } from "./utils.js";
 import { addLogEntry } from "./logs.js";
 
 export async function runLivePacketLossTest(encodedRuleId, rawTarget, port, destType, btnEl) {
@@ -356,7 +356,12 @@ export function renderTimelineBar(timeline, range) {
             slotClass = "slot-degraded";
         }
 
-        const tooltip = `${slot.time_str || ''} · Avg Loss: ${slot.avg_loss_pct || 0}% (Peak: ${slot.peak_loss_pct || 0}%) · Latency: ${slot.avg_latency_ms !== null && slot.avg_latency_ms !== undefined ? slot.avg_latency_ms + 'ms' : 'Timeout'} (${slot.probe_count || 0} probes)`;
+        const slotTimeStr = slot.timestamp
+            ? (range === "24h"
+                ? formatPanelTime(slot.timestamp, { hour: "2-digit", minute: "2-digit", second: undefined })
+                : formatPanelDateTime(slot.timestamp, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }))
+            : (slot.time_str || "");
+        const tooltip = `${slotTimeStr} · Avg Loss: ${slot.avg_loss_pct || 0}% (Peak: ${slot.peak_loss_pct || 0}%) · Latency: ${slot.avg_latency_ms !== null && slot.avg_latency_ms !== undefined ? slot.avg_latency_ms + 'ms' : 'Timeout'} (${slot.probe_count || 0} probes)`;
         slotsHtml += `<div class="timeline-slot ${slotClass}" title="${escapeHtml(tooltip)}"></div>`;
     });
 
@@ -430,10 +435,11 @@ export function renderDisruptionsCurrentPage() {
             : `<span class="latency-pill latency-warn">DEGRADED</span>`;
 
         const encodedTarget = encodeURIComponent(d.target || "").replace(/'/g, "%27");
+        const disTimeStr = d.timestamp ? formatPanelDateTime(d.timestamp) : (d.time_str || "");
 
         rowsHtml += `
             <tr>
-                <td class="font-mono text-muted" style="white-space:nowrap;">${escapeHtml(d.time_str || '')}</td>
+                <td class="font-mono text-muted" style="white-space:nowrap;">${escapeHtml(disTimeStr)}</td>
                 <td>
                     <span class="font-mono font-bold">[${escapeHtml(d.target)}]</span>
                     <button class="btn-copy" onclick="copyText(decodeURIComponent('${encodedTarget}'))" title="Copy IP" style="margin-left:4px;">

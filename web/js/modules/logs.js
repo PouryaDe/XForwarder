@@ -2,7 +2,7 @@
 // XForwarder Web UI - Logs Module (Native ES Module)
 // ============================================================================
 
-import { escapeHtml, showToast } from "./utils.js";
+import { escapeHtml, showToast, formatPanelTime, formatPanelDateTime } from "./utils.js";
 
 let logFeedActive = true;
 
@@ -10,7 +10,7 @@ export function addLogEntry(type, message) {
     const logConsole = document.getElementById("logConsole");
     if (!logConsole || !logFeedActive) return;
 
-    const timeStr = new Date().toLocaleTimeString();
+    const timeStr = formatPanelTime(new Date());
     const entry = document.createElement("div");
     entry.className = `log-entry log-entry-${type}`;
 
@@ -55,7 +55,7 @@ export function initLogs() {
             }
             const lines = [
                 `=== XForwarder Real-time Failover & Probe Logs ===`,
-                `Exported at: ${new Date().toLocaleString()}`,
+                `Exported at: ${formatPanelDateTime(new Date())} (Asia/Tehran)`,
                 `Total entries: ${entries.length}`,
                 ""
             ];
