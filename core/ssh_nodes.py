@@ -359,10 +359,22 @@ _NO_PROXY_RETRY_CODES = {"auth_failed", "host_key_mismatch", "missing_ssh", "no_
 
 
 def _should_fallback_to_proxy(res: Dict[str, Any]) -> bool:
-    """Returns True when a failed direct SSH attempt warrants retrying via SOCKS5 fallback."""
+    """
+    Returns True only when a failed direct SSH attempt failed at the transport/network layer
+    (e.g. ConnectTimeout, connection refused, unreachable host, or OpenSSH exit 255),
+    and False when SSH already connected and executed the remote command (exit 1..254)
+    or failed authentication/host-key verification.
+    """
     if res.get("ok"):
         return False
-    return str(res.get("code") or "") not in _NO_PROXY_RETRY_CODES
+    code = str(res.get("code") or "")
+    if code in _NO_PROXY_RETRY_CODES:
+        return False
+    if code == "ssh_error":
+        rc = res.get("returncode")
+        if rc is not None and int(rc) != 255:
+            return False
+    return True
 
 
 def _execute_ssh_attempt(
@@ -389,7 +401,8 @@ def _execute_ssh_attempt(
     known_hosts = get_known_hosts_path(ssh_dir_override)
     base_args = [
         ssh_bin, "-p", str(port),
-        "-o", f"ConnectTimeout={int(connect_timeout)}", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
+        "-o", f"ConnectTimeout={int(connect_timeout)}", "-o", "ConnectionAttempts=1",
+        "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
         "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={known_hosts}",
         "-o", "PubkeyAuthentication=yes",
     ]
@@ -487,10 +500,9 @@ def _run_ssh_command(
         res["via_proxy"] = True
         return res
 
-    direct_connect_to = 6 if socks5_proxy else 10
-    direct_timeout = min(float(timeout), 10.0) if socks5_proxy else timeout
+    direct_connect_to = 5 if socks5_proxy else 10
     direct_res = _execute_ssh_attempt(
-        host, port, username, remote_cmd, timeout=direct_timeout, connect_timeout=direct_connect_to, socks5_proxy=None, **common
+        host, port, username, remote_cmd, timeout=timeout, connect_timeout=direct_connect_to, socks5_proxy=None, **common
     )
     if direct_res.get("ok") or not socks5_proxy or not _should_fallback_to_proxy(direct_res):
         direct_res["via_proxy"] = False

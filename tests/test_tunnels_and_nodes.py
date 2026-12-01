@@ -1475,6 +1475,23 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
                 self.assertEqual(bad_test["code"], "auth_failed")
                 self.assertEqual(len(invocations), 1)
 
+                # Remote script exit code != 255 (SSH already connected) must NOT re-execute via proxy
+                observed_timeouts = []
+                def remote_cmd_fail_runner(args, **kwargs):
+                    invocations.append((any("ProxyCommand=" in str(a) for a in args), kwargs.get("timeout")))
+                    observed_timeouts.append(kwargs.get("timeout"))
+                    return SimpleNamespace(returncode=1, stdout="", stderr="tunnel script error")
+
+                invocations.clear()
+                rem_res = ssh_nodes.run_node_command(
+                    node["id"], "false", timeout=45.0,
+                    nodes_path_override=nodes_path, ssh_dir_override=ssh_dir, runner=remote_cmd_fail_runner,
+                )
+                self.assertFalse(rem_res["ok"])
+                self.assertEqual(rem_res["code"], "ssh_error")
+                self.assertEqual(len(invocations), 1)
+                self.assertEqual(observed_timeouts[0], 45.0)
+
                 # Clearing SOCKS5 proxy via update_node_record
                 ok_u, err_u, upd = ssh_nodes.update_node_record(
                     node["id"], {"clear_socks5_proxy": True},
