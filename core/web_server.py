@@ -2155,6 +2155,21 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "healthy": False, "error": "Invalid target IP/host"}, 400)
                 return
 
+            raw_iface = str(body.get("iface") or body.get("tunnel_iface") or "").strip()
+            clean_iface = ""
+            if raw_iface:
+                from core.config_manager import IFACE_NAME_REGEX
+                if not IFACE_NAME_REGEX.match(raw_iface):
+                    self.send_json({"ok": False, "healthy": False, "error": "Invalid network interface name"}, 400)
+                    return
+                clean_iface = raw_iface
+
+            try:
+                probe_count = int(body.get("count", 50))
+            except (ValueError, TypeError):
+                probe_count = 50
+            probe_count = max(1, min(probe_count, 50))
+
             try:
                 from core.metrics import measure_packet_loss_50
             except ImportError:
@@ -2168,7 +2183,19 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 return
 
             try:
-                res = measure_packet_loss_50(target, count=50, interval=0.2, save_to_db=True)
+                res = measure_packet_loss_50(
+                    target,
+                    iface=clean_iface or None,
+                    count=probe_count,
+                    interval=0.2,
+                    save_to_db=True,
+                )
+                if clean_iface:
+                    try:
+                        from core.system_info import invalidate_network_cache
+                        invalidate_network_cache()
+                    except Exception:
+                        pass
                 self.send_json({"ok": True, **res})
             except Exception as e:
                 self.send_json({"ok": False, "healthy": False, "error": str(e)}, 500)

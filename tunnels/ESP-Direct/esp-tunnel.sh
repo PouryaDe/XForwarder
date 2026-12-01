@@ -616,6 +616,18 @@ read_charon_configured_port() {
     echo "500"
 }
 
+resolve_swanctl_ike_port() {
+    # Map NAT-T port (e.g. 4502/4500) back to base charon.port when encap=yes and IKE_PORT is absent
+    local swan_file="$1" encap_mode="${2:-no}" port="" cport=""
+    [ -f "$swan_file" ] || return 0
+    port=$(grep -E '^[[:space:]]*local_port[[:space:]]*=' "$swan_file" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
+    if [ "$encap_mode" = "yes" ] && [ -n "$port" ]; then
+        cport=$(read_charon_configured_port)
+        [ "$port" = "$(calc_nat_t_port "$cport")" ] && port="$cport"
+    fi
+    printf '%s' "$port"
+}
+
 get_sibling_esp_port_conflicts() {
     local exclude_tid="${1:-}" target_port="${2:-}" active_port="${3:-}"
     local f="" base="" other_tid="" other_port="" up_f=""
@@ -720,6 +732,9 @@ generate_swanctl_conf() {
     local conn_name="esp-tun-${tid}"
     local child_name="esp-tun-${tid}-child"
     local conf_file="${SWANCTL_DIR}/${conn_name}.conf"
+    local conn_port="$ike_port"
+    # strongSwan enables kernel UDP_ENCAP_ESPINUDP only on charon.port_nat_t; pinning remote_port=ike_port would block NAT-T float
+    [ "$encap_mode" = "yes" ] && conn_port=$(calc_nat_t_port "$ike_port")
     local local_ts="0.0.0.0/0" remote_ts="${outside_tun_ip}/32"
     local start_act="start" dpd_act="restart" close_act="start"
 
@@ -742,8 +757,8 @@ connections {
         remote_addrs = ${remote_real}
         proposals = aes256-sha256-modp2048
         mobike = no
-        local_port = ${ike_port}
-        remote_port = ${ike_port}
+        local_port = ${conn_port}
+        remote_port = ${conn_port}
         encap = ${encap_mode}
         unique = replace
         keyingtries = 0
@@ -1738,7 +1753,8 @@ diagnose_esp_health() {
     fi
 
     local alt_encap=""
-    if [ "$port_conflict" -eq 0 ] && [ "$tun_loss" -ge 10 ] && [ "$wan_loss" -le 3 ]; then
+    # Only recommend encap switching when CHILD_SA is installed so handshake outages do not trigger false flips
+    if [ "$port_conflict" -eq 0 ] && [ "$sa_installed" -eq 1 ] && [ "$tun_loss" -ge 10 ] && [ "$wan_loss" -le 3 ]; then
         [ "$encap_mode" = "yes" ] && alt_encap="no" || alt_encap="yes"
     fi
     if [ "$port_conflict" -eq 1 ]; then
@@ -1828,7 +1844,7 @@ upgrade_single_tunnel() {
         ike_port="${CLI_UPGRADE_IKE_PORT}"
     fi
     if [ -z "$ike_port" ] && [ -f "$swan_f" ]; then
-        ike_port=$(grep -E '^[[:space:]]*local_port[[:space:]]*=' "$swan_f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
+        ike_port=$(resolve_swanctl_ike_port "$swan_f" "$encap_mode")
     fi
     if [ -z "$ike_port" ] && { [ -f "${STRONGSWAN_DIR}/xmanager-esp-port.conf" ] || [ -f "${STRONGSWAN_DIR}/xmanager-esp.conf" ]; }; then
         ike_port=$(read_charon_configured_port)
@@ -2114,7 +2130,7 @@ cli_esp_list_json() {
         fi
         [ "$emode" = "no" ] || emode="yes"
         if [ -z "$iport" ] && [ -f "${SWANCTL_DIR}/esp-tun-${tid}.conf" ]; then
-            iport=$(grep -E '^[[:space:]]*local_port[[:space:]]*=' "${SWANCTL_DIR}/esp-tun-${tid}.conf" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
+            iport=$(resolve_swanctl_ike_port "${SWANCTL_DIR}/esp-tun-${tid}.conf" "$emode")
         fi
         [[ "$iport" =~ ^[0-9]+$ ]] || iport="500"
         [ -z "$rtun" ] && [ -n "$ltun" ] && rtun=$(derive_remote_tun_from_local "$ltun")

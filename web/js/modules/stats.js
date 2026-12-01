@@ -2,9 +2,15 @@
 // XForwarder Web UI - Host Telemetry & Topology Renderer (Native ES Module)
 // ============================================================================
 
+import { API_BASE } from "./api.js";
 import { formatBytes, formatTrafficMB, formatEngineVersion, formatLoss50Badge, escapeHtml, showToast, getRuleId, copyText, compareNatural } from "./utils.js";
-import { lastTrafficData, lastLatestLoss, lastRuntime, currentRules } from "./state.js";
+import { lastTrafficData, lastLatestLoss, setLastLatestLoss, lastRuntime, currentRules, lastNetwork, setLastNetwork } from "./state.js";
 import { t } from "./i18n.js";
+import { addLogEntry } from "./logs.js";
+
+const _pendingTunnelTests = new Set();
+const _recentTunnelTestResults = new Map();
+const _RECENT_TEST_TTL_MS = 25000;
 
 export let _trafficModeRate = true;
 if (typeof window !== "undefined") {
@@ -786,14 +792,30 @@ export function renderNetworkTopology(network) {
             `;
         } else {
             tunnelGrid.innerHTML = tunnels.map(tun => {
-                const isUp = tun.state === "UP";
+                const tName = String(tun.name || "");
+                const recentProbe = _recentTunnelTestResults.get(tName);
+                const netUpdatedMs = network.updated_at ? Number(network.updated_at) * 1000 : 0;
+                const useRecent = Boolean(
+                    recentProbe
+                    && (Date.now() - recentProbe.tested_at) < _RECENT_TEST_TTL_MS
+                    && recentProbe.tested_at >= netUpdatedMs
+                );
+                if (recentProbe && (Date.now() - recentProbe.tested_at) >= _RECENT_TEST_TTL_MS) {
+                    _recentTunnelTestResults.delete(tName);
+                }
+
+                const effReachable = useRecent ? recentProbe.reachable : tun.reachable;
+                const effLatency = useRecent ? recentProbe.latency_ms : tun.latency_ms;
+                const effTun = useRecent ? { ...tun, reachable: effReachable, latency_ms: effLatency } : tun;
+
+                const isUp = effTun.state === "UP";
                 let pingClass = "lat-down";
                 let pingText = "Interface Down";
                 if (isUp) {
-                    if (tun.reachable && tun.latency_ms !== null && tun.latency_ms > 0) {
-                        pingClass = tun.latency_ms < 60 ? "lat-good" : (tun.latency_ms < 150 ? "lat-mid" : "lat-high");
-                        pingText = `${tun.latency_ms} ms`;
-                    } else if (tun.target_to_ping) {
+                    if (effTun.reachable && effTun.latency_ms !== null && effTun.latency_ms !== undefined && effTun.latency_ms > 0) {
+                        pingClass = effTun.latency_ms < 60 ? "lat-good" : (effTun.latency_ms < 150 ? "lat-mid" : "lat-high");
+                        pingText = `${effTun.latency_ms} ms`;
+                    } else if (effTun.target_to_ping) {
                         pingClass = "lat-unreachable";
                         pingText = "Unreachable";
                     } else {
@@ -802,8 +824,12 @@ export function renderNetworkTopology(network) {
                     }
                 }
 
-                const tName = String(tun.name || "");
                 const encodedTName = encodeURIComponent(tName).replace(/'/g, "%27");
+                const pingTargetClean = String(effTun.target_to_ping || effTun.peer_ip || "").split("/")[0].trim().replace(/^\[|\]$/g, "");
+                const encodedTarget = encodeURIComponent(pingTargetClean).replace(/'/g, "%27");
+                const isTesting = _pendingTunnelTests.has(tName);
+                const canTest = Boolean(isUp && pingTargetClean);
+
                 const tTraffic = (lastTrafficData && lastTrafficData.tunnels) ? lastTrafficData.tunnels[tName] : null;
                 const tTrafficHtml = tTraffic ? `
                     <div class="tunnel-traffic-bar">
@@ -824,34 +850,41 @@ export function renderNetworkTopology(network) {
                     </div>
                 ` : '';
 
-                const localIpClean = String(tun.ip || "").split("/")[0].trim();
-                const peerIpClean = String(tun.peer_ip || "").split("/")[0].trim();
-                const remoteIpClean = String(tun.remote_ip || "").trim();
-                const remoteLabelClean = String(tun.remote_label || "").trim();
-                const tunnelLossBadge = _renderTunnelLossBadge(tun, isUp);
+                const localIpClean = String(effTun.ip || "").split("/")[0].trim();
+                const peerIpClean = String(effTun.peer_ip || "").split("/")[0].trim();
+                const remoteIpClean = String(effTun.remote_ip || "").trim();
+                const remoteLabelClean = String(effTun.remote_label || "").trim();
+                const tunnelLossBadge = _renderTunnelLossBadge(effTun, isUp);
                 const copySvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+                const testBtnTitle = canTest
+                    ? t("overview.tunnel_test_title", { iface: tName, target: pingTargetClean }, `Test Ping & Packet Loss (${tName} -> ${pingTargetClean})`)
+                    : (!isUp ? "Interface is DOWN" : "No tunnel peer IP available");
+                const testBtnHtml = isTesting
+                    ? `<button type="button" class="btn-tunnel-traffic btn-tunnel-test is-testing" disabled title="${escapeHtml(testBtnTitle)}"><span class="btn-spinner" style="width:10px;height:10px;display:inline-block;"></span><span>${escapeHtml(t("overview.tunnel_testing", {}, "Testing..."))}</span></button>`
+                    : `<button type="button" class="btn-tunnel-traffic btn-tunnel-test" ${canTest ? `onclick="testTopologyTunnel(decodeURIComponent('${encodedTName}'), decodeURIComponent('${encodedTarget}'), this)"` : "disabled"} title="${escapeHtml(testBtnTitle)}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>${escapeHtml(t("overview.tunnel_test", {}, "Test"))}</span></button>`;
+
                 return `
                     <div class="tunnel-card ${isUp ? 'is-up' : 'is-down'}">
                         <div class="tunnel-card-top">
                             <div class="tunnel-title-row">
-                                <span class="tunnel-name">${escapeHtml(tun.name)}</span>
-                                <span class="tunnel-type-tag">${escapeHtml(tun.type)}</span>
+                                <span class="tunnel-name">${escapeHtml(effTun.name)}</span>
+                                <span class="tunnel-type-tag">${escapeHtml(effTun.type)}</span>
                             </div>
-                            <span class="tunnel-status-pill ${isUp ? 'pill-online' : 'pill-offline'}"><span class="pill-dot"></span><span>${escapeHtml(tun.state)}</span></span>
+                            <span class="tunnel-status-pill ${isUp ? 'pill-online' : 'pill-offline'}"><span class="pill-dot"></span><span>${escapeHtml(effTun.state)}</span></span>
                         </div>
                         <div class="tunnel-body">
                             <div class="tunnel-ip-row">
                                 <span class="tunnel-label">Local</span>
                                 <span class="tunnel-val-wrap">
-                                    <span class="tunnel-val">${escapeHtml(tun.ip)}</span>
+                                    <span class="tunnel-val">${escapeHtml(effTun.ip)}</span>
                                     ${localIpClean && localIpClean !== "-" ? `<button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(localIpClean)}'), this)" title="Copy ${escapeHtml(localIpClean)}">${copySvg}</button>` : ""}
                                 </span>
                             </div>
-                            ${tun.peer_ip ? `
+                            ${effTun.peer_ip ? `
                             <div class="tunnel-ip-row">
                                 <span class="tunnel-label">Peer</span>
                                 <span class="tunnel-val-wrap">
-                                    <span class="tunnel-val text-cyan">${escapeHtml(tun.peer_ip)}</span>
+                                    <span class="tunnel-val text-cyan">${escapeHtml(effTun.peer_ip)}</span>
                                     ${peerIpClean && peerIpClean !== "-" ? `<button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(peerIpClean)}'), this)" title="Copy ${escapeHtml(peerIpClean)}">${copySvg}</button>` : ""}
                                 </span>
                             </div>` : ""}
@@ -874,12 +907,104 @@ export function renderNetworkTopology(network) {
                                 </div>
                                 ${tunnelLossBadge}
                             </div>
-                            <span class="tunnel-mtu-tag">MTU ${tun.mtu || 1500}</span>
+                            <div class="tunnel-footer-actions">
+                                ${testBtnHtml}
+                                <span class="tunnel-mtu-tag">MTU ${effTun.mtu || 1500}</span>
+                            </div>
                         </div>
                     </div>
                 `;
             }).join("");
         }
+    }
+}
+
+/** Runs an interface-bound 50-probe Ping + Packet Loss test for a topology tunnel card and updates UI badges cleanly. */
+export async function testTopologyTunnel(ifaceName, rawTarget, _btnEl) {
+    const cleanIface = String(ifaceName || "").trim();
+    const cleanTarget = String(rawTarget || "").trim().replace(/^\[|\]$/g, "");
+    if (!cleanIface || !cleanTarget) {
+        showToast("No tunnel peer IP available to test", "warn");
+        return;
+    }
+    if (_pendingTunnelTests.has(cleanIface)) return;
+
+    _pendingTunnelTests.add(cleanIface);
+    if (lastNetwork) renderNetworkTopology(lastNetwork);
+
+    try {
+        const res = await fetch(`${API_BASE}/test-loss`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                target: cleanTarget,
+                iface: cleanIface,
+            }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            const errMsg = data.error || "Tunnel ping & loss test failed";
+            showToast(`[${cleanIface}] ${errMsg}`, "error");
+            addLogEntry("fail", `[Tunnel Test] [${cleanIface} -> ${cleanTarget}] Failed: ${errMsg}`);
+            return;
+        }
+
+        const loss = data.packet_loss !== undefined ? Number(data.packet_loss) : (data.healthy ? 0 : 100);
+        const latVal = data.latency_ms !== null && data.latency_ms !== undefined ? Number(data.latency_ms) : null;
+        const latStr = latVal !== null ? `${latVal} ms` : "Unreachable";
+        const sent = data.packets_sent || 50;
+        const recv = data.packets_received !== undefined ? data.packets_received : 0;
+        const pkts = `${recv}/${sent} pkts`;
+
+        _recentTunnelTestResults.set(cleanIface, {
+            reachable: Boolean(data.healthy),
+            latency_ms: latVal,
+            packet_loss: loss,
+            tested_at: Date.now(),
+        });
+
+        const probeKey = cleanTarget.toLowerCase();
+        setLastLatestLoss({
+            ...(lastLatestLoss || {}),
+            [probeKey]: {
+                target: cleanTarget,
+                latency_ms: latVal,
+                min_lat: data.min_lat ?? null,
+                max_lat: data.max_lat ?? null,
+                packet_loss: loss,
+                packets_sent: sent,
+                packets_received: recv,
+                tested_ago_str: "just now",
+            },
+        });
+
+        if (lastNetwork && Array.isArray(lastNetwork.tunnel_interfaces)) {
+            const updatedTuns = lastNetwork.tunnel_interfaces.map(item =>
+                item && item.name === cleanIface
+                    ? { ...item, reachable: Boolean(data.healthy), latency_ms: latVal }
+                    : item
+            );
+            setLastNetwork({ ...lastNetwork, tunnel_interfaces: updatedTuns });
+        }
+
+        if (data.healthy && loss === 0) {
+            showToast(`[${cleanIface}] Ping: ${latStr} · 0% loss (${pkts})`, "success");
+            addLogEntry("probe", `[Tunnel Test] [${cleanIface} -> ${cleanTarget}] Latency: ${latStr}, 0% loss (${pkts})`);
+        } else if (data.healthy && loss > 0) {
+            showToast(`[${cleanIface}] Ping: ${latStr} · ${loss}% loss (${pkts})`, "warn");
+            addLogEntry("warn", `[Tunnel Test] [${cleanIface} -> ${cleanTarget}] Degraded -> Latency: ${latStr}, ${loss}% loss (${pkts})`);
+        } else {
+            const reason = data.error ? ` (${data.error})` : "";
+            showToast(`[${cleanIface}] Unreachable · ${loss}% loss${reason}`, "error");
+            addLogEntry("fail", `[Tunnel Test] [${cleanIface} -> ${cleanTarget}] Unreachable -> ${loss}% loss${reason}`);
+        }
+    } catch (e) {
+        const msg = e?.message || "Connection error during tunnel test";
+        showToast(`[${cleanIface}] ${msg}`, "error");
+        addLogEntry("fail", `[Tunnel Test] [${cleanIface} -> ${cleanTarget}] Error: ${msg}`);
+    } finally {
+        _pendingTunnelTests.delete(cleanIface);
+        if (lastNetwork) renderNetworkTopology(lastNetwork);
     }
 }
 

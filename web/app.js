@@ -31,7 +31,7 @@ import { initAmbientEffects, updateNavIndicator } from "./js/modules/effects.js"
 import { initI18n, toggleLanguage, setLanguage, t, getCurrentLang } from "./js/modules/i18n.js";
 import { initNavigation, switchSection, openMobileSidebar, closeMobileSidebar } from "./js/modules/navigation.js";
 import { showLogin, showDashboard, checkSession, handleLogin, handleLogout, initAuth, syncPanelAccessInputs } from "./js/modules/auth.js";
-import { renderStats, renderSystemStats, renderServicesStatus, renderNetworkTopology, copyIpToClipboard } from "./js/modules/stats.js";
+import { renderStats, renderSystemStats, renderServicesStatus, renderNetworkTopology, copyIpToClipboard, testTopologyTunnel } from "./js/modules/stats.js";
 import {
     sortRulesList,
     updateCategoryDatalist,
@@ -207,6 +207,7 @@ window.handleOverrideChange = (ruleId, val) => handleOverrideChange(ruleId, val,
 window.toggleDestinationEnabled = (e, ruleId, prio) => toggleDestinationEnabled(e, ruleId, prio, fetchStatus);
 window.deleteRule = (ruleId) => deleteRule(ruleId, fetchStatus);
 window.copyIpToClipboard = copyIpToClipboard;
+window.testTopologyTunnel = testTopologyTunnel;
 window.copyText = copyText;
 window.copyJsonToClipboard = copyJsonToClipboard;
 window.safeInlineArg = safeInlineArg;

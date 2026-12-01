@@ -2205,11 +2205,11 @@ stream {
         with open(sh_path, "r", encoding="utf-8") as f:
             sh_code = f.read()
 
-        # 1. Version 1.14.5 alignment across stack
-        self.assertIn('APP_VERSION = "1.14.5"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.14.5"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.14.5</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.14.5</span>', html)
+        # 1. Version 1.14.6 alignment across stack
+        self.assertIn('APP_VERSION = "1.14.6"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.14.6"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.14.6</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.14.6</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
 
@@ -4430,6 +4430,73 @@ process.exit(0);
             self.assertEqual(len(res["calls"]), 3)
             self.assertTrue(all(c["hasSignal"] for c in res["calls"]))
             self.assertEqual(res["timeouts"], [25000, 90000])
+
+    def test_topology_tunnel_ping_and_loss_test_button(self):
+        """Verifies topology card Test button UI/wiring and POST /api/test-loss optional iface validation & cache invalidation."""
+        import http.client
+        from core.web_server import _XForwarderThreadingHTTPServer
+
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "stats.js"), "r", encoding="utf-8") as f:
+            stats_js = f.read()
+        with open(os.path.join(REPO_ROOT, "web", "app.js"), "r", encoding="utf-8") as f:
+            app_js = f.read()
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "i18n.js"), "r", encoding="utf-8") as f:
+            i18n_js = f.read()
+
+        self.assertIn("export async function testTopologyTunnel", stats_js)
+        self.assertIn("btn-tunnel-test", stats_js)
+        self.assertIn("_pendingTunnelTests", stats_js)
+        self.assertIn("window.testTopologyTunnel = testTopologyTunnel", app_js)
+        self.assertIn('"overview.tunnel_test"', i18n_js)
+
+        server = _XForwarderThreadingHTTPServer(("127.0.0.1", 0), XForwarderWebHandler)
+        port = server.server_port
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            with SESSION_LOCK:
+                ACTIVE_SESSIONS["test-topo-probe-tok"] = {
+                    "username": "admin",
+                    "created_at": time.time(),
+                    "last_active": time.time(),
+                    "expires_at": time.time() + 3600,
+                    "ip": "127.0.0.1",
+                }
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3.0)
+            try:
+                hdrs = {"Content-Type": "application/json", "X-Session-Token": "test-topo-probe-tok"}
+
+                # Invalid iface must be rejected with 400
+                conn.request("POST", "/xfwd-admin/api/test-loss", body=json.dumps({"target": "10.87.15.1", "iface": "esp15;id"}), headers=hdrs)
+                r_bad = conn.getresponse()
+                body_bad = json.loads(r_bad.read().decode("utf-8"))
+                self.assertEqual(r_bad.status, 400)
+                self.assertFalse(body_bad["ok"])
+
+                # Valid iface passes iface to measure_packet_loss_50 and invalidates network cache
+                mock_res = {
+                    "target": "10.87.15.1", "healthy": True, "latency_ms": 42.3,
+                    "min_lat": 40.1, "max_lat": 44.5, "packet_loss": 0.0,
+                    "packets_sent": 50, "packets_received": 50, "is_disrupted": 0,
+                }
+                with patch("core.metrics.measure_packet_loss_50", return_value=mock_res) as mock_mpl, \
+                     patch("core.system_info.invalidate_network_cache") as mock_inv:
+                    conn.request("POST", "/xfwd-admin/api/test-loss", body=json.dumps({"target": "10.87.15.1", "iface": "esp15"}), headers=hdrs)
+                    r_ok = conn.getresponse()
+                    body_ok = json.loads(r_ok.read().decode("utf-8"))
+                    self.assertEqual(r_ok.status, 200)
+                    self.assertTrue(body_ok["ok"])
+                    self.assertEqual(body_ok["latency_ms"], 42.3)
+                    self.assertEqual(body_ok["packet_loss"], 0.0)
+                    self.assertEqual(mock_mpl.call_args.kwargs.get("iface"), "esp15")
+                    mock_inv.assert_called_once()
+            finally:
+                conn.close()
+                with SESSION_LOCK:
+                    ACTIVE_SESSIONS.pop("test-topo-probe-tok", None)
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

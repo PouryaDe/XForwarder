@@ -8525,6 +8525,21 @@ input:-webkit-autofill:active {
     color: var(--bad);
     border-color: color-mix(in srgb, var(--bad) 45%, var(--line));
 }
+.tunnel-footer-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-inline-start: auto;
+}
+.btn-tunnel-traffic:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+.btn-tunnel-traffic.btn-tunnel-test.is-testing {
+    opacity: 0.85;
+    color: var(--accent-text);
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
 
 /* ── Daily Traffic 24h Hourly Chart (Ovira Glass Chart) ── */
 .ov-traffic-bars-container {

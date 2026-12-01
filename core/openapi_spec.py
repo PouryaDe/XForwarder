@@ -493,7 +493,7 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
             "/api/test-loss": {
                 "post": {
                     "tags": ["Probing & Metrics"],
-                    "summary": "Run 50-probe ICMP packet loss test and store in SQLite (write scope)",
+                    "summary": "Run 50-probe ICMP ping & packet loss test (optional iface bind) and store in SQLite (write scope)",
                     "responses": {"200": {"description": "Loss measurement result"}},
                 }
             },

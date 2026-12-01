@@ -613,6 +613,8 @@ def deploy_tunnel_pair_sync(
         "port": cfg.get("port", meta["default_port"]),
         "created_at": int(time.time()),
     }
+    if proto == "esp_direct":
+        record["encap"] = cfg["encap"]
     with _TUNNELS_LOCK:
         managed = [m for m in load_managed_tunnels(tunnels_path_override) if m.get("pair_id") != pair_id]
         managed.append(record)
@@ -795,7 +797,7 @@ def _run_tunnel_targets(
     ssh_dir_override: Optional[str] = None,
     runner: Optional[Callable] = None,
 ) -> Tuple[List[str], Dict[str, Any]]:
-    """Executes lifecycle command sequentially (1 target) or in parallel (2 targets)."""
+    """Executes lifecycle command sequentially (1 target or ESP optimize Kharej->Iran) or in parallel."""
     per_target_res: Dict[int, Dict[str, Any]] = {}
     if len(targets) == 1:
         nid, tid = targets[0]
@@ -803,6 +805,14 @@ def _run_tunnel_targets(
             nid, tid, proto, cli_action, local_dir, encap=encap, ike_port=ike_port, skip_sync=skip_sync,
             nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
         )
+    elif cli_action == "optimize" and proto == "esp_direct" and len(targets) == 2:
+        # Run responder (Kharej, idx 1) before initiator (Iran, idx 0) so port/encap changes converge before probing
+        for i in (1, 0):
+            nid, tid = targets[i]
+            per_target_res[i] = _execute_single_tunnel_endpoint(
+                nid, tid, proto, cli_action, local_dir, encap=encap, ike_port=ike_port, skip_sync=skip_sync,
+                nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+            )
     else:
         res_lock = threading.Lock()
 
@@ -1006,6 +1016,14 @@ def _resolve_esp_optimize_ike_port(
     return align_port, (" ".join(notes) if notes else None), sibling_pairs
 
 
+def _effective_esp_tun_loss(diags: List[Dict[str, Any]]) -> int:
+    """Returns worst-case tunnel loss across converged (sa_installed=1) endpoints, falling back to all diags."""
+    converged = [d["tun_loss"] for d in diags if d.get("sa_installed") == 1 and d.get("tun_loss") is not None]
+    if converged:
+        return max(converged)
+    return max((d["tun_loss"] for d in diags if d.get("tun_loss") is not None), default=100)
+
+
 def _maybe_auto_switch_esp_ike_port(
     targets: List[Tuple[str, int]],
     proto: str,
@@ -1041,8 +1059,8 @@ def _maybe_auto_switch_esp_ike_port(
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
     alt_diags = [d for d in (_parse_xfwd_diag(str(r.get("stdout", ""))) for r in alt_results.values()) if d]
-    orig_loss = max((d["tun_loss"] for d in diags if d.get("tun_loss") is not None), default=100)
-    alt_loss = max((d["tun_loss"] for d in alt_diags if d.get("tun_loss") is not None), default=100)
+    orig_loss = _effective_esp_tun_loss(diags)
+    alt_loss = _effective_esp_tun_loss(alt_diags)
     alt_sa_ok = any(d.get("sa_installed") == 1 for d in alt_diags)
     if not alt_errors and alt_diags and (alt_sa_ok or alt_loss <= orig_loss - 5):
         _update_managed_tunnel_fields(pair_id, {"port": 4501}, tunnels_path_override)
@@ -1077,22 +1095,31 @@ def _maybe_auto_switch_esp_encap(
     if cli_action != "optimize" or proto != "esp_direct" or len(targets) != 2:
         return results, None
     diags = [d for d in (_parse_xfwd_diag(str(r.get("stdout", ""))) for r in results.values()) if d]
-    suggested = next((d for d in diags if d.get("suggest_encap") in ("yes", "no")), None)
+    # If the converged endpoint (typically Iran running second) already has an installed SA and clean ping, keep current encap
+    if any(d.get("sa_installed") == 1 and d.get("tun_loss") is not None and d["tun_loss"] <= 5 for d in diags):
+        return results, None
+    suggested = next(
+        (d for d in diags if d.get("suggest_encap") in ("yes", "no") and d.get("sa_installed") != 0),
+        None,
+    ) or next((d for d in diags if d.get("suggest_encap") in ("yes", "no")), None)
     if not suggested:
         return results, None
 
     orig_encap = suggested.get("encap") if suggested.get("encap") in ("yes", "no") else ("yes" if suggested["suggest_encap"] == "no" else "no")
     alt_encap = suggested["suggest_encap"]
-    orig_loss = max((d["tun_loss"] for d in diags if d.get("tun_loss") is not None), default=100)
+    orig_loss = _effective_esp_tun_loss(diags)
 
     alt_errors, alt_results = _run_tunnel_targets(
         targets, proto, "optimize", local_dir, encap=alt_encap, ike_port=ike_port, skip_sync=True,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
     alt_diags = [d for d in (_parse_xfwd_diag(str(r.get("stdout", ""))) for r in alt_results.values()) if d]
-    alt_loss = max((d["tun_loss"] for d in alt_diags if d.get("tun_loss") is not None), default=100)
+    alt_loss = _effective_esp_tun_loss(alt_diags)
+    alt_sa_values = [d.get("sa_installed") for d in alt_diags if d.get("sa_installed") is not None]
+    # Accept alt_encap if at least one endpoint established SA and converged loss dropped by >=5% (or no sa_installed telemetry)
+    alt_sa_ok = (not alt_sa_values) or (1 in alt_sa_values)
 
-    if not alt_errors and alt_diags and alt_loss <= orig_loss - 5:
+    if not alt_errors and alt_diags and alt_sa_ok and alt_loss <= orig_loss - 5:
         _update_managed_tunnel_fields(pair_id, {"encap": alt_encap}, tunnels_path_override)
         return alt_results, f"Auto-switched ESP encap '{orig_encap}' -> '{alt_encap}' (tunnel loss {orig_loss}% -> {alt_loss}%)."
 
@@ -1166,6 +1193,17 @@ def execute_tunnel_action(
             nodes_path_override=nodes_path_override, tunnels_path_override=tunnels_path_override,
             ssh_dir_override=ssh_dir_override, runner=runner,
         )
+        if cli_action == "optimize" and proto == "esp_direct" and len(targets) == 2 and pair_id and not auto_note:
+            final_diags = [d for d in (_parse_xfwd_diag(str(r.get("stdout", ""))) for r in results.values()) if d]
+            encap_vals = {d.get("encap") for d in final_diags if d.get("encap") in ("yes", "no")}
+            port_vals = {d.get("ike_port") for d in final_diags if isinstance(d.get("ike_port"), int)}
+            sync_fields: Dict[str, Any] = {}
+            if len(encap_vals) == 1:
+                sync_fields["encap"] = next(iter(encap_vals))
+            if len(port_vals) == 1:
+                sync_fields["port"] = next(iter(port_vals))
+            if sync_fields:
+                _update_managed_tunnel_fields(pair_id, sync_fields, tunnels_path_override)
         if sibling_pairs_to_align:
             sib_port = aligned_port or 4501
             aligned_labels: List[str] = []

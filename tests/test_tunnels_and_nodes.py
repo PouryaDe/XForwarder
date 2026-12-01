@@ -1016,8 +1016,12 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
             'CLI_ENCAP="no"',
             'CLI_IKE_PORT="${DEFAULT_IKE_PORT}"',
             "port_nat_t = ${nat_t_port}",
-            "local_port = ${ike_port}",
-            "remote_port = ${ike_port}",
+            'conn_port="$ike_port"',
+            '[ "$encap_mode" = "yes" ] && conn_port=$(calc_nat_t_port "$ike_port")',
+            "local_port = ${conn_port}",
+            "remote_port = ${conn_port}",
+            "resolve_swanctl_ike_port",
+            '[ "$sa_installed" -eq 1 ] && [ "$tun_loss" -ge 10 ]',
             "--ike-port)",
             "sanitize_watchdog_gro",
             "configure_rps_for_iface",
@@ -1155,6 +1159,89 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
             self.assertTrue(ok_ny, err_ny)
             self.assertIn("Auto-switched ESP encap 'no' -> 'yes'", res_ny.get("auto_encap_note", ""))
             self.assertEqual(tunnel_manager.load_managed_tunnels(tunnels_path2)[0]["encap"], "yes")
+
+        # 6) ESP optimize runs Kharej before Iran, ignores transient Kharej loss if converged Iran has 0% loss, and syncs encap
+        with tempfile.TemporaryDirectory() as tmpdir3:
+            tunnels_path3 = os.path.join(tmpdir3, "tunnels.json")
+            pair_id3 = "esp_direct:primary:8->node-kh:8"
+            tunnel_manager.save_managed_tunnels(
+                [{"pair_id": pair_id3, "protocol": "esp_direct", "tunnel_id": 8, "encap": "yes", "port": 500}],
+                tunnels_path3,
+            )
+            order_calls = []
+
+            def fake_ordered(nid, cmd, timeout=45.0, **kwargs):
+                order_calls.append(nid)
+                if nid == "node-kh":
+                    return {"ok": True, "returncode": 0, "stdout": "XFWD_DIAG: id=8 encap=no ike_port=4501 charon_port=4501 sa_installed=0 port_conflict=0 tun_loss=100 wan_loss=0\n", "stderr": ""}
+                return {"ok": True, "returncode": 0, "stdout": "XFWD_DIAG: id=8 encap=no ike_port=4501 charon_port=4501 sa_installed=1 port_conflict=0 tun_loss=0 wan_loss=0\n", "stderr": ""}
+
+            with patch("core.tunnel_manager.run_node_command", side_effect=fake_ordered), \
+                 patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": True}):
+                ok_ord, err_ord, res_ord = tunnel_manager.execute_tunnel_action(
+                    {
+                        "action": "optimize",
+                        "pair_id": pair_id3,
+                        "protocol": "esp_direct",
+                        "iran": {"node_id": "primary", "id": 8},
+                        "kharej": {"node_id": "node-kh", "id": 8},
+                    },
+                    tunnels_path_override=tunnels_path3,
+                )
+            self.assertTrue(ok_ord, err_ord)
+            self.assertEqual(order_calls, ["node-kh", "primary"])
+            self.assertNotIn("auto_encap_note", res_ord)
+            synced = tunnel_manager.load_managed_tunnels(tunnels_path3)[0]
+            self.assertEqual(synced["encap"], "no")
+            self.assertEqual(synced["port"], 4501)
+
+        # 7) Converged Iran (sa_installed=1, tun_loss=0) accepts alt_encap even if pre-convergence Kharej had sa_installed=0
+        with tempfile.TemporaryDirectory() as tmpdir4:
+            tunnels_path4 = os.path.join(tmpdir4, "tunnels.json")
+            pair_id4 = "esp_direct:primary:12->node-kh:12"
+            tunnel_manager.save_managed_tunnels(
+                [{"pair_id": pair_id4, "protocol": "esp_direct", "tunnel_id": 12, "encap": "no", "port": 4501}],
+                tunnels_path4,
+            )
+
+            def fake_alt_conv(nid, cmd, timeout=45.0, **kwargs):
+                if "--encap yes" in cmd:
+                    if nid == "node-kh":
+                        return {"ok": True, "returncode": 0, "stdout": "XFWD_DIAG: id=12 encap=yes ike_port=4501 sa_installed=0 port_conflict=0 tun_loss=100 wan_loss=0\n", "stderr": ""}
+                    return {"ok": True, "returncode": 0, "stdout": "XFWD_DIAG: id=12 encap=yes ike_port=4501 sa_installed=1 port_conflict=0 tun_loss=0 wan_loss=0\n", "stderr": ""}
+                return {"ok": True, "returncode": 0, "stdout": "XFWD_DIAG: id=12 encap=no ike_port=4501 sa_installed=1 port_conflict=0 tun_loss=30 wan_loss=0 suggest_encap=yes\n", "stderr": ""}
+
+            with patch("core.tunnel_manager.run_node_command", side_effect=fake_alt_conv), \
+                 patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": True}):
+                ok_c, err_c, res_c = tunnel_manager.execute_tunnel_action(
+                    {
+                        "action": "optimize", "pair_id": pair_id4, "protocol": "esp_direct",
+                        "iran": {"node_id": "primary", "id": 12}, "kharej": {"node_id": "node-kh", "id": 12},
+                    },
+                    tunnels_path_override=tunnels_path4,
+                )
+            self.assertTrue(ok_c, err_c)
+            self.assertIn("Auto-switched ESP encap 'no' -> 'yes'", res_c.get("auto_encap_note", ""))
+            self.assertEqual(tunnel_manager.load_managed_tunnels(tunnels_path4)[0]["encap"], "yes")
+
+        # 8) If alt_encap fails to establish SA on both sides (sa_installed=0), reject and roll back even if tun_loss < orig_loss
+        rb_sa0_calls = []
+
+        def fake_alt_sa0(nid, cmd, timeout=45.0, **kwargs):
+            rb_sa0_calls.append((nid, cmd))
+            if "--encap yes" in cmd:
+                return {"ok": True, "returncode": 0, "stdout": "XFWD_DIAG: id=12 encap=yes ike_port=4501 sa_installed=0 port_conflict=0 tun_loss=10 wan_loss=0\n", "stderr": ""}
+            return {"ok": True, "returncode": 0, "stdout": "XFWD_DIAG: id=12 encap=no ike_port=4501 sa_installed=1 port_conflict=0 tun_loss=40 wan_loss=0 suggest_encap=yes\n", "stderr": ""}
+
+        with patch("core.tunnel_manager.run_node_command", side_effect=fake_alt_sa0), \
+             patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": True}):
+            ok_s0, err_s0, res_s0 = tunnel_manager.execute_tunnel_action({
+                "action": "optimize", "protocol": "esp_direct",
+                "iran": {"node_id": "primary", "id": 12}, "kharej": {"node_id": "node-kh", "id": 12},
+            })
+        self.assertTrue(ok_s0, err_s0)
+        self.assertIn("Kept ESP encap 'no'", res_s0.get("auto_encap_note", ""))
+        self.assertIn("--encap no", rb_sa0_calls[-1][1])
 
     def test_esp_rps_and_txqueuelen_persistence(self):
         """Verify esp-tunnel.sh configures RPS, txqueuelen, and persistence for WAN and virtual esp* devices."""

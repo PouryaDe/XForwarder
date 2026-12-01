@@ -1,12 +1,14 @@
 {
-  "last_updated": "2026-12-01T22:34:00+03:30",
-  "active_task": "SSH Node Refresh & Discovery Timeout Resilience (v1.14.5)",
+  "last_updated": "2026-12-02T00:08:00+03:30",
+  "active_task": "ESP-Direct NAT-T Port Alignment, Sequential Optimize & Topology Test Button (v1.14.6)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Disabled OpenSSH GSSAPIAuthentication stalls and aligned probe timeout (20s) + tunnel discovery timeout (25s) with shared 32s concurrency deadline in core/ssh_nodes.py and core/tunnel_discovery.py",
-    "Updated refreshNodeItem in web/js/modules/tunnels.js to update node state/errors immediately without redundant discovery rescans on failure, and prevented re-click inspector reset in web/js/modules/tunnels_canvas.js",
-    "Added unit tests in tests/test_tunnels_and_nodes.py and synchronized SemVer v1.14.5"
+    "Added validated optional iface binding and network topology cache invalidation to POST /api/test-loss in core/web_server.py and core/openapi_spec.py",
+    "Added per-tunnel Test button (testTopologyTunnel) with 3.5s polling spinner/result persistence and live latency + packet loss pill updates in web/js/modules/stats.js, web/app.js, CSS, and i18n",
+    "Fixed ESP-in-UDP (encap=yes) port_nat_t binding and sa_installed-gated suggest_encap in tunnels/ESP-Direct/esp-tunnel.sh (DRY resolve_swanctl_ike_port)",
+    "Serialized ESP pair optimize Kharej->Iran with converged _effective_esp_tun_loss evaluation and tunnels.json metadata sync in core/tunnel_manager.py",
+    "Added unit & API edge-case tests in tests/test_tunnels_and_nodes.py and tests/test_ui_and_api_edge_cases.py and synchronized SemVer v1.14.6"
   ],
   "next_steps": [],
   "notes": "Verified full pipeline via .agents/scripts/verify-all.py and updated graphify-out AST knowledge graph."
