@@ -4,10 +4,10 @@
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Added pure stdlib OpenSSH SOCKS5 ProxyCommand bridge in core/ssh_socks5_bridge.py supporting unauthenticated, user:pass, and 3x-ui Base64 socks:// URLs + IPv4/IPv6/domain targets",
-    "Added encrypted enc_socks5_proxy storage, masked API sanitization, direct-first fast timeout (6s), and automatic SOCKS5 fallback across all SSH node operations in core/ssh_nodes.py",
-    "Added #nodeSocks5Proxy input, saved masked hint, clear toggle, Proxy/SOCKS5 badges, and EN/FA translations in web/index.html, tunnels.js, i18n.js, modals.css, style.css",
-    "Added live loopback SOCKS5 bridge & fallback unit tests in tests/test_tunnels_and_nodes.py and updated OpenAPI & AGENTS.md"
+    "Added pure stdlib OpenSSH SOCKS5 ProxyCommand bridge (core/ssh_socks5_bridge.py) supporting unauthenticated, user:pass, and 3x-ui Base64 socks:// URLs + IPv4/IPv6/domain targets",
+    "Added encrypted enc_socks5_proxy storage, masked API sanitization, direct-first fast ConnectTimeout=5 with transport-only retry (exit 255/network error), and automatic SOCKS5 fallback in core/ssh_nodes.py",
+    "Added self-healing _ensure_local_tunnel_dir in core/tunnel_manager.py (thread-safe lock, percent-decoded SOCKS5 creds, node proxy fallback) and fixed curl_cmd array expansion in xforwarder.sh",
+    "Added #nodeSocks5Proxy UI, saved masked hint, clear toggle, Proxy/SOCKS5 badges, EN/FA translations, and verified all unit tests via .agents/scripts/verify-all.py"
   ],
   "next_steps": [],
   "notes": "Verified full pipeline via .agents/scripts/verify-all.py and updated graphify-out AST knowledge graph."

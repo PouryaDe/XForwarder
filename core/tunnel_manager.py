@@ -61,6 +61,7 @@ _SUBNET_PREFIX_REGEX = re.compile(r"^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$")
 _IFACE_REGEX = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$")
 
 _TUNNELS_LOCK = threading.RLock()
+_STAGE_FETCH_LOCK = threading.Lock()
 _JOBS_LOCK = threading.Lock()
 _JOBS: Dict[str, Dict[str, Any]] = {}
 _MAX_JOBS = 30
@@ -153,6 +154,12 @@ def _resolve_local_tunnel_dir(protocol: str) -> str:
     return os.path.join(BASE_DIR, "tunnels", meta["dir"])
 
 
+def _read_ok_utf8(resp: Any, max_bytes: int = 2_097_152) -> str:
+    if resp.status != 200:
+        raise OSError(f"HTTP {resp.status}")
+    return resp.read(max_bytes).decode("utf-8", errors="replace")
+
+
 def _fetch_raw_url_text(url: str, proxy_url: str = "", timeout: float = 8.0) -> str:
     """Fetches UTF-8 text from an HTTP/HTTPS URL directly or through an HTTP/SOCKS5 proxy."""
     import urllib.parse
@@ -160,9 +167,13 @@ def _fetch_raw_url_text(url: str, proxy_url: str = "", timeout: float = 8.0) -> 
 
     headers = {"User-Agent": "XForwarder-TunnelSync/1.0"}
     if proxy_url:
-        parsed_p = urllib.parse.urlparse(proxy_url)
-        scheme = (parsed_p.scheme or "").lower()
-        if scheme in ("socks5", "socks5h"):
+        try:
+            from core.ssh_socks5_bridge import parse_socks5_proxy_url
+        except ImportError:
+            from ssh_socks5_bridge import parse_socks5_proxy_url
+
+        ok_s, _, socks_info = parse_socks5_proxy_url(proxy_url)
+        if ok_s and socks_info:
             try:
                 from core.service_manager import _HttpsViaSocks5Connection
             except ImportError:
@@ -170,32 +181,26 @@ def _fetch_raw_url_text(url: str, proxy_url: str = "", timeout: float = 8.0) -> 
             parsed_u = urllib.parse.urlparse(url)
             conn = _HttpsViaSocks5Connection(
                 parsed_u.hostname,
-                proxy_host=parsed_p.hostname,
-                proxy_port=parsed_p.port or 1080,
-                proxy_user=parsed_p.username,
-                proxy_pass=parsed_p.password,
+                proxy_host=socks_info["host"],
+                proxy_port=int(socks_info["port"]),
+                proxy_user=socks_info.get("username"),
+                proxy_pass=socks_info.get("password"),
                 port=parsed_u.port or 443,
                 timeout=timeout,
             )
             try:
                 path = parsed_u.path + (f"?{parsed_u.query}" if parsed_u.query else "")
                 conn.request("GET", path, headers=headers)
-                resp = conn.getresponse()
-                if resp.status != 200:
-                    raise OSError(f"HTTP {resp.status}")
-                return resp.read().decode("utf-8", errors="replace")
+                return _read_ok_utf8(conn.getresponse())
             finally:
                 conn.close()
+
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
         with opener.open(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
-            if resp.status != 200:
-                raise OSError(f"HTTP {resp.status}")
-            return resp.read().decode("utf-8", errors="replace")
+            return _read_ok_utf8(resp)
 
     with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
-        if resp.status != 200:
-            raise OSError(f"HTTP {resp.status}")
-        return resp.read().decode("utf-8", errors="replace")
+        return _read_ok_utf8(resp)
 
 
 def _ensure_local_tunnel_dir(
@@ -254,40 +259,41 @@ def _ensure_local_tunnel_dir(
     fetch_fn = fetcher or _fetch_raw_url_text
     last_err = "unknown error"
 
-    for fname in req_files:
-        dest = os.path.join(cand, fname)
-        if os.path.isfile(dest):
-            continue
-        raw_url = f"{_RAW_TUNNELS_BASE_URL}/{meta['dir']}/{fname}"
-        fetched_txt: Optional[str] = None
-        for prefix, p_url in attempts:
-            full_url = f"{prefix}{raw_url}"
-            try:
-                txt = fetch_fn(full_url, p_url)
-                if not txt or (fname.endswith(".sh") and not txt.lstrip().startswith("#!")):
-                    raise ValueError("Downloaded file is not a valid tunnel script")
-                fetched_txt = txt.replace("\r\n", "\n")
-                break
-            except Exception as ex:
-                last_err = str(ex)
-        if fetched_txt is None:
-            return False, f"Source directory not found: {cand} (auto-fetch failed: {last_err}; run 'xforwarder update' to restore /opt/xforwarder/tunnels)"
+    with _STAGE_FETCH_LOCK:
+        for fname in req_files:
+            dest = os.path.join(cand, fname)
+            if os.path.isfile(dest):
+                continue
+            raw_url = f"{_RAW_TUNNELS_BASE_URL}/{meta['dir']}/{fname}"
+            fetched_txt: Optional[str] = None
+            for prefix, p_url in attempts:
+                full_url = f"{prefix}{raw_url}"
+                try:
+                    txt = fetch_fn(full_url, p_url)
+                    if not txt or (fname.endswith(".sh") and not txt.lstrip().startswith("#!")):
+                        raise ValueError("Downloaded file is not a valid tunnel script")
+                    fetched_txt = txt.replace("\r\n", "\n")
+                    break
+                except Exception as ex:
+                    last_err = str(ex)
+            if fetched_txt is None:
+                return False, f"Source directory not found: {cand} (auto-fetch failed: {last_err}; run 'xforwarder update' to restore /opt/xforwarder/tunnels)"
 
-        os.makedirs(cand, exist_ok=True)
-        tmp = f"{dest}.tmp.{os.getpid()}.{threading.get_ident()}"
-        try:
-            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(fetched_txt)
-            if os.name == "posix":
-                os.chmod(tmp, 0o755 if fname.endswith(".sh") else 0o644)
-            os.replace(tmp, dest)
-        except Exception as ex:
+            os.makedirs(cand, exist_ok=True)
+            tmp = f"{dest}.tmp.{os.getpid()}.{threading.get_ident()}"
             try:
-                if os.path.exists(tmp):
-                    os.remove(tmp)
-            except Exception:
-                pass
-            return False, f"Failed to write restored tunnel script '{dest}': {ex}"
+                with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(fetched_txt)
+                if os.name == "posix":
+                    os.chmod(tmp, 0o755 if fname.endswith(".sh") else 0o644)
+                os.replace(tmp, dest)
+            except Exception as ex:
+                try:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+                except Exception:
+                    pass
+                return False, f"Failed to write restored tunnel script '{dest}': {ex}"
 
     return True, cand
 

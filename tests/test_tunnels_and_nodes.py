@@ -1562,6 +1562,27 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
                 self.assertIn("xforwarder update", err_bad)
                 self.assertFalse(os.path.exists(os.path.join(empty_base, "tunnels", "ESP-Direct")))
 
+                # Verify _fetch_raw_url_text unquotes percent-encoded SOCKS5 password & supports socks://
+                captured_socks = {}
+                class FakeConn:
+                    def __init__(self, host, proxy_host=None, proxy_port=None, proxy_user=None, proxy_pass=None, port=443, timeout=8.0):
+                        captured_socks.update({"user": proxy_user, "pass": proxy_pass, "phost": proxy_host, "pport": proxy_port})
+                    def request(self, method, path, headers=None):
+                        pass
+                    def getresponse(self):
+                        return SimpleNamespace(status=200, read=lambda *_a: b"#!/usr/bin/env bash\n")
+                    def close(self):
+                        pass
+
+                with patch("core.service_manager._HttpsViaSocks5Connection", FakeConn):
+                    txt = tunnel_manager._fetch_raw_url_text(
+                        "https://raw.githubusercontent.com/PouryaDe/XForwarder/main/tunnels/ESP-Direct/esp-tunnel.sh",
+                        proxy_url="socks5://u%40x:p%40ss@198.51.100.5:1080",
+                    )
+                self.assertIn("#!/usr/bin/env bash", txt)
+                self.assertEqual(captured_socks["user"], "u@x")
+                self.assertEqual(captured_socks["pass"], "p@ss")
+
 
 if __name__ == "__main__":
     unittest.main()
