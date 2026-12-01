@@ -737,6 +737,7 @@ async function handleSaveNodeForm(e) {
     }
 }
 
+/** Re-probes a server node's SSH/hardware status and updates UI errors cleanly without looping rescans on failure. */
 export async function refreshNodeItem(nodeId) {
     if (!nodeId || pendingNodeOps.has(nodeId)) return;
     pendingNodeOps.add(nodeId);
@@ -745,15 +746,30 @@ export async function refreshNodeItem(nodeId) {
     showToast(t("nodes.refreshing", {}, "Checking SSH & hardware specs..."), "info");
     try {
         const res = await fetch(`${API_BASE}/nodes/${encodeURIComponent(nodeId)}/refresh`, { method: "POST" });
-        const data = await res.json();
-        if (!data.ok) {
-            showToast(data.error || "Node unreachable", "warning");
-        } else {
-            showToast(t("nodes.refreshed", {}, "Node status updated"), "success");
+        const data = await parseJsonSafe(res);
+        if (data.node && typeof data.node === "object") {
+            const idx = cachedNodes.findIndex(n => n.id === nodeId);
+            if (idx >= 0) cachedNodes[idx] = data.node;
         }
+        if (!res.ok || !data.ok) {
+            const errMsg = data.error || data.node?.last_error || "Node unreachable";
+            cachedNodeErrors[nodeId] = errMsg;
+            showToast(errMsg, "warning");
+            const entries = getTunnelEntriesSorted();
+            renderNodesGrid();
+            renderTunnelsGrid(entries);
+            renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
+            return;
+        }
+        delete cachedNodeErrors[nodeId];
+        showToast(t("nodes.refreshed", {}, "Node status updated"), "success");
         await loadTunnelsWorkspace(false);
     } catch (e) {
-        showToast(e.message, "error");
+        const errMsg = _formatNodeNetworkError(e, "Node refresh failed");
+        cachedNodeErrors[nodeId] = errMsg;
+        showToast(errMsg, "error");
+        renderNodesGrid();
+        renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
     } finally {
         pendingNodeOps.delete(nodeId);
         setNodeVisualState(nodeId, "is-busy", false);

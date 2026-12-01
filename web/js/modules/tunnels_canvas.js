@@ -742,16 +742,18 @@ export function initTunnelsCanvas(handlers) {
             }
             const wireHit = e.target.closest("[data-wire-tun]");
             if (wireHit) {
-                selectedItem = { kind: "tunnel", id: wireHit.getAttribute("data-wire-tun") };
+                const nextId = wireHit.getAttribute("data-wire-tun");
+                if (selectedItem?.kind === "tunnel" && selectedItem?.id === nextId) return;
+                selectedItem = { kind: "tunnel", id: nextId };
                 renderTunnelsCanvas(lastState.nodes, lastState.tunnels, lastState.nodeErrors, lastState.protoMeta);
                 return;
             }
             const nodeCard = e.target.closest("[data-entity-kind]");
             if (nodeCard) {
-                selectedItem = {
-                    kind: nodeCard.getAttribute("data-entity-kind"),
-                    id: nodeCard.getAttribute("data-entity-id"),
-                };
+                const nextKind = nodeCard.getAttribute("data-entity-kind");
+                const nextId = nodeCard.getAttribute("data-entity-id");
+                if (selectedItem?.kind === nextKind && selectedItem?.id === nextId) return;
+                selectedItem = { kind: nextKind, id: nextId };
                 renderTunnelsCanvas(lastState.nodes, lastState.tunnels, lastState.nodeErrors, lastState.protoMeta);
             }
         });

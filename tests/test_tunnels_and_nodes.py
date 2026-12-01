@@ -1785,6 +1785,80 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
             self.assertTrue(ok4, err4)
             self.assertIn("4501", res4.get("auto_port_note", ""))
 
+    def test_ssh_gssapi_disabled_and_discovery_timeout_resilience(self):
+        """Verifies GSSAPIAuthentication=no is passed to OpenSSH, discovery/probe timeouts are >=25s/20s, and UI refresh handles failures without loop."""
+        captured = {}
+
+        def fake_ssh_runner(args, **kwargs):
+            captured["args"] = list(args)
+            captured["timeout"] = kwargs.get("timeout")
+            return SimpleNamespace(returncode=0, stdout="[]\n", stderr="")
+
+        with patch("core.ssh_nodes.shutil.which", return_value="/usr/bin/ssh"):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                res = ssh_nodes._execute_ssh_attempt(
+                    "198.51.100.40", 22, "root", "echo ok",
+                    password="secret", timeout=20.0, ssh_dir_override=tmpdir, runner=fake_ssh_runner,
+                )
+        self.assertTrue(res["ok"])
+        self.assertIn("GSSAPIAuthentication=no", captured["args"])
+
+        with patch("core.tunnel_discovery.run_node_command", return_value={"ok": True, "stdout": "[]"}) as mock_cmd:
+            d_res = tunnel_manager.discover_node_tunnels("node-x", "Node X")
+            self.assertTrue(d_res["ok"])
+            self.assertGreaterEqual(float(mock_cmd.call_args.kwargs.get("timeout", 0)), 25.0)
+
+        with patch("core.ssh_nodes.run_node_command", return_value={"ok": True, "stdout": "HAS_NFT=1\nIS_ROOT=1\n"}) as mock_probe:
+            p_res = ssh_nodes.probe_node_profile("node-x")
+            self.assertTrue(p_res["ok"])
+            self.assertGreaterEqual(float(mock_probe.call_args.kwargs.get("timeout", 0)), 20.0)
+
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "tunnels.js"), "r", encoding="utf-8") as tf:
+            tunnels_js = tf.read()
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "tunnels_canvas.js"), "r", encoding="utf-8") as cf:
+            canvas_js = cf.read()
+        self.assertIn("if (!res.ok || !data.ok)", tunnels_js)
+        self.assertIn("delete cachedNodeErrors[nodeId]", tunnels_js)
+        self.assertIn("cachedNodeErrors[nodeId] = errMsg", tunnels_js)
+        self.assertIn("selectedItem?.kind === nextKind && selectedItem?.id === nextId", canvas_js)
+
+        # Edge cases in discover_all_tunnels: error propagation + shared-deadline timeout attribution
+        import core.tunnel_discovery as tunnel_discovery
+        nodes_sample = [
+            {"id": "primary", "label": "Primary", "is_primary": True, "profile": {}},
+            {"id": "kh-ok", "label": "Kharej OK", "profile": {}},
+            {"id": "kh-err", "label": "Kharej Err", "profile": {}},
+        ]
+
+        def fake_discover(nid, label="", **kwargs):
+            if nid == "kh-err":
+                return {"ok": False, "node_id": nid, "error": "SSH command timed out after 25s", "tunnels": []}
+            return {"ok": True, "node_id": nid, "tunnels": []}
+
+        with patch("core.tunnel_discovery.list_all_nodes", return_value=nodes_sample), \
+             patch("core.tunnel_discovery.discover_node_tunnels", side_effect=fake_discover):
+            all_res = tunnel_discovery.discover_all_tunnels(managed_loader=lambda: [])
+        self.assertTrue(all_res["ok"])
+        self.assertEqual(all_res["node_errors"].get("kh-err"), "SSH command timed out after 25s")
+        self.assertNotIn("kh-ok", all_res["node_errors"])
+
+        gate = threading.Event()
+        def stalled_discover(nid, label="", **kwargs):
+            if nid == "kh-err":
+                gate.wait(timeout=1.5)
+            return {"ok": True, "node_id": nid, "tunnels": []}
+
+        # Simulate elapsed deadline during join so stalled worker is attributed cleanly without waiting 32s
+        mono_calls = iter([0.0, 100.0, 100.0, 100.0, 100.0])
+        try:
+            with patch("core.tunnel_discovery.list_all_nodes", return_value=nodes_sample), \
+                 patch("core.tunnel_discovery.discover_node_tunnels", side_effect=stalled_discover), \
+                 patch("core.tunnel_discovery.time.monotonic", side_effect=lambda: next(mono_calls, 100.0)):
+                stalled_res = tunnel_discovery.discover_all_tunnels(managed_loader=lambda: [])
+        finally:
+            gate.set()
+        self.assertEqual(stalled_res["node_errors"].get("kh-err"), "Tunnel discovery timed out after 32s")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ import json
 import secrets
 import sys
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional, Set
 
 try:
@@ -479,7 +480,7 @@ def discover_node_tunnels(
     if node_id == PRIMARY_NODE_ID and sys.platform == "win32" and runner is None:
         return {"ok": True, "node_id": node_id, "tunnels": []}
     res = run_node_command(
-        node_id, _NODE_DISCOVERY_SCRIPT, timeout=12.0,
+        node_id, _NODE_DISCOVERY_SCRIPT, timeout=25.0,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
     if not res.get("ok"):
@@ -614,13 +615,21 @@ def discover_all_tunnels(
     threads = [threading.Thread(target=_worker, args=(n,), daemon=True) for n in nodes]
     for th in threads:
         th.start()
+    # Share a bounded parallel wait budget (covers 5s direct + 25s proxy fallback without N-sequential stalls)
+    deadline = time.monotonic() + 32.0
     for th in threads:
-        th.join(timeout=14.0)
+        th.join(timeout=max(0.0, deadline - time.monotonic()))
 
     all_endpoints: List[Dict[str, Any]] = []
     node_errors: Dict[str, str] = {}
-    for nid, res in node_results.items():
-        if res.get("ok"):
+    with lock:
+        results_snapshot = dict(node_results)
+    for n in nodes:
+        nid = n["id"]
+        res = results_snapshot.get(nid)
+        if res is None:
+            node_errors[nid] = "Tunnel discovery timed out after 32s"
+        elif res.get("ok"):
             all_endpoints.extend(res.get("tunnels", []))
         else:
             node_errors[nid] = res.get("error", "Discovery failed")

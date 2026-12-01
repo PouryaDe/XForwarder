@@ -1,14 +1,13 @@
 {
-  "last_updated": "2026-12-01T21:25:00+03:30",
-  "active_task": "HTTP/1.1 API Resilience, Tehran Default Timezone & Audit Release (v1.14.4)",
+  "last_updated": "2026-12-01T22:34:00+03:30",
+  "active_task": "SSH Node Refresh & Discovery Timeout Resilience (v1.14.5)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Hardened HTTP/1.1 Keep-Alive & concurrency in core/web_server.py (_XForwarderThreadingHTTPServer backlog 128, TCP_NODELAY, Connection: close + 400/413 body framing guards, /api/network alias) and bounded AbortController timeouts in web/js/modules/api.js",
-    "Set panel default timezone to Asia/Tehran across web/js/modules/utils.js (h23 formatting, null/empty/bad input sanitization) and UI modules + SQLite localtime traffic bucketing in core/traffic.py",
-    "Added unit & edge-case tests in tests/test_ui_and_api_edge_cases.py and synchronized SemVer v1.14.4 across all targets",
-    "Verified clean repo & remote /tmp cleanup, synced AGENTS.md/.agents docs, updated graphify-out, and passed verify-all.py"
+    "Disabled OpenSSH GSSAPIAuthentication stalls and aligned probe timeout (20s) + tunnel discovery timeout (25s) with shared 32s concurrency deadline in core/ssh_nodes.py and core/tunnel_discovery.py",
+    "Updated refreshNodeItem in web/js/modules/tunnels.js to update node state/errors immediately without redundant discovery rescans on failure, and prevented re-click inspector reset in web/js/modules/tunnels_canvas.js",
+    "Added unit tests in tests/test_tunnels_and_nodes.py and synchronized SemVer v1.14.5"
   ],
   "next_steps": [],
-  "notes": "Verified full pipeline via .agents/scripts/verify-all.py, updated graphify-out AST knowledge graph, and prepared v1.14.4 release commit."
+  "notes": "Verified full pipeline via .agents/scripts/verify-all.py and updated graphify-out AST knowledge graph."
 }

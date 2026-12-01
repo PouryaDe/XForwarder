@@ -2205,11 +2205,11 @@ stream {
         with open(sh_path, "r", encoding="utf-8") as f:
             sh_code = f.read()
 
-        # 1. Version 1.14.4 alignment across stack
-        self.assertIn('APP_VERSION = "1.14.4"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.14.4"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.14.4</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.14.4</span>', html)
+        # 1. Version 1.14.5 alignment across stack
+        self.assertIn('APP_VERSION = "1.14.5"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.14.5"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.14.5</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.14.5</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
 

@@ -403,6 +403,8 @@ def _execute_ssh_attempt(
         ssh_bin, "-p", str(port),
         "-o", f"ConnectTimeout={int(connect_timeout)}", "-o", "ConnectionAttempts=1",
         "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
+        # Skip Kerberos/GSSAPI negotiation to prevent 2-10s handshake stalls on remote Ubuntu/Debian VPS nodes
+        "-o", "GSSAPIAuthentication=no",
         "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={known_hosts}",
         "-o", "PubkeyAuthentication=yes",
     ]
@@ -762,7 +764,7 @@ def probe_node_profile(
     """Probes live OS, hardware resources, WAN MTU, and kernel tunnel readiness for a node."""
     if node_id == PRIMARY_NODE_ID and sys.platform == "win32" and runner is None:
         return {"ok": True, "profile": _probe_local_windows_fallback()}
-    res = run_node_command(node_id, _PROBE_SCRIPT, timeout=15.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner)
+    res = run_node_command(node_id, _PROBE_SCRIPT, timeout=20.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner)
     if not res.get("ok"):
         return res
     profile = parse_probe_output(res.get("stdout", ""))
