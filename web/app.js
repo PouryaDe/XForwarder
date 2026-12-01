@@ -29,7 +29,7 @@ import {
 import { initTheme, toggleTheme } from "./js/modules/theme.js";
 import { initAmbientEffects, updateNavIndicator } from "./js/modules/effects.js";
 import { initI18n, toggleLanguage, setLanguage, t, getCurrentLang } from "./js/modules/i18n.js";
-import { initNavigation, switchSection, openMobileSidebar, closeMobileSidebar } from "./js/modules/navigation.js";
+import { initNavigation, switchSection, getSectionFromLocation, openMobileSidebar, closeMobileSidebar } from "./js/modules/navigation.js";
 import { showLogin, showDashboard, checkSession, handleLogin, handleLogout, initAuth, syncPanelAccessInputs } from "./js/modules/auth.js";
 import { renderStats, renderSystemStats, renderServicesStatus, renderNetworkTopology, copyIpToClipboard, testTopologyTunnel } from "./js/modules/stats.js";
 import {
@@ -411,6 +411,13 @@ async function startAuthenticatedSession(username) {
     showDashboard(username);
     requestAnimationFrame(updateNavIndicator);
     await fetchStatus();
+    const activeSec = getSectionFromLocation();
+    if (activeSec === "overview" || activeSec === "traffic") {
+        if (typeof window.loadNetworkQualityMetrics === "function") window.loadNetworkQualityMetrics();
+        if (typeof window.loadOverviewTrafficChart === "function") window.loadOverviewTrafficChart();
+    } else if (activeSec === "tunnels" && typeof window.loadTunnelsWorkspace === "function") {
+        window.loadTunnelsWorkspace(false);
+    }
     checkImportableRules();
     fetchSystemVersionInfo(false);
     refreshKernelOptimizerStatus();

@@ -3082,6 +3082,16 @@ stream {
         self.assertNotIn('window.location.hash !==', nav_js)
         self.assertIn('SECTION_SUFFIX_RE', api_js)
         self.assertIn('export const BASE_PATH', api_js)
+        # Default landing section must be overview (HTML initial state, navigation.js fallback, and post-auth loader)
+        self.assertIn('class="nav-item active" data-section="overview" id="navItemOverview"', html)
+        self.assertIn('class="nav-item" data-section="rules" id="navItemRules"', html)
+        self.assertIn('class="dashboard-section active" id="sectionOverview"', html)
+        self.assertIn('class="dashboard-section" id="sectionRules" style="display:none;"', html)
+        self.assertIn('return "overview";', nav_js)
+        self.assertIn('if (!SECTIONS.includes(sec)) sec = "overview";', nav_js)
+        with open(os.path.join(web_dir, "app.js"), "r", encoding="utf-8") as f:
+            app_js = f.read()
+        self.assertIn("getSectionFromLocation()", app_js)
 
         # 5. Server section-prefixed static asset fallback in web_server.py
         self.assertIn('"updates"', ws_py)

@@ -23,7 +23,7 @@ export function getSectionFromLocation() {
     if (legacyHash && SECTIONS.includes(legacyHash)) {
         return legacyHash;
     }
-    return "rules";
+    return "overview";
 }
 
 export function initNavigation() {
@@ -74,7 +74,7 @@ export function switchSection(sectionId, options = {}) {
     if (sec.startsWith("section")) {
         sec = sec.replace(/^section/, "").toLowerCase();
     }
-    if (!SECTIONS.includes(sec)) sec = "rules";
+    if (!SECTIONS.includes(sec)) sec = "overview";
 
     const pushHistory = Boolean(options.pushHistory);
     const replaceHistory = Boolean(options.replaceHistory);

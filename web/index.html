@@ -302,7 +302,7 @@
             <nav class="sidebar-nav">
                 <div class="nav-section-label" data-i18n="nav.main">MAIN NAVIGATION</div>
 
-                <button class="nav-item" data-section="overview" id="navItemOverview">
+                <button class="nav-item active" data-section="overview" id="navItemOverview">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <rect x="3" y="3" width="7" height="7" />
                         <rect x="14" y="3" width="7" height="7" />
@@ -312,7 +312,7 @@
                     <span class="nav-label" data-i18n="nav.overview">Overview</span>
                 </button>
 
-                <button class="nav-item active" data-section="rules" id="navItemRules">
+                <button class="nav-item" data-section="rules" id="navItemRules">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <rect x="2" y="2" width="20" height="8" rx="2" ry="2" />
                         <rect x="2" y="14" width="20" height="8" rx="2" ry="2" />
@@ -479,7 +479,7 @@
             </div>
 
             <!-- SECTION 1: Port Routing & Multi-Path Matrix -->
-            <section class="dashboard-section active" id="sectionRules">
+            <section class="dashboard-section" id="sectionRules" style="display:none;">
                 <div class="page-header">
                     <div class="page-header-text">
                         <h1 class="page-title" data-i18n="rules.title">Port Routing &amp; Multi-Path Matrix</h1>
@@ -672,7 +672,7 @@
             </section>
 
             <!-- SECTION 2: System Overview & Health -->
-            <section class="dashboard-section" id="sectionOverview" style="display:none;">
+            <section class="dashboard-section active" id="sectionOverview">
                 <div class="page-header">
                     <div class="page-header-text">
                         <h1 class="page-title" data-i18n="overview.title">Overview</h1>
