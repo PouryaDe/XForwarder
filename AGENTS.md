@@ -24,7 +24,8 @@ XForwarder/
 │   ├── traffic.py         # Kernel & proxy byte accounting, hourly rollups, SQLite persistence
 │   ├── haproxy_parser.py  # HAProxy configuration parser, backup locator, and rule importer
 │   ├── nftables_parser.py # Active kernel NFTables & iptables DNAT parser, backup creator & handle-based deconfliction
-│   ├── ssh_nodes.py       # Multi-node SSH orchestration (OpenSSH + SSH_ASKPASS, Ed25519 enrollment) & hardware profiler
+│   ├── ssh_nodes.py       # Multi-node SSH orchestration (OpenSSH + SSH_ASKPASS, Ed25519 enrollment, SOCKS5 fallback) & hardware profiler
+│   ├── ssh_socks5_bridge.py # Pure Python stdlib RFC 1928/1929 SOCKS5 ProxyCommand bridge for OpenSSH nodes
 │   ├── tunnel_discovery.py# Tunnel protocol registry, pre-existing CLI discovery & bottleneck-aware recommendation
 │   └── tunnel_manager.py  # Two-sided atomic tunnel deployment with rollback, lifecycle & ICMP/PMTU diagnostics
 ├── tunnels/               # Standalone CLI-ready & panel-orchestrated tunnel scripts (ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN)

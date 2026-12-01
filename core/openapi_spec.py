@@ -623,13 +623,13 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
             },
             "/api/nodes": {
                 "get": {"tags": ["Nodes"], "summary": "List Primary and registered remote SSH nodes with hardware profiles (read scope)", "responses": {"200": {"description": "Nodes list"}}},
-                "post": {"tags": ["Nodes"], "summary": "Connect, enroll Ed25519 SSH key, profile hardware, and register remote node (admin scope)", "responses": {"201": {"description": "Node registered"}}},
+                "post": {"tags": ["Nodes"], "summary": "Connect, enroll Ed25519 SSH key, profile hardware, and register remote node with optional SOCKS5 proxy fallback (admin scope)", "responses": {"201": {"description": "Node registered"}}},
             },
             "/api/nodes/test": {
-                "post": {"tags": ["Nodes"], "summary": "Test SSH login and probe remote node hardware/capabilities without saving (admin scope)", "responses": {"200": {"description": "SSH test & profile result"}}},
+                "post": {"tags": ["Nodes"], "summary": "Test SSH login and probe remote node hardware/capabilities without saving, supporting optional SOCKS5 proxy fallback (admin scope)", "responses": {"200": {"description": "SSH test & profile result"}}},
             },
             "/api/nodes/{id}": {
-                "patch": {"tags": ["Nodes"], "summary": "Update remote SSH node metadata or fallback credentials (admin scope)", "responses": {"200": {"description": "Node updated"}}},
+                "patch": {"tags": ["Nodes"], "summary": "Update remote SSH node metadata, fallback credentials, or SOCKS5 proxy fallback (clear_socks5_proxy) (admin scope)", "responses": {"200": {"description": "Node updated"}}},
                 "delete": {"tags": ["Nodes"], "summary": "Remove a registered remote SSH node (admin scope)", "responses": {"200": {"description": "Node deleted"}}},
             },
             "/api/nodes/{id}/refresh": {

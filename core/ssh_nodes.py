@@ -14,6 +14,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -24,7 +25,13 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+try:
+    from core.ssh_socks5_bridge import mask_socks5_proxy_url, parse_socks5_proxy_url
+except ImportError:
+    from ssh_socks5_bridge import mask_socks5_proxy_url, parse_socks5_proxy_url
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BRIDGE_SCRIPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ssh_socks5_bridge.py")
 PRIMARY_NODE_ID = "primary"
 USERNAME_REGEX = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$")
 HOSTNAME_REGEX = re.compile(
@@ -262,6 +269,17 @@ def validate_node_payload(raw: Any, is_create: bool = True) -> Tuple[bool, str, 
         rh = str(raw.get("role_hint", "auto") or "auto").strip().lower()
         clean["role_hint"] = rh if rh in ("auto", "iran", "kharej") else "auto"
 
+    if "socks5_proxy" in raw:
+        ok_p, err_p, parsed_p = parse_socks5_proxy_url(raw.get("socks5_proxy"))
+        if not ok_p:
+            return False, err_p, {}
+        clean["socks5_proxy"] = parsed_p["canonical_url"] if parsed_p else ""
+    elif is_create:
+        clean["socks5_proxy"] = ""
+
+    if "clear_socks5_proxy" in raw:
+        clean["clear_socks5_proxy"] = bool(raw.get("clear_socks5_proxy"))
+
     return True, "", clean
 
 
@@ -337,7 +355,17 @@ def _classify_ssh_error(stderr: str, returncode: int) -> Tuple[str, str]:
     return "ssh_error", (stderr or f"SSH command failed with exit code {returncode}").strip()[:400]
 
 
-def _run_ssh_command(
+_NO_PROXY_RETRY_CODES = {"auth_failed", "host_key_mismatch", "missing_ssh", "no_credentials"}
+
+
+def _should_fallback_to_proxy(res: Dict[str, Any]) -> bool:
+    """Returns True when a failed direct SSH attempt warrants retrying via SOCKS5 fallback."""
+    if res.get("ok"):
+        return False
+    return str(res.get("code") or "") not in _NO_PROXY_RETRY_CODES
+
+
+def _execute_ssh_attempt(
     host: str,
     port: int,
     username: str,
@@ -348,10 +376,12 @@ def _run_ssh_command(
     private_key_content: Optional[str] = None,
     stdin_data: Optional[Any] = None,
     timeout: float = 20.0,
+    connect_timeout: int = 10,
+    socks5_proxy: Optional[str] = None,
     ssh_dir_override: Optional[str] = None,
     runner: Optional[Callable] = None,
 ) -> Dict[str, Any]:
-    """Executes a command on a remote SSH host via OpenSSH key auth or ephemeral SSH_ASKPASS."""
+    """Executes a single OpenSSH attempt (direct or tunneled via stdlib SOCKS5 ProxyCommand)."""
     ssh_bin = shutil.which("ssh")
     if not ssh_bin:
         return {"ok": False, "code": "missing_ssh", "error": "OpenSSH client ('ssh') is not installed on panel server", "stdout": "", "stderr": ""}
@@ -359,15 +389,23 @@ def _run_ssh_command(
     known_hosts = get_known_hosts_path(ssh_dir_override)
     base_args = [
         ssh_bin, "-p", str(port),
-        "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
+        "-o", f"ConnectTimeout={int(connect_timeout)}", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
         "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={known_hosts}",
         "-o", "PubkeyAuthentication=yes",
     ]
+    if socks5_proxy:
+        py_bin = shlex.quote(sys.executable or "python3")
+        bridge_q = shlex.quote(BRIDGE_SCRIPT_PATH)
+        base_args.extend(["-o", f"ProxyCommand={py_bin} {bridge_q} %h %p"])
+
     exec_fn = runner or subprocess.run
     is_binary = isinstance(stdin_data, (bytes, bytearray))
 
     with tempfile.TemporaryDirectory(prefix="xfwd_ssh_") as tmpdir:
         env = os.environ.copy()
+        if socks5_proxy:
+            env["XFWD_SOCKS5_PROXY"] = socks5_proxy
+
         key_file = private_key_path
         if private_key_content:
             key_file = os.path.join(tmpdir, "id_tmp")
@@ -416,11 +454,73 @@ def _run_ssh_command(
             return {"ok": False, "code": "ssh_error", "error": str(e), "stdout": "", "stderr": ""}
 
 
+def _run_ssh_command(
+    host: str,
+    port: int,
+    username: str,
+    remote_cmd: str,
+    *,
+    password: Optional[str] = None,
+    private_key_path: Optional[str] = None,
+    private_key_content: Optional[str] = None,
+    stdin_data: Optional[Any] = None,
+    timeout: float = 20.0,
+    socks5_proxy: Optional[str] = None,
+    force_proxy: bool = False,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Dict[str, Any]:
+    """
+    Executes an OpenSSH command directly first, automatically falling back to `socks5_proxy`
+    on network/reachability failures unless `force_proxy` skips the direct attempt.
+    """
+    common = dict(
+        password=password,
+        private_key_path=private_key_path,
+        private_key_content=private_key_content,
+        stdin_data=stdin_data,
+        ssh_dir_override=ssh_dir_override,
+        runner=runner,
+    )
+    if socks5_proxy and force_proxy:
+        res = _execute_ssh_attempt(host, port, username, remote_cmd, timeout=timeout, connect_timeout=10, socks5_proxy=socks5_proxy, **common)
+        res["via_proxy"] = True
+        return res
+
+    direct_connect_to = 6 if socks5_proxy else 10
+    direct_timeout = min(float(timeout), 10.0) if socks5_proxy else timeout
+    direct_res = _execute_ssh_attempt(
+        host, port, username, remote_cmd, timeout=direct_timeout, connect_timeout=direct_connect_to, socks5_proxy=None, **common
+    )
+    if direct_res.get("ok") or not socks5_proxy or not _should_fallback_to_proxy(direct_res):
+        direct_res["via_proxy"] = False
+        return direct_res
+
+    proxy_res = _execute_ssh_attempt(
+        host, port, username, remote_cmd, timeout=timeout, connect_timeout=10, socks5_proxy=socks5_proxy, **common
+    )
+    proxy_res["via_proxy"] = True
+    if not proxy_res.get("ok"):
+        proxy_res["error"] = f"Direct SSH failed ({direct_res.get('error', 'unreachable')}); SOCKS5 proxy fallback failed ({proxy_res.get('error', 'error')})"
+    return proxy_res
+
+
 def _build_remote_wrapper(cmd: str, username: str) -> str:
     if username == "root":
         return cmd
     escaped = cmd.replace("'", "'\"'\"'")
     return f"if [ \"$(id -u)\" -eq 0 ]; then {cmd}; else sudo -n sh -c '{escaped}'; fi"
+
+
+def _resolve_node_proxy(node: Dict[str, Any]) -> str:
+    """Decrypts optional SOCKS5 proxy fallback URL stored on a node record."""
+    enc_p = node.get("enc_socks5_proxy") or ""
+    if not enc_p:
+        return ""
+    try:
+        return decrypt_node_secret(enc_p)
+    except ValueError:
+        return ""
 
 
 def _resolve_node_auth(node: Dict[str, Any], ssh_dir_override: Optional[str] = None) -> Tuple[bool, str, Optional[str], Optional[str]]:
@@ -592,7 +692,8 @@ def run_node_command(
         node["host"], int(node.get("port", 22)), node.get("username", "root"),
         _build_remote_wrapper(command, node.get("username", "root")),
         password=password, private_key_path=priv_path, stdin_data=stdin_text,
-        timeout=timeout, ssh_dir_override=ssh_dir_override, runner=runner,
+        timeout=timeout, socks5_proxy=_resolve_node_proxy(node) or None,
+        ssh_dir_override=ssh_dir_override, runner=runner,
     )
 
 
@@ -633,9 +734,10 @@ def sync_directory_to_node(
     res = _run_ssh_command(
         node["host"], int(node.get("port", 22)), node.get("username", "root"),
         remote_cmd, password=password, private_key_path=priv_path, stdin_data=buf.getvalue(),
-        timeout=timeout, ssh_dir_override=ssh_dir_override, runner=runner,
+        timeout=timeout, socks5_proxy=_resolve_node_proxy(node) or None,
+        ssh_dir_override=ssh_dir_override, runner=runner,
     )
-    return {"ok": True, "path": remote_dir} if res.get("ok") else res
+    return {"ok": True, "path": remote_dir, "via_proxy": bool(res.get("via_proxy", False))} if res.get("ok") else res
 
 
 def probe_node_profile(
@@ -654,7 +756,7 @@ def probe_node_profile(
     profile = parse_probe_output(res.get("stdout", ""))
     if not profile.get("has_root"):
         return {"ok": False, "code": "privilege_required", "error": "SSH login succeeded, but user lacks root or passwordless sudo privileges.", "profile": profile}
-    return {"ok": True, "profile": profile}
+    return {"ok": True, "profile": profile, "via_proxy": bool(res.get("via_proxy", False))}
 
 
 def get_primary_node_record(*, probe_live: bool = True, runner: Optional[Callable] = None) -> Dict[str, Any]:
@@ -691,6 +793,8 @@ def sanitize_node_for_api(node: Dict[str, Any]) -> Dict[str, Any]:
     """Redacts any encrypted secret material before returning node objects via HTTP API."""
     if not isinstance(node, dict):
         return {}
+    raw_proxy = _resolve_node_proxy(node)
+    masked_proxy = mask_socks5_proxy_url(raw_proxy) if raw_proxy else ""
     return {
         "id": node.get("id"),
         "label": node.get("label", ""),
@@ -701,6 +805,9 @@ def sanitize_node_for_api(node: Dict[str, Any]) -> Dict[str, Any]:
         "key_enrolled": bool(node.get("key_enrolled", False)),
         "has_saved_password": bool(node.get("enc_password")),
         "keep_password": bool(node.get("keep_password", False)),
+        "has_socks5_proxy": bool(node.get("enc_socks5_proxy")),
+        "socks5_proxy_masked": masked_proxy,
+        "last_via_proxy": bool(node.get("last_via_proxy", False)),
         "is_primary": bool(node.get("is_primary", False)),
         "role_hint": node.get("role_hint", "auto"),
         "status": node.get("status", "unknown"),
@@ -738,14 +845,15 @@ def test_ssh_credentials_and_profile(
         clean["host"], clean["port"], clean["username"], _build_remote_wrapper(_PROBE_SCRIPT, clean["username"]),
         password=clean.get("password") if clean["auth_mode"] == "password" else None,
         private_key_content=clean.get("private_key") if clean["auth_mode"] == "key" else None,
-        timeout=15.0, ssh_dir_override=ssh_dir_override, runner=runner,
+        timeout=15.0, socks5_proxy=clean.get("socks5_proxy") or None,
+        ssh_dir_override=ssh_dir_override, runner=runner,
     )
     if not res.get("ok"):
         return res
     profile = parse_probe_output(res.get("stdout", ""))
     if not profile.get("has_root"):
         return {"ok": False, "code": "privilege_required", "error": "SSH login succeeded, but user does not have root or passwordless sudo access.", "profile": profile}
-    return {"ok": True, "profile": profile}
+    return {"ok": True, "profile": profile, "via_proxy": bool(res.get("via_proxy", False))}
 
 
 def connect_and_enroll_node(
@@ -773,6 +881,8 @@ def connect_and_enroll_node(
         return False, test_res.get("error", "SSH connection failed"), {"code": test_res.get("code")}
 
     profile = test_res.get("profile", {})
+    socks5_proxy = clean.get("socks5_proxy") or None
+    used_proxy = bool(test_res.get("via_proxy", False))
     key_enrolled = False
     enroll_warning = ""
     try:
@@ -787,13 +897,19 @@ def connect_and_enroll_node(
             clean["host"], clean["port"], clean["username"], install_cmd,
             password=clean.get("password") if clean["auth_mode"] == "password" else None,
             private_key_content=clean.get("private_key") if clean["auth_mode"] == "key" else None,
-            stdin_data=pub_key + "\n", timeout=15.0, ssh_dir_override=ssh_dir_override, runner=runner,
+            stdin_data=pub_key + "\n", timeout=15.0,
+            socks5_proxy=socks5_proxy, force_proxy=used_proxy,
+            ssh_dir_override=ssh_dir_override, runner=runner,
         )
+        used_proxy = used_proxy or bool(enr.get("via_proxy", False))
         if enr.get("ok"):
             verify_res = _run_ssh_command(
                 clean["host"], clean["port"], clean["username"], "echo xfwd_key_ok",
-                private_key_path=priv_path, timeout=10.0, ssh_dir_override=ssh_dir_override, runner=runner,
+                private_key_path=priv_path, timeout=10.0,
+                socks5_proxy=socks5_proxy, force_proxy=used_proxy,
+                ssh_dir_override=ssh_dir_override, runner=runner,
             )
+            used_proxy = used_proxy or bool(verify_res.get("via_proxy", False))
             if verify_res.get("ok") and "xfwd_key_ok" in verify_res.get("stdout", ""):
                 key_enrolled = True
             else:
@@ -809,6 +925,7 @@ def connect_and_enroll_node(
     if not key_enrolled and not enc_password:
         return False, f"SSH key enrollment failed ({enroll_warning}) and no fallback password is available.", {}
 
+    enc_socks5_proxy = encrypt_node_secret(socks5_proxy) if socks5_proxy else ""
     now = int(time.time())
     record = {
         "id": f"node-{secrets.token_hex(4)}",
@@ -820,6 +937,8 @@ def connect_and_enroll_node(
         "key_enrolled": key_enrolled,
         "keep_password": bool(clean.get("keep_password")),
         "enc_password": enc_password,
+        "enc_socks5_proxy": enc_socks5_proxy,
+        "last_via_proxy": used_proxy,
         "is_primary": False,
         "role_hint": clean.get("role_hint", "auto"),
         "status": "online",
@@ -837,7 +956,7 @@ def connect_and_enroll_node(
         existing.append(record)
         if not save_nodes_store(existing, nodes_path_override):
             return False, "Failed to persist node configuration", {}
-    return True, "", {"node": sanitize_node_for_api(record), "warning": enroll_warning}
+    return True, "", {"node": sanitize_node_for_api(record), "warning": enroll_warning, "via_proxy": used_proxy}
 
 
 def update_node_record(
@@ -877,6 +996,11 @@ def update_node_record(
             node["enc_password"] = encrypt_node_secret(clean["password"])
         elif "keep_password" in clean and not clean["keep_password"] and node.get("key_enrolled"):
             node["enc_password"] = ""
+        if clean.get("clear_socks5_proxy"):
+            node["enc_socks5_proxy"] = ""
+            node["last_via_proxy"] = False
+        elif clean.get("socks5_proxy"):
+            node["enc_socks5_proxy"] = encrypt_node_secret(clean["socks5_proxy"])
         nodes[idx] = node
         if not save_nodes_store(nodes, nodes_path_override):
             return False, "Failed to save updated node", {}
@@ -905,6 +1029,7 @@ def refresh_node_status(
             node["status"] = "online"
             node["last_error"] = ""
             node["last_seen"] = int(time.time())
+            node["last_via_proxy"] = bool(res.get("via_proxy", False))
             node["profile"] = res.get("profile", {})
         else:
             node["status"] = "offline"

@@ -1204,5 +1204,296 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"bash -n failed: {proc.stderr}")
 
 
+class TestSshSocks5ProxyFallback(unittest.TestCase):
+    """Unit and integration tests for SOCKS5 ProxyCommand bridge, encrypted storage, fallback, and UI."""
+
+    def test_parse_and_mask_socks5_proxy_urls(self):
+        from core.ssh_socks5_bridge import mask_socks5_proxy_url, parse_socks5_proxy_url
+
+        ok, err, info = parse_socks5_proxy_url("socks5://198.51.100.10:1080")
+        self.assertTrue(ok, err)
+        self.assertEqual(info["scheme"], "socks5")
+        self.assertEqual(info["host"], "198.51.100.10")
+        self.assertEqual(info["port"], 1080)
+        self.assertIsNone(info["username"])
+        self.assertEqual(mask_socks5_proxy_url("socks5://198.51.100.10:1080"), "socks5://198.51.100.10:1080")
+
+        # Shorthand bare IP:Port and authenticated URL with special chars
+        ok2, err2, info2 = parse_socks5_proxy_url("127.0.0.1:10808")
+        self.assertTrue(ok2, err2)
+        self.assertEqual(info2["canonical_url"], "socks5://127.0.0.1:10808")
+
+        ok3, err3, info3 = parse_socks5_proxy_url("socks5h://alice:s%40cr3t@198.51.100.20:1080")
+        self.assertTrue(ok3, err3)
+        self.assertEqual(info3["scheme"], "socks5h")
+        self.assertEqual(info3["username"], "alice")
+        self.assertEqual(info3["password"], "s@cr3t")
+        masked = mask_socks5_proxy_url("socks5h://alice:s%40cr3t@198.51.100.20:1080")
+        self.assertEqual(masked, "socks5h://alice:***@198.51.100.20:1080")
+        self.assertNotIn("cr3t", masked)
+
+        # 3x-ui Base64 userinfo format + IPv6 + fragment tag
+        import base64
+        b64_cred = base64.b64encode(b"xuser:xpass").decode("ascii")
+        ok4, err4, info4 = parse_socks5_proxy_url(f"socks://{b64_cred}@[::1]:10808#TehranProxy")
+        self.assertTrue(ok4, err4)
+        self.assertEqual(info4["username"], "xuser")
+        self.assertEqual(info4["password"], "xpass")
+        self.assertEqual(info4["host"], "::1")
+        self.assertEqual(info4["port"], 10808)
+
+        # Invalid inputs rejected
+        for bad in (
+            "http://127.0.0.1:8080",
+            "socks5://127.0.0.1",
+            "socks5://127.0.0.1:99999",
+            "socks5://127.0.0.1:1080\nwhoami",
+            "socks5://user pass@127.0.0.1:1080",
+        ):
+            ok_bad, _, _ = parse_socks5_proxy_url(bad)
+            self.assertFalse(ok_bad, f"Expected reject for {bad!r}")
+
+    def test_socks5_bridge_subprocess_live_relay_and_auth(self):
+        """Exercises core/ssh_socks5_bridge.py live over loopback against an authenticated SOCKS5 server."""
+        import socket
+        import socketserver
+        import subprocess
+
+        # 1. Echo server acting as remote SSH daemon target
+        class EchoHandler(socketserver.BaseRequestHandler):
+            def handle(self):
+                while True:
+                    chunk = self.request.recv(4096)
+                    if not chunk:
+                        break
+                    self.request.sendall(chunk)
+
+        class ThreadedTCP(socketserver.ThreadingMixIn, socketserver.TCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        echo_srv = ThreadedTCP(("127.0.0.1", 0), EchoHandler)
+        echo_port = echo_srv.server_address[1]
+        threading.Thread(target=echo_srv.serve_forever, daemon=True).start()
+
+        # 2. RFC 1928/1929 SOCKS5 mock server requiring user/pass ("u1", "p1")
+        class Socks5Handler(socketserver.BaseRequestHandler):
+            def handle(self):
+                hdr = self.request.recv(2)
+                if len(hdr) < 2 or hdr[0] != 5:
+                    return
+                methods = self.request.recv(hdr[1])
+                if 2 in methods:
+                    self.request.sendall(b"\x05\x02")
+                    sub = self.request.recv(2)
+                    u = self.request.recv(sub[1]).decode("utf-8")
+                    plen = self.request.recv(1)[0]
+                    p = self.request.recv(plen).decode("utf-8")
+                    if u != "u1" or p != "p1":
+                        self.request.sendall(b"\x01\x01")
+                        return
+                    self.request.sendall(b"\x01\x00")
+                else:
+                    self.request.sendall(b"\x05\xff")
+                    return
+
+                req_hdr = self.request.recv(4)
+                atyp = req_hdr[3]
+                if atyp == 1:
+                    t_host = socket.inet_ntoa(self.request.recv(4))
+                elif atyp == 3:
+                    ln = self.request.recv(1)[0]
+                    t_host = self.request.recv(ln).decode("utf-8")
+                else:
+                    return
+                t_port = int.from_bytes(self.request.recv(2), "big")
+                upstream = socket.create_connection((t_host, t_port), timeout=3.0)
+                self.request.sendall(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+
+                def forward(src, dst):
+                    try:
+                        while True:
+                            d = src.recv(4096)
+                            if not d:
+                                try:
+                                    dst.shutdown(socket.SHUT_WR)
+                                except OSError:
+                                    pass
+                                break
+                            dst.sendall(d)
+                    except OSError:
+                        pass
+
+                t1 = threading.Thread(target=forward, args=(self.request, upstream), daemon=True)
+                t2 = threading.Thread(target=forward, args=(upstream, self.request), daemon=True)
+                t1.start()
+                t2.start()
+                t1.join(timeout=3)
+                t2.join(timeout=3)
+                upstream.close()
+
+        socks_srv = ThreadedTCP(("127.0.0.1", 0), Socks5Handler)
+        socks_port = socks_srv.server_address[1]
+        threading.Thread(target=socks_srv.serve_forever, daemon=True).start()
+
+        bridge_path = os.path.join(REPO_ROOT, "core", "ssh_socks5_bridge.py")
+        try:
+            # A. Valid credentials stream binary bytes end-to-end
+            env_ok = os.environ.copy()
+            env_ok["XFWD_SOCKS5_PROXY"] = f"socks5://u1:p1@127.0.0.1:{socks_port}"
+            payload = b"SSH-2.0-OpenSSH_9.6\r\n\x00\x01\xfftar-stream-test"
+            proc = subprocess.run(
+                [sys.executable, bridge_path, "127.0.0.1", str(echo_port)],
+                input=payload,
+                capture_output=True,
+                timeout=10,
+                env=env_ok,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+            self.assertEqual(proc.stdout, payload)
+
+            # B. Wrong SOCKS5 password fails with non-zero exit & error message
+            env_bad = os.environ.copy()
+            env_bad["XFWD_SOCKS5_PROXY"] = f"socks5://u1:wrong@127.0.0.1:{socks_port}"
+            proc_bad = subprocess.run(
+                [sys.executable, bridge_path, "127.0.0.1", str(echo_port)],
+                input=b"hi",
+                capture_output=True,
+                timeout=10,
+                env=env_bad,
+            )
+            self.assertNotEqual(proc_bad.returncode, 0)
+            self.assertIn("authentication failed", proc_bad.stderr.decode("utf-8", "replace").lower())
+        finally:
+            socks_srv.shutdown()
+            socks_srv.server_close()
+            echo_srv.shutdown()
+            echo_srv.server_close()
+
+    def test_ssh_nodes_direct_first_fallback_and_encryption(self):
+        """Verifies direct-first SSH fallback to SOCKS5, secret redaction, key enrollment, update, and UI assets."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_path = os.path.join(tmpdir, "nodes.json")
+            ssh_dir = os.path.join(tmpdir, "ssh")
+            secret_file = os.path.join(tmpdir, ".node_secret")
+            os.makedirs(ssh_dir, exist_ok=True)
+            priv = os.path.join(ssh_dir, "id_ed25519")
+            pub = os.path.join(ssh_dir, "id_ed25519.pub")
+            with open(priv, "w", encoding="utf-8") as f:
+                f.write("PRIVATE")
+            with open(pub, "w", encoding="utf-8") as f:
+                f.write("ssh-ed25519 AAAATESTKEY xforwarder-panel")
+
+            probe_out = (
+                "HOSTNAME=exit-proxied\nOS_PRETTY=Ubuntu 24.04 LTS\nKERNEL=6.8.0\nARCH=x86_64\n"
+                "VIRT=kvm\nCPU_CORES=4\nRAM_MB=4096\nWAN_IFACE=eth0\nWAN_MTU=1500\n"
+                "WAN_IPS=198.51.100.77\nIS_ROOT=1\n"
+                "CAP_IPIP=1\nCAP_GRE=1\nCAP_ESP=1\nCAP_TCP=1\nCAP_STRONGSWAN=1\nCAP_FOU=1\n"
+            )
+            invocations = []
+
+            def fallback_runner(args, **kwargs):
+                env = kwargs.get("env") or {}
+                has_proxy_cmd = any("ProxyCommand=" in str(a) for a in args)
+                invocations.append((has_proxy_cmd, env.get("XFWD_SOCKS5_PROXY")))
+                # Simulate direct connection blocked, SOCKS5 proxy succeeding
+                if not has_proxy_cmd:
+                    return SimpleNamespace(returncode=255, stdout="", stderr="ssh: connect to host 198.51.100.77 port 22: Connection timed out")
+                cmd_str = str(args[-1])
+                if "echo xfwd_key_ok" in cmd_str:
+                    return SimpleNamespace(returncode=0, stdout="xfwd_key_ok\n", stderr="")
+                if "authorized_keys" in cmd_str:
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+                return SimpleNamespace(returncode=0, stdout=probe_out, stderr="")
+
+            orig_secret = ssh_nodes._get_or_create_master_secret
+            with patch.object(ssh_nodes, "_get_or_create_master_secret", return_value=orig_secret(secret_file)):
+                ok, err, res = ssh_nodes.connect_and_enroll_node(
+                    {
+                        "label": "Proxied Exit",
+                        "host": "198.51.100.77",
+                        "port": 22,
+                        "username": "root",
+                        "auth_mode": "password",
+                        "password": "ssh_secret_pw",
+                        "socks5_proxy": "socks5://proxyu:proxy_secret_pw@198.51.100.9:10808",
+                    },
+                    nodes_path_override=nodes_path,
+                    ssh_dir_override=ssh_dir,
+                    runner=fallback_runner,
+                )
+                self.assertTrue(ok, err)
+                self.assertTrue(res.get("via_proxy"))
+                node = res["node"]
+                self.assertTrue(node["has_socks5_proxy"])
+                self.assertEqual(node["socks5_proxy_masked"], "socks5://proxyu:***@198.51.100.9:10808")
+                self.assertNotIn("proxy_secret_pw", json.dumps(node))
+
+                # Step 1 tried direct -> failed -> fell back to proxy (2 calls); steps 2 & 3 forced proxy (2 calls) = 4 total
+                self.assertEqual(len(invocations), 4)
+                self.assertFalse(invocations[0][0])
+                self.assertTrue(invocations[1][0])
+                self.assertEqual(invocations[1][1], "socks5://proxyu:proxy_secret_pw@198.51.100.9:10808")
+                self.assertTrue(invocations[2][0])
+                self.assertTrue(invocations[3][0])
+
+                # Ensure plaintext proxy password is encrypted on disk
+                with open(nodes_path, "r", encoding="utf-8") as f:
+                    disk_raw = f.read()
+                self.assertNotIn("proxy_secret_pw", disk_raw)
+
+                # Subsequent run_node_command also inherits fallback cleanly
+                invocations.clear()
+                cmd_res = ssh_nodes.run_node_command(
+                    node["id"], "uname -r",
+                    nodes_path_override=nodes_path, ssh_dir_override=ssh_dir, runner=fallback_runner,
+                )
+                self.assertTrue(cmd_res["ok"])
+                self.assertTrue(cmd_res["via_proxy"])
+                self.assertEqual(len(invocations), 2)
+
+                # Auth failure on direct path must NOT retry via proxy
+                def auth_fail_runner(args, **kwargs):
+                    invocations.append((any("ProxyCommand=" in str(a) for a in args), None))
+                    return SimpleNamespace(returncode=255, stdout="", stderr="Permission denied, please try again.")
+
+                invocations.clear()
+                bad_test = ssh_nodes.test_ssh_credentials_and_profile(
+                    {
+                        "label": "Bad Auth",
+                        "host": "198.51.100.77",
+                        "port": 22,
+                        "username": "root",
+                        "auth_mode": "password",
+                        "password": "wrong",
+                        "socks5_proxy": "socks5://198.51.100.9:10808",
+                    },
+                    ssh_dir_override=ssh_dir,
+                    runner=auth_fail_runner,
+                )
+                self.assertFalse(bad_test["ok"])
+                self.assertEqual(bad_test["code"], "auth_failed")
+                self.assertEqual(len(invocations), 1)
+
+                # Clearing SOCKS5 proxy via update_node_record
+                ok_u, err_u, upd = ssh_nodes.update_node_record(
+                    node["id"], {"clear_socks5_proxy": True},
+                    nodes_path_override=nodes_path, ssh_dir_override=ssh_dir,
+                )
+                self.assertTrue(ok_u, err_u)
+                self.assertFalse(upd["has_socks5_proxy"])
+                self.assertEqual(upd["socks5_proxy_masked"], "")
+
+        # Verify UI assets expose nodeSocks5Proxy field & handler wiring
+        with open(os.path.join(REPO_ROOT, "web", "index.html"), "r", encoding="utf-8") as f:
+            html = f.read()
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "tunnels.js"), "r", encoding="utf-8") as f:
+            t_js = f.read()
+        self.assertIn('id="nodeSocks5Proxy"', html)
+        self.assertIn('id="nodeClearProxy"', html)
+        self.assertIn("socks5_proxy", t_js)
+        self.assertIn("clear_socks5_proxy", t_js)
+
+
 if __name__ == "__main__":
     unittest.main()

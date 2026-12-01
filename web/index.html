@@ -3303,6 +3303,21 @@
                     <span data-i18n="nodes.keep_password_opt">Also keep encrypted password fallback (optional; by default password is discarded after Ed25519 key enrollment)</span>
                 </label>
 
+                <div class="form-group" id="nodeSocks5ProxyGroup">
+                    <label for="nodeSocks5Proxy" class="label-with-tip">
+                        <span data-i18n="nodes.field_proxy">SOCKS5 Proxy Fallback (Optional)</span>
+                        <span class="xfwd-info-tip" tabindex="0" data-tip="Direct SSH is attempted first; if unreachable or blocked, XForwarder automatically connects via this SOCKS5 proxy." data-i18n-tip="nodes.tip_proxy" aria-label="Info">
+                            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+                        </span>
+                    </label>
+                    <input type="text" id="nodeSocks5Proxy" class="form-control font-mono ltr-mono" autocomplete="off" placeholder="socks5://user:pass@198.51.100.10:10808" data-i18n-placeholder="nodes.proxy_placeholder">
+                    <div class="node-proxy-saved-hint font-mono ltr-mono" id="nodeProxySavedHint" style="display:none;"></div>
+                    <label class="node-checkbox-row" id="nodeClearProxyRow" style="display:none;margin-top:6px;">
+                        <input type="checkbox" id="nodeClearProxy">
+                        <span data-i18n="nodes.clear_proxy_opt">Remove saved SOCKS5 proxy fallback</span>
+                    </label>
+                </div>
+
                 <div id="nodeTestPreview" class="node-test-preview" style="display:none;"></div>
                 <div id="nodeModalError" class="login-error" style="display:none;"></div>
 

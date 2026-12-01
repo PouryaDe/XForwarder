@@ -329,6 +329,9 @@ function renderNodesGrid() {
         const authBadge = node.is_primary
             ? t("nodes.badge_local", {}, "LOCAL HOST")
             : (node.key_enrolled ? t("nodes.badge_key", {}, "SSH Key") : t("nodes.badge_pwd", {}, "Password"));
+        const proxyBadgeHtml = (!node.is_primary && node.has_socks5_proxy)
+            ? `<span class="node-auth-badge is-proxy" title="${escapeHtml(node.socks5_proxy_masked || t("nodes.badge_proxy", {}, "SOCKS5 Proxy Fallback"))}">${escapeHtml(node.last_via_proxy ? "SOCKS5" : t("nodes.badge_proxy_short", {}, "Proxy"))}</span>`
+            : "";
 
         return `
         <div class="node-card ${node.is_primary ? "is-primary" : ""} ${isOnline ? "is-online" : "is-offline"} ${recentlyAddedNodeIds.has(node.id) ? "xfwd-enter-pop" : ""}" data-node-id="${escapeHtml(node.id)}">
@@ -340,7 +343,10 @@ function renderNodesGrid() {
                         <div class="node-host font-mono ltr-mono">${escapeHtml(node.username || "root")}@${escapeHtml(node.host)}:${node.port || 22}</div>
                     </div>
                 </div>
-                <span class="node-auth-badge">${escapeHtml(authBadge)}</span>
+                <div class="node-card-badges">
+                    ${proxyBadgeHtml}
+                    <span class="node-auth-badge">${escapeHtml(authBadge)}</span>
+                </div>
             </div>
 
             <div class="node-spec-grid">
@@ -511,6 +517,7 @@ export function openAddNodeModal(opts = {}) {
     document.getElementById("nodeAuthMode").value = "password";
     document.getElementById("nodeKeepPassword").checked = false;
     document.getElementById("nodeRoleHint").value = (opts && typeof opts.roleHint === "string") ? opts.roleHint : "auto";
+    _syncNodeProxyModalFields(null);
     document.getElementById("nodeTestPreview").style.display = "none";
     document.getElementById("nodeModalError").style.display = "none";
     syncNodeAuthVisibility();
@@ -533,6 +540,7 @@ export function openEditNodeModal(nodeId) {
     document.getElementById("nodeUsername").value = node.username || "root";
     document.getElementById("nodeKeepPassword").checked = Boolean(node.keep_password);
     document.getElementById("nodeRoleHint").value = node.role_hint || "auto";
+    _syncNodeProxyModalFields(node);
     document.getElementById("nodeTestPreview").style.display = "none";
     document.getElementById("nodeModalError").style.display = "none";
     syncNodeAuthVisibility();
@@ -552,6 +560,36 @@ function syncNodeAuthVisibility() {
     if (keyGroup) keyGroup.style.display = mode === "key" ? "block" : "none";
 }
 
+function _syncNodeProxyModalFields(node) {
+    const proxyInput = document.getElementById("nodeSocks5Proxy");
+    const savedHint = document.getElementById("nodeProxySavedHint");
+    const clearRow = document.getElementById("nodeClearProxyRow");
+    const clearChk = document.getElementById("nodeClearProxy");
+    if (proxyInput) {
+        proxyInput.value = "";
+        proxyInput.disabled = false;
+    }
+    if (clearChk) {
+        clearChk.checked = false;
+        clearChk.onchange = () => {
+            if (proxyInput) proxyInput.disabled = Boolean(clearChk.checked);
+        };
+    }
+    if (node && node.has_socks5_proxy && node.socks5_proxy_masked) {
+        if (savedHint) {
+            savedHint.textContent = `${t("nodes.proxy_saved_label", {}, "Saved:")} ${node.socks5_proxy_masked}`;
+            savedHint.style.display = "block";
+        }
+        if (clearRow) clearRow.style.display = "flex";
+    } else {
+        if (savedHint) {
+            savedHint.textContent = "";
+            savedHint.style.display = "none";
+        }
+        if (clearRow) clearRow.style.display = "none";
+    }
+}
+
 function collectNodeFormPayload() {
     const authMode = document.getElementById("nodeAuthMode")?.value || "password";
     const payload = {
@@ -567,6 +605,13 @@ function collectNodeFormPayload() {
     const pkey = document.getElementById("nodePrivateKey")?.value || "";
     if (authMode === "password" && pwd) payload.password = pwd;
     if (authMode === "key" && pkey) payload.private_key = pkey;
+    const clearProxy = Boolean(document.getElementById("nodeClearProxy")?.checked);
+    const proxyVal = (document.getElementById("nodeSocks5Proxy")?.value || "").trim();
+    if (editingNodeId && clearProxy) {
+        payload.clear_socks5_proxy = true;
+    } else if (proxyVal) {
+        payload.socks5_proxy = proxyVal;
+    }
     return payload;
 }
 
@@ -611,9 +656,12 @@ async function handleTestNodeConnection() {
         const caps = prof.capabilities || {};
         const ramGb = prof.ram_mb ? `${(prof.ram_mb / 1024).toFixed(1)} GB` : "--";
         if (preview) {
+            const viaProxyBadge = data.via_proxy
+                ? ` <span class="node-preview-proxy-tag">${escapeHtml(t("nodes.via_proxy_badge", {}, "via SOCKS5 Proxy Fallback"))}</span>`
+                : "";
             preview.style.display = "block";
             preview.innerHTML = `
-                <div class="node-preview-ok">${escapeHtml(t("nodes.test_success", {}, "SSH Connected & Verified"))}</div>
+                <div class="node-preview-ok">${escapeHtml(t("nodes.test_success", {}, "SSH Connected & Verified"))}${viaProxyBadge}</div>
                 <div class="node-preview-grid font-mono ltr-mono">
                     <span>${escapeHtml(prof.os_pretty || "Linux")}</span>
                     <span>${escapeHtml(String(prof.cpu_cores || 1))} vCPU &middot; ${escapeHtml(ramGb)}</span>
@@ -669,7 +717,10 @@ async function handleSaveNodeForm(e) {
             throw new Error(data.error || "Failed to save node");
         }
         closeNodeModal();
-        showToast(t("nodes.saved", {}, "Server node connected and saved"), "success");
+        const savedMsg = data.via_proxy
+            ? t("nodes.saved_via_proxy", {}, "Server node connected via SOCKS5 proxy fallback and saved")
+            : t("nodes.saved", {}, "Server node connected and saved");
+        showToast(savedMsg, "success");
         if (data.warning) showToast(data.warning, "warning");
         await loadTunnelsWorkspace(false, { prevNodeIds });
     } catch (e) {
