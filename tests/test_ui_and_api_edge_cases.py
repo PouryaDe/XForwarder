@@ -4253,7 +4253,7 @@ process.exit(0);
         import http.client
 
         self.assertEqual(XForwarderWebHandler.protocol_version, "HTTP/1.1")
-        self.assertGreaterEqual(XForwarderWebHandler.timeout, 10)
+        self.assertGreaterEqual(XForwarderWebHandler.timeout, 60)
 
         with open(os.path.join(REPO_ROOT, "web", "index.html"), "r", encoding="utf-8") as f:
             html = f.read()

@@ -398,7 +398,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
     server_version = "XForwarder-Shield/2.0"
     sys_version = ""
     protocol_version = "HTTP/1.1"
-    timeout = 15
+    timeout = 75
 
     def apply_security_headers(self, cookie_token: Optional[str] = None, include_cache_control: bool = True):
         """Applies comprehensive OWASP recommended security headers."""
@@ -437,6 +437,9 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
         elif cookie_token == "":
             self.send_header("Set-Cookie", f"xfwd_session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict{secure_flag}")
             self.send_header("Set-Cookie", f"fwdman_session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict{secure_flag}")
+
+        if not getattr(self, "close_connection", False):
+            self.send_header("Keep-Alive", "timeout=60, max=100")
 
     def send_json(self, data: dict, status: int = 200, cookie_token: Optional[str] = None):
         body = json.dumps(data).encode("utf-8")

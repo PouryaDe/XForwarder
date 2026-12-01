@@ -570,6 +570,18 @@ function collectNodeFormPayload() {
     return payload;
 }
 
+function _formatNodeNetworkError(err, fallbackMsg) {
+    const msg = String(err?.message || "").trim();
+    if (/failed to fetch|networkerror|load failed/i.test(msg)) {
+        return t(
+            "nodes.err_connection_lost",
+            {},
+            "Connection to panel lost while connecting via SSH (timeout or service restart). Please verify the panel is online and retry."
+        );
+    }
+    return msg || fallbackMsg;
+}
+
 async function handleTestNodeConnection() {
     const errBox = document.getElementById("nodeModalError");
     const preview = document.getElementById("nodeTestPreview");
@@ -618,7 +630,7 @@ async function handleTestNodeConnection() {
         }
     } catch (e) {
         if (errBox) {
-            errBox.textContent = e.message;
+            errBox.textContent = _formatNodeNetworkError(e, "SSH test failed");
             errBox.style.display = "block";
         }
     } finally {
@@ -662,7 +674,7 @@ async function handleSaveNodeForm(e) {
         await loadTunnelsWorkspace(false, { prevNodeIds });
     } catch (e) {
         if (errBox) {
-            errBox.textContent = e.message;
+            errBox.textContent = _formatNodeNetworkError(e, "SSH test failed");
             errBox.style.display = "block";
         }
     } finally {
