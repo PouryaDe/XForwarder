@@ -1131,7 +1131,7 @@ xfwd_try_fetch_repo() {
         elif [[ "$mode" == "iface" && -n "$iface_name" ]]; then
             curl_cmd+=(--interface "$iface_name")
         fi
-        if "$curl_cmd" "$archive_url" | tar -xz --strip-components=1 -C "$dest_dir" 2>/dev/null; then
+        if "${curl_cmd[@]}" "$archive_url" | tar -xz --strip-components=1 -C "$dest_dir" 2>/dev/null; then
             if [[ -d "$dest_dir/core" && -d "$dest_dir/web" ]]; then
                 fetch_ok=0
             fi

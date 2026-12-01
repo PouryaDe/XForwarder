@@ -1511,6 +1511,57 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         self.assertIn("socks5_proxy", t_js)
         self.assertIn("clear_socks5_proxy", t_js)
 
+    def test_missing_local_tunnels_dir_self_heals_via_node_proxy_and_curl_array_fix(self):
+        """Verifies _ensure_local_tunnel_dir auto-restores missing tunnels/ using proxies and xforwarder.sh expands curl_cmd."""
+        with open(os.path.join(REPO_ROOT, "xforwarder.sh"), "r", encoding="utf-8") as f:
+            sh_txt = f.read()
+        self.assertIn('if "${curl_cmd[@]}" "$archive_url"', sh_txt)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_path = os.path.join(tmpdir, "nodes.json")
+            secret_file = os.path.join(tmpdir, ".node_secret")
+            orig_secret = ssh_nodes._get_or_create_master_secret
+            with patch.object(ssh_nodes, "_get_or_create_master_secret", return_value=orig_secret(secret_file)):
+                enc_p = ssh_nodes.encrypt_node_secret("socks5://u:p@198.51.100.5:1080")
+                ssh_nodes.save_nodes_store([{"id": "node-test", "host": "198.51.100.7", "enc_socks5_proxy": enc_p}], nodes_path)
+
+                calls = []
+                def fake_fetcher(url, proxy_url):
+                    calls.append((url, proxy_url))
+                    if not proxy_url:
+                        raise OSError("direct blocked")
+                    return "#!/usr/bin/env bash\r\necho esp_ready\r\n"
+
+                with patch.object(tunnel_manager, "BASE_DIR", tmpdir), \
+                     patch("os.path.isfile", side_effect=lambda p: (False if str(p).startswith("/opt/") else os.path.exists(p))):
+                    ok, resolved = tunnel_manager._ensure_local_tunnel_dir(
+                        "esp_direct",
+                        node_ids=("node-test",),
+                        nodes_path_override=nodes_path,
+                        fetcher=fake_fetcher,
+                    )
+                self.assertTrue(ok, resolved)
+                script_file = os.path.join(tmpdir, "tunnels", "ESP-Direct", "esp-tunnel.sh")
+                self.assertEqual(resolved, os.path.join(tmpdir, "tunnels", "ESP-Direct"))
+                self.assertTrue(os.path.isfile(script_file))
+                with open(script_file, "rb") as f:
+                    raw = f.read()
+                self.assertNotIn(b"\r\n", raw)
+                self.assertIn(b"echo esp_ready", raw)
+                self.assertTrue(any(p == "socks5://u:p@198.51.100.5:1080" for _, p in calls))
+
+                # Invalid HTML error response or offline failure must NOT leave empty dir behind
+                empty_base = os.path.join(tmpdir, "offline_base")
+                def bad_fetcher(url, proxy_url):
+                    return "<html>404 Not Found</html>"
+
+                with patch.object(tunnel_manager, "BASE_DIR", empty_base), \
+                     patch("os.path.isfile", return_value=False):
+                    ok_bad, err_bad = tunnel_manager._ensure_local_tunnel_dir("esp_direct", fetcher=bad_fetcher)
+                self.assertFalse(ok_bad)
+                self.assertIn("xforwarder update", err_bad)
+                self.assertFalse(os.path.exists(os.path.join(empty_base, "tunnels", "ESP-Direct")))
+
 
 if __name__ == "__main__":
     unittest.main()

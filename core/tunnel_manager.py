@@ -21,6 +21,8 @@ try:
         PRIMARY_NODE_ID,
         _atomic_write_json,
         _get_storage_dir,
+        _resolve_node_proxy,
+        load_nodes_store,
         run_node_command,
         sync_directory_to_node,
     )
@@ -38,6 +40,8 @@ except ImportError:
         PRIMARY_NODE_ID,
         _atomic_write_json,
         _get_storage_dir,
+        _resolve_node_proxy,
+        load_nodes_store,
         run_node_command,
         sync_directory_to_node,
     )
@@ -131,13 +135,161 @@ def _is_valid_subnet_prefix(val: str) -> bool:
     return bool(m) and all(0 <= int(g) <= 255 for g in m.groups())
 
 
+_TUNNEL_PROTOCOL_FILES: Dict[str, Tuple[str, ...]] = {
+    "esp_direct": ("esp-tunnel.sh",),
+    "gre_fou": ("fou.sh",),
+    "ipip_fou": ("ipip-fou.sh",),
+    "tcp_tun": ("tcptun.sh", "tcptun.c"),
+}
+_RAW_TUNNELS_BASE_URL = "https://raw.githubusercontent.com/PouryaDe/XForwarder/main/tunnels"
+
+
 def _resolve_local_tunnel_dir(protocol: str) -> str:
     meta = TUNNEL_PROTOCOLS[protocol]
-    for root in (BASE_DIR, "/opt/xforwarder"):
+    for root in (BASE_DIR, "/opt/xforwarder", "/opt/forward-manager"):
         cand = os.path.join(root, "tunnels", meta["dir"])
         if os.path.isfile(os.path.join(cand, meta["script"])):
             return cand
     return os.path.join(BASE_DIR, "tunnels", meta["dir"])
+
+
+def _fetch_raw_url_text(url: str, proxy_url: str = "", timeout: float = 8.0) -> str:
+    """Fetches UTF-8 text from an HTTP/HTTPS URL directly or through an HTTP/SOCKS5 proxy."""
+    import urllib.parse
+    import urllib.request
+
+    headers = {"User-Agent": "XForwarder-TunnelSync/1.0"}
+    if proxy_url:
+        parsed_p = urllib.parse.urlparse(proxy_url)
+        scheme = (parsed_p.scheme or "").lower()
+        if scheme in ("socks5", "socks5h"):
+            try:
+                from core.service_manager import _HttpsViaSocks5Connection
+            except ImportError:
+                from service_manager import _HttpsViaSocks5Connection
+            parsed_u = urllib.parse.urlparse(url)
+            conn = _HttpsViaSocks5Connection(
+                parsed_u.hostname,
+                proxy_host=parsed_p.hostname,
+                proxy_port=parsed_p.port or 1080,
+                proxy_user=parsed_p.username,
+                proxy_pass=parsed_p.password,
+                port=parsed_u.port or 443,
+                timeout=timeout,
+            )
+            try:
+                path = parsed_u.path + (f"?{parsed_u.query}" if parsed_u.query else "")
+                conn.request("GET", path, headers=headers)
+                resp = conn.getresponse()
+                if resp.status != 200:
+                    raise OSError(f"HTTP {resp.status}")
+                return resp.read().decode("utf-8", errors="replace")
+            finally:
+                conn.close()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+        with opener.open(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+            if resp.status != 200:
+                raise OSError(f"HTTP {resp.status}")
+            return resp.read().decode("utf-8", errors="replace")
+
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+        if resp.status != 200:
+            raise OSError(f"HTTP {resp.status}")
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def _ensure_local_tunnel_dir(
+    protocol: str,
+    *,
+    node_ids: Tuple[str, ...] = (),
+    nodes_path_override: Optional[str] = None,
+    fetcher: Optional[Callable[[str, str], str]] = None,
+) -> Tuple[bool, str]:
+    """
+    Returns an existing local tunnel script directory, or self-heals missing `/opt/xforwarder/tunnels/<dir>`
+    by downloading the protocol's files from GitHub (direct, system proxies, or node SOCKS5 fallbacks).
+    """
+    cand = _resolve_local_tunnel_dir(protocol)
+    meta = TUNNEL_PROTOCOLS[protocol]
+    req_files = _TUNNEL_PROTOCOL_FILES.get(protocol, (meta["script"],))
+    if all(os.path.isfile(os.path.join(cand, fn)) for fn in req_files):
+        return True, cand
+
+    # Build deduplicated transport attempts: (url_prefix, proxy_url)
+    proxies: List[str] = [""]
+    mirror_prefix = ""
+    try:
+        try:
+            from core.service_manager import discover_update_transports
+        except ImportError:
+            from service_manager import discover_update_transports
+        disc = discover_update_transports()
+        u_cfg = disc.get("config") or {}
+        if u_cfg.get("proxy_url"):
+            proxies.append(str(u_cfg["proxy_url"]))
+        if u_cfg.get("mirror_url"):
+            mirror_prefix = str(u_cfg["mirror_url"]).rstrip("/")
+        for lp in disc.get("local_proxies") or []:
+            if isinstance(lp, dict) and lp.get("url"):
+                proxies.append(str(lp["url"]))
+    except Exception:
+        pass
+
+    if node_ids:
+        try:
+            nodes_by_id = {n.get("id"): n for n in load_nodes_store(nodes_path_override)}
+            for nid in node_ids:
+                p = _resolve_node_proxy(nodes_by_id.get(nid, {}))
+                if p:
+                    proxies.append(p)
+        except Exception:
+            pass
+
+    seen_p = set()
+    uniq_proxies = [p for p in proxies if not (p in seen_p or seen_p.add(p))]
+    attempts: List[Tuple[str, str]] = [("", p) for p in uniq_proxies]
+    if mirror_prefix:
+        attempts.append((f"{mirror_prefix}/", ""))
+
+    fetch_fn = fetcher or _fetch_raw_url_text
+    last_err = "unknown error"
+
+    for fname in req_files:
+        dest = os.path.join(cand, fname)
+        if os.path.isfile(dest):
+            continue
+        raw_url = f"{_RAW_TUNNELS_BASE_URL}/{meta['dir']}/{fname}"
+        fetched_txt: Optional[str] = None
+        for prefix, p_url in attempts:
+            full_url = f"{prefix}{raw_url}"
+            try:
+                txt = fetch_fn(full_url, p_url)
+                if not txt or (fname.endswith(".sh") and not txt.lstrip().startswith("#!")):
+                    raise ValueError("Downloaded file is not a valid tunnel script")
+                fetched_txt = txt.replace("\r\n", "\n")
+                break
+            except Exception as ex:
+                last_err = str(ex)
+        if fetched_txt is None:
+            return False, f"Source directory not found: {cand} (auto-fetch failed: {last_err}; run 'xforwarder update' to restore /opt/xforwarder/tunnels)"
+
+        os.makedirs(cand, exist_ok=True)
+        tmp = f"{dest}.tmp.{os.getpid()}.{threading.get_ident()}"
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(fetched_txt)
+            if os.name == "posix":
+                os.chmod(tmp, 0o755 if fname.endswith(".sh") else 0o644)
+            os.replace(tmp, dest)
+        except Exception as ex:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except Exception:
+                pass
+            return False, f"Failed to write restored tunnel script '{dest}': {ex}"
+
+    return True, cand
 
 
 def _resolve_node_script_path(node_id: str, protocol: str) -> str:
@@ -389,7 +541,12 @@ def deploy_tunnel_pair_sync(
             _update_job(job_id, step=step, log=msg)
 
     _log("stage", f"Staging {meta['name']} scripts to endpoints...")
-    local_dir = _resolve_local_tunnel_dir(proto)
+    ok_dir, local_dir_or_err = _ensure_local_tunnel_dir(
+        proto, node_ids=(kharej_id, iran_id), nodes_path_override=nodes_path_override,
+    )
+    if not ok_dir:
+        return False, f"Failed to stage tunnel scripts: {local_dir_or_err}", {}
+    local_dir = local_dir_or_err
     for nid in (kharej_id, iran_id):
         if nid != PRIMARY_NODE_ID and runner is None:
             st_res = sync_directory_to_node(
@@ -726,7 +883,14 @@ def execute_tunnel_action(
     proto = spec["protocol"]
     targets = spec["targets"]
     pair_id = spec["pair_id"]
-    local_dir = _resolve_local_tunnel_dir(proto)
+    ok_dir, local_dir_or_err = _ensure_local_tunnel_dir(
+        proto,
+        node_ids=tuple(nid for nid, _ in targets),
+        nodes_path_override=nodes_path_override,
+    )
+    if not ok_dir:
+        return False, local_dir_or_err, {}
+    local_dir = local_dir_or_err
 
     errors, results = _run_tunnel_targets(
         targets, proto, cli_action, local_dir,
