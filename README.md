@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/RAM-%3C15MB-brightgreen.svg" alt="RAM Usage">
   <img src="https://img.shields.io/badge/OS-Debian%20%7C%20Ubuntu-orange.svg" alt="OS Compatibility">
   <img src="https://img.shields.io/badge/Forwarding-HAProxy%20%7C%20NFTables%20DNAT%20%7C%20Nginx-purple.svg" alt="Forwarding Engine">
-  <img src="https://img.shields.io/badge/Version-1.14.9-success.svg" alt="Version">
+  <img src="https://img.shields.io/badge/Version-1.15.0-success.svg" alt="Version">
 </p>
 
 ---
@@ -130,6 +130,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/PouryaDe/XForwarder/main/xfo
 | `sudo xforwarder restart` | `sudo xfwd restart` | راه‌اندازی مجدد سرویس هسته و سرویس وب |
 | `sudo xforwarder logs` | `sudo xfwd logs` | مشاهده لاگ لحظه‌ای پایش سلامت و تصمیمات سوئیچینگ |
 | `sudo xforwarder update` | `sudo xfwd update` | دریافت آخرین آپدیت با حفظ قوانین و مایگریشن خودکار |
+| `sudo xforwarder uninstall` | `sudo xfwd uninstall` | حذف کامل XForwarder و رول‌های HAProxy، Nginx و NFTables (با پرسش درباره حذف تونل‌ها) |
 
 > [!NOTE]
 > برای سازگاری با اسکریپت‌های گذشته، دستورات قدیمی `forward-manager` و `fwdman` نیز همچنان معتبر هستند.

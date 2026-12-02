@@ -2205,11 +2205,11 @@ stream {
         with open(sh_path, "r", encoding="utf-8") as f:
             sh_code = f.read()
 
-        # 1. Version 1.14.9 alignment across stack
-        self.assertIn('APP_VERSION = "1.14.9"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.14.9"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.14.9</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.14.9</span>', html)
+        # 1. Version 1.15.0 alignment across stack
+        self.assertIn('APP_VERSION = "1.15.0"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.15.0"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.15.0</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.15.0</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
 
@@ -2705,6 +2705,87 @@ stream {
         self.assertIn("MENU_ACTIVE", sh)
         self.assertIn("CONFIGURATION SUMMARY", sh)
         self.assertIn("READY · XForwarder", sh)
+
+    def test_cli_uninstall_menu_command_and_tunnel_prompt(self):
+        """Verifies xforwarder.sh exposes menu & CLI uninstall removing XForwarder/HAProxy/Nginx/NFTables with tunnel prompt."""
+        import shutil
+        import subprocess
+
+        sh_path = os.path.join(REPO_ROOT, "xforwarder.sh")
+        with open(sh_path, "r", encoding="utf-8", newline="") as f:
+            sh = f.read()
+
+        self.assertNotIn("\r\n", sh, "xforwarder.sh must strictly use LF line endings")
+        for needle in (
+            "uninstall_xforwarder()",
+            "_scan_tunnel_proto_ids()",
+            "_collect_local_tunnels()",
+            "_cleanup_xforwarder_nft_and_dsr()",
+            "_flush_xforwarder_rule_conntrack()",
+            "_cleanup_xforwarder_proxies()",
+            "_cleanup_tunnel_failsafe()",
+            "_uninstall_detected_tunnels()",
+            '"Uninstall XForwarder (Remove Panel, Rules & Optional Tunnels)"',
+            "uninstall|remove|--uninstall)",
+            "--with-tunnels",
+            "--keep-tunnels",
+            'nft delete table "$fam" xfwd_orchestrator',
+            "Do you also want to delete all tunnels",
+            "Non-XForwarder /etc/haproxy/haproxy.cfg detected",
+            "Non-XForwarder /etc/nginx/nginx.conf detected",
+            "rm -f /etc/haproxy/haproxy.cfg",
+            "rm -f /etc/nginx/nginx.conf",
+            '[[ "$tid" =~ ^[0-9]+$ || "$tid" == "legacy" ]] || continue',
+        ):
+            self.assertIn(needle, sh, f"xforwarder.sh missing uninstall requirement: {needle}")
+        self.assertNotIn("nft flush ruleset", sh.lower())
+        self.assertNotIn("iptables -f", sh.lower())
+
+        # Live bash syntax + CLI argument edge-case tests when bash is available
+        bash_bin = shutil.which("bash")
+        if not bash_bin and os.path.isfile(r"C:\Program Files\Git\bin\bash.exe"):
+            bash_bin = r"C:\Program Files\Git\bin\bash.exe"
+        if bash_bin:
+            syntax = subprocess.run([bash_bin, "-n", sh_path], capture_output=True, text=True, timeout=10)
+            self.assertEqual(syntax.returncode, 0, f"bash -n failed: {syntax.stderr}")
+
+            help_res = subprocess.run([bash_bin, sh_path, "uninstall", "--help"], capture_output=True, text=True, timeout=10)
+            self.assertEqual(help_res.returncode, 0)
+            self.assertIn("Usage: xforwarder uninstall", help_res.stdout)
+
+            conflict_res = subprocess.run(
+                [bash_bin, sh_path, "uninstall", "--with-tunnels", "--keep-tunnels"],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertNotEqual(conflict_res.returncode, 0)
+            self.assertIn("Cannot combine --with-tunnels and --keep-tunnels", conflict_res.stderr)
+
+            bad_res = subprocess.run(
+                [bash_bin, sh_path, "uninstall", "--unknown-flag"],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertNotEqual(bad_res.returncode, 0)
+            self.assertIn("Unknown option for uninstall", bad_res.stderr)
+
+            # Non-interactive uninstall without --yes must safely abort
+            env_no_tty = dict(os.environ, NONINTERACTIVE="1")
+            nonint_res = subprocess.run(
+                [bash_bin, "-c", 'source "$1" >/dev/null 2>&1 || true', "_"],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(nonint_res.returncode, 0)
+            # Test non-interactive guard inside uninstall_xforwarder by overriding check_root & main
+            guard_cmd = (
+                'eval "$(sed \'/^main "\\$@"$/d\' "$1")"; '
+                'check_root() { return 0; }; '
+                'uninstall_xforwarder 0 ask'
+            )
+            guard_res = subprocess.run(
+                [bash_bin, "-c", guard_cmd, "_", sh_path],
+                env=env_no_tty, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
+            )
+            self.assertNotEqual(guard_res.returncode, 0)
+            self.assertIn("Non-interactive uninstall requires confirmation", guard_res.stderr)
 
     def test_nftables_port_range_validation_engine_and_ui(self):
         """Verifies inbound & 1:1/fixed outbound port ranges work exclusively on NFTables (never HAProxy/Nginx)."""

@@ -14,7 +14,7 @@ if [[ "${NONINTERACTIVE:-0}" != "1" && "${YES:-0}" != "1" && ! -t 0 && -r /dev/t
     fi
 fi
 
-SCRIPT_VERSION="1.14.9"
+SCRIPT_VERSION="1.15.0"
 INSTALL_DIR="/opt/xforwarder"
 CONFIG_DIR="/etc/xforwarder"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -38,6 +38,7 @@ UTF=0
 COLOR=0
 MENU_ACTIVE=0
 UPDATED_CLI=0
+UNINSTALLED_CLI=0
 
 # Legacy color variables mapped safely to Mint/Teal palette
 CYAN='\033[38;5;44m'
@@ -2048,6 +2049,426 @@ backup_restore_menu() {
     esac
 }
 
+_resolve_tunnel_script_path() {
+    local proto="$1"
+    local rel=""
+    case "$proto" in
+        esp_direct) rel="ESP-Direct/esp-tunnel.sh" ;;
+        gre_fou)    rel="GRE-FOU/fou.sh" ;;
+        ipip_fou)   rel="IPIP-FOU/ipip-fou.sh" ;;
+        tcp_tun)    rel="TCP-TUN/tcptun.sh" ;;
+        *) return 1 ;;
+    esac
+    local self_dir
+    self_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+    local cand
+    for cand in \
+        "$INSTALL_DIR/tunnels/$rel" \
+        "/opt/forward-manager/tunnels/$rel" \
+        "${self_dir:+$self_dir/tunnels/$rel}" \
+        "/opt/xforwarder-tunnels/$rel"; do
+        [[ -n "$cand" && -f "$cand" ]] && { echo "$cand"; return 0; }
+    done
+    return 1
+}
+
+_scan_tunnel_proto_ids() {
+    local proto="$1" if_prefix="$2" svc_prefix="$3"
+    local -n _seen_ref="$4"
+    local f base tid
+    local -a candidates=(
+        /usr/local/bin/"${if_prefix}"[0-9]*-up.sh
+        /etc/systemd/system/"${svc_prefix}"-[0-9]*.service
+    )
+    if [[ "$if_prefix" == "tcptun" ]]; then
+        candidates+=(/usr/local/bin/tcptun-up-[0-9]*.sh)
+    fi
+    for f in "${candidates[@]}"; do
+        [[ -e "$f" ]] || continue
+        base=$(basename "$f")
+        tid=""
+        if [[ "$base" =~ ^${if_prefix}([0-9]+)-up\.sh$ ]]; then
+            tid="${BASH_REMATCH[1]}"
+        elif [[ "$base" =~ ^${svc_prefix}-([0-9]+)\.service$ ]]; then
+            tid="${BASH_REMATCH[1]}"
+        elif [[ "$if_prefix" == "tcptun" && "$base" =~ ^tcptun-up-([0-9]+)\.sh$ ]]; then
+            tid="${BASH_REMATCH[1]}"
+        fi
+        if [[ -n "$tid" && -z "${_seen_ref["${proto}:${tid}"]:-}" ]]; then
+            _seen_ref["${proto}:${tid}"]=1
+            echo "${proto}:${tid}:${if_prefix}${tid}"
+        fi
+    done
+}
+
+_collect_local_tunnels() {
+    local -A seen=()
+    _scan_tunnel_proto_ids "esp_direct" "esp" "esp-tunnel" seen
+    if [[ -f /usr/local/bin/esp-up.sh || -f /etc/systemd/system/esp-tunnel-.service ]]; then
+        echo "esp_direct:legacy:esp"
+    fi
+    _scan_tunnel_proto_ids "gre_fou" "gre" "gre-tunnel" seen
+    _scan_tunnel_proto_ids "ipip_fou" "ipip" "ipip-tunnel" seen
+    _scan_tunnel_proto_ids "tcp_tun" "tcptun" "tcptun-tunnel" seen
+    return 0
+}
+
+_cleanup_xforwarder_nft_and_dsr() {
+    # Only delete XForwarder's isolated tables; never touch unrelated firewall tables
+    if command -v nft >/dev/null 2>&1; then
+        local fam
+        for fam in ip ip6; do
+            if nft list table "$fam" xfwd_orchestrator >/dev/null 2>&1; then
+                nft delete table "$fam" xfwd_orchestrator >/dev/null 2>&1 || true
+            fi
+        done
+    fi
+
+    if command -v python3 >/dev/null 2>&1 && [[ -f "$INSTALL_DIR/core/firewall.py" ]]; then
+        PYTHONPATH="$INSTALL_DIR" python3 -c "from core.firewall import cleanup_dsr_direct_policy_routing; cleanup_dsr_direct_policy_routing()" >/dev/null 2>&1 || true
+    fi
+
+    # Sweep any remaining reserved DSR Direct policy slots (prio 12600..12663 / table 42600..42663)
+    if command -v ip >/dev/null 2>&1; then
+        local line prio tid
+        while IFS= read -r line; do
+            [[ -z "$line" ]] && continue
+            if [[ "$line" =~ ^([0-9]+):.*fwmark[[:space:]]+0x426000([0-9a-fA-F]{2}).*lookup[[:space:]]+([0-9]+) ]]; then
+                prio="${BASH_REMATCH[1]}"
+                tid="${BASH_REMATCH[3]}"
+                if (( prio >= 12600 && prio < 12664 && tid >= 42600 && tid < 42664 )); then
+                    ip -4 rule del priority "$prio" >/dev/null 2>&1 || true
+                    ip -4 route flush table "$tid" >/dev/null 2>&1 || true
+                fi
+            fi
+        done < <(ip -4 rule show 2>/dev/null || true)
+        for (( tid = 42600; tid < 42664; tid++ )); do
+            ip -4 route flush table "$tid" >/dev/null 2>&1 || true
+        done
+    fi
+}
+
+_flush_xforwarder_rule_conntrack() {
+    local cfg_file="$1"
+    command -v conntrack >/dev/null 2>&1 || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    [[ -f "$cfg_file" ]] || return 0
+
+    local port_list
+    port_list=$(python3 - "$cfg_file" <<'PYEOF' 2>/dev/null || true
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        cfg = json.load(f) or {}
+    ports = set()
+    for r in (cfg.get("rules") or []):
+        p = r.get("port")
+        if isinstance(p, int) and 1 <= p <= 65535 and p != 22:
+            ports.add(p)
+        pr = str(r.get("port_range") or "").strip()
+        if "-" in pr:
+            a, b = pr.split("-", 1)
+            if a.isdigit() and b.isdigit():
+                lo, hi = int(a), int(b)
+                if 1 <= lo <= hi <= 65535 and (hi - lo) <= 64:
+                    for x in range(lo, hi + 1):
+                        if x != 22:
+                            ports.add(x)
+    for x in sorted(ports):
+        print(x)
+except Exception:
+    pass
+PYEOF
+)
+    local p
+    while IFS= read -r p; do
+        [[ "$p" =~ ^[0-9]+$ ]] || continue
+        conntrack -D -p tcp --dport "$p" >/dev/null 2>&1 || true
+        conntrack -D -p udp --dport "$p" >/dev/null 2>&1 || true
+    done <<< "$port_list"
+}
+
+_cleanup_xforwarder_proxies() {
+    # Preserve user-customized proxy configs; only stop/remove XForwarder-generated rules
+    local haproxy_managed=0
+    if [[ ! -f /etc/haproxy/haproxy.cfg ]] || grep -qE "Generated by (XForwarder|Forward-Manager)|xfwd_standby|/run/haproxy/admin\.sock" /etc/haproxy/haproxy.cfg 2>/dev/null; then
+        haproxy_managed=1
+    fi
+    if (( haproxy_managed )); then
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl stop haproxy >/dev/null 2>&1 || true
+            systemctl disable haproxy >/dev/null 2>&1 || true
+        fi
+        rm -f /etc/haproxy/haproxy.cfg 2>/dev/null || true
+    else
+        msg_warn "Non-XForwarder /etc/haproxy/haproxy.cfg detected; leaving it untouched."
+    fi
+    rm -f /etc/haproxy/forwarder-udp.conf /run/haproxy/admin.sock 2>/dev/null || true
+    rm -f /etc/systemd/system/haproxy.service.d/override.conf 2>/dev/null || true
+    rmdir /etc/systemd/system/haproxy.service.d >/dev/null 2>&1 || true
+
+    local nf
+    for nf in /etc/nginx/streams-enabled/* /etc/nginx/stream.d/*; do
+        [[ -f "$nf" ]] || continue
+        if grep -qiE "Generated by (XForwarder|Forward-Manager|XManager)" "$nf" 2>/dev/null; then
+            rm -f "$nf"
+        fi
+    done
+
+    local nginx_managed=0
+    if [[ ! -f /etc/nginx/nginx.conf ]] || grep -qE "Generated by (XForwarder|Forward-Manager)" /etc/nginx/nginx.conf 2>/dev/null; then
+        nginx_managed=1
+    fi
+    if (( nginx_managed )); then
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl stop nginx >/dev/null 2>&1 || true
+            systemctl disable nginx >/dev/null 2>&1 || true
+        fi
+        rm -f /etc/nginx/nginx.conf 2>/dev/null || true
+    else
+        msg_warn "Non-XForwarder /etc/nginx/nginx.conf detected; leaving it untouched."
+    fi
+}
+
+_cleanup_tunnel_failsafe() {
+    local svc_prefix="$1" if_prefix="$2" tid="$3" nft_table="$4"
+    local id_suffix="-${tid}" ifname="${if_prefix}${tid}"
+    if [[ "$tid" == "legacy" ]]; then
+        id_suffix="-"
+        ifname="$if_prefix"
+    fi
+
+    local fou_port=""
+    local up_f="/usr/local/bin/${ifname}-up.sh"
+    if [[ "$if_prefix" == "gre" || "$if_prefix" == "ipip" ]] && [[ -f "$up_f" ]]; then
+        fou_port=$(grep -E '^FOU_PORT=' "$up_f" 2>/dev/null | head -1 | sed -E 's/^FOU_PORT=//; s/[[:space:]]+#.*$//; s/^["'\'']//; s/["'\''][[:space:]]*$//' | tr -d '\r')
+    fi
+
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl disable "${svc_prefix}-watchdog${id_suffix}.timer" "${svc_prefix}-watchdog${id_suffix}.service" \
+            "${svc_prefix}-keepalive${id_suffix}.service" "${svc_prefix}-tunnel${id_suffix}.service" >/dev/null 2>&1 || true
+        systemctl stop "${svc_prefix}-watchdog${id_suffix}.timer" "${svc_prefix}-watchdog${id_suffix}.service" \
+            "${svc_prefix}-keepalive${id_suffix}.service" "${svc_prefix}-tunnel${id_suffix}.service" >/dev/null 2>&1 || true
+    fi
+
+    if [[ "$if_prefix" == "tcptun" ]]; then
+        pkill -9 -f "tcptun.*--ifname ${ifname}([[:space:]]|$)" >/dev/null 2>&1 || true
+    else
+        pkill -9 -f "${ifname}-watchdog\.sh([[:space:]]|$)" >/dev/null 2>&1 || true
+    fi
+
+    if [[ -n "$nft_table" ]] && command -v nft >/dev/null 2>&1; then
+        nft delete table ip "$nft_table" >/dev/null 2>&1 || true
+    fi
+    if [[ "$if_prefix" == "esp" ]] && [[ "$tid" == "legacy" ]] && command -v swanctl >/dev/null 2>&1 && systemctl is-active --quiet strongswan 2>/dev/null; then
+        swanctl --terminate --ike "esp-tun-" --timeout 2 >/dev/null 2>&1 || true
+        swanctl --unload-conn --name "esp-tun-" >/dev/null 2>&1 || true
+    fi
+
+    ip link set dev "$ifname" down >/dev/null 2>&1 || true
+    if [[ "$if_prefix" == "gre" || "$if_prefix" == "ipip" ]]; then
+        ip tunnel del "$ifname" >/dev/null 2>&1 || true
+    fi
+    ip link del dev "$ifname" >/dev/null 2>&1 || true
+
+    if [[ "$fou_port" =~ ^[0-9]+$ ]]; then
+        local other_using=0 s
+        for s in /usr/local/bin/*-up.sh; do
+            [[ -f "$s" && "$s" != "$up_f" ]] || continue
+            if grep -Eq "^FOU_PORT=[\"']?${fou_port}[\"']?$" "$s" 2>/dev/null; then
+                other_using=1
+                break
+            fi
+        done
+        (( other_using == 0 )) && ip fou del port "$fou_port" >/dev/null 2>&1 || true
+    fi
+
+    rm -f /etc/systemd/system/"${svc_prefix}-tunnel${id_suffix}".service \
+          /etc/systemd/system/"${svc_prefix}-keepalive${id_suffix}".service \
+          /etc/systemd/system/"${svc_prefix}-watchdog${id_suffix}".service \
+          /etc/systemd/system/"${svc_prefix}-watchdog${id_suffix}".timer \
+          /usr/local/bin/"${ifname}"-up.sh /usr/local/bin/"${ifname}"-down.sh /usr/local/bin/"${ifname}"-watchdog.sh 2>/dev/null || true
+}
+
+_uninstall_detected_tunnels() {
+    local -a items=("$@")
+    local entry proto tid ifname script_path=""
+    local removed_esp=0 removed_gre=0 removed_ipip=0 removed_tcp=0
+
+    for entry in "${items[@]}"; do
+        IFS=':' read -r proto tid ifname <<< "$entry"
+        [[ -z "$proto" ]] && continue
+        # Reject unexpected IDs so glob/path construction stays strictly bounded
+        [[ "$tid" =~ ^[0-9]+$ || "$tid" == "legacy" ]] || continue
+        msg_info "Removing tunnel ${ifname} (${proto}, id=${tid})..."
+
+        if [[ "$tid" != "legacy" ]] && script_path=$(_resolve_tunnel_script_path "$proto"); then
+            bash "$script_path" --non-interactive --action uninstall --id "$tid" >/dev/null 2>&1 || true
+        fi
+
+        case "$proto" in
+            esp_direct)
+                removed_esp=1
+                if [[ "$tid" == "legacy" ]]; then
+                    _cleanup_tunnel_failsafe "esp" "esp" "legacy" "esp_dsr_"
+                    rm -f /etc/swanctl/conf.d/esp-tun-.conf /etc/xmanager-esp/esp.psk /run/xmanager-esp/esp.* 2>/dev/null || true
+                else
+                    _cleanup_tunnel_failsafe "esp" "esp" "$tid" "esp_dsr_${tid}"
+                    rm -f /etc/swanctl/conf.d/esp-tun-"${tid}".conf /etc/xmanager-esp/esp"${tid}".psk /run/xmanager-esp/esp"${tid}".* 2>/dev/null || true
+                fi
+                ;;
+            gre_fou)
+                removed_gre=1
+                _cleanup_tunnel_failsafe "gre" "gre" "$tid" "fw_gre_${tid}"
+                rm -f /run/xmanager-gre/gre"${tid}".* "/tmp/.wd_gre${tid}" 2>/dev/null || true
+                ;;
+            ipip_fou)
+                removed_ipip=1
+                _cleanup_tunnel_failsafe "ipip" "ipip" "$tid" "fw_ipip_${tid}"
+                rm -f /run/xmanager-ipip/ipip"${tid}".* "/tmp/.wd_ipip${tid}" 2>/dev/null || true
+                ;;
+            tcp_tun)
+                removed_tcp=1
+                _cleanup_tunnel_failsafe "tcptun" "tcptun" "$tid" ""
+                rm -f /usr/local/bin/tcptun-up-"${tid}".sh /etc/tcptun/tcptun-"${tid}".conf 2>/dev/null || true
+                ;;
+        esac
+    done
+
+    if (( removed_esp )); then
+        if [[ ! -d /etc/swanctl/conf.d ]] || ! ls -A /etc/swanctl/conf.d/*.conf >/dev/null 2>&1; then
+            rm -f /etc/strongswan.d/xmanager-esp.conf /etc/strongswan.d/xmanager-esp-port.conf 2>/dev/null || true
+            systemctl stop strongswan >/dev/null 2>&1 || true
+            systemctl disable strongswan >/dev/null 2>&1 || true
+        else
+            swanctl --load-all >/dev/null 2>&1 || true
+        fi
+        rm -rf /etc/xmanager-esp /run/xmanager-esp 2>/dev/null || true
+    fi
+    (( removed_gre )) && rm -rf /run/xmanager-gre 2>/dev/null || true
+    (( removed_ipip )) && rm -rf /run/xmanager-ipip 2>/dev/null || true
+    if (( removed_tcp )); then
+        if [[ ! -d /etc/tcptun ]] || ! ls -A /etc/tcptun/*.conf >/dev/null 2>&1; then
+            rm -rf /etc/tcptun /usr/local/bin/tcptun 2>/dev/null || true
+        fi
+    fi
+
+    rm -f /etc/sysctl.d/90-xmanager-tunnel.conf /etc/sysctl.d/99-xmanager-tunnel.conf \
+          /etc/sysctl.d/99-xfwd-rps.conf /etc/udev/rules.d/99-xfwd-rps.rules 2>/dev/null || true
+    msg_ok "All selected tunnels removed cleanly."
+}
+
+uninstall_xforwarder() {
+    check_root
+    local auto_yes="${1:-0}"
+    local tunnel_mode="${2:-ask}"
+
+    ui_header "" "Uninstall XForwarder"
+    card_top "COMPLETE XFORWARDER REMOVAL"
+    card_text "This will remove XForwarder and its forwarding rules from this server:"
+    card_kv "Services" "xforwarder, xforwarder-web (and legacy forward-manager units)"
+    card_kv "Proxy Rules" "HAProxy & Nginx rules/configs generated by XForwarder"
+    card_kv "NFTables" "table ip/ip6 xfwd_orchestrator & DSR policy routes"
+    card_kv "Files" "/opt/xforwarder, /etc/xforwarder, /run/xforwarder, CLI symlinks"
+    card_kv "Packages" "System apt/dnf packages (haproxy, nginx, nftables, etc.) are kept"
+    card_end
+    echo ""
+
+    if (( auto_yes == 0 )); then
+        if ! ui_has_input; then
+            msg_err "Non-interactive uninstall requires confirmation. Re-run with: xforwarder uninstall --yes [--with-tunnels|--keep-tunnels]"
+            return 1
+        fi
+        if ! pick_yesno "Are you sure you want to completely uninstall XForwarder from this server?" n; then
+            msg_info "Uninstall cancelled."
+            return 0
+        fi
+    fi
+
+    local -a tunnel_items=()
+    local -a tunnel_names=()
+    local t_entry t_proto t_id t_if
+    while IFS= read -r t_entry; do
+        [[ -z "$t_entry" ]] && continue
+        tunnel_items+=("$t_entry")
+        IFS=':' read -r t_proto t_id t_if <<< "$t_entry"
+        tunnel_names+=("$t_if")
+    done < <(_collect_local_tunnels)
+
+    local remove_tunnels=0
+    if [[ "$tunnel_mode" == "with" ]]; then
+        remove_tunnels=1
+    elif [[ "$tunnel_mode" == "keep" ]]; then
+        remove_tunnels=0
+    else
+        if (( ${#tunnel_items[@]} > 0 )); then
+            msg_warn "Detected ${#tunnel_items[@]} tunnel(s) on this server: ${tunnel_names[*]}"
+            if ui_has_input; then
+                if pick_yesno "Do you also want to delete all tunnels (${tunnel_names[*]})?" n; then
+                    remove_tunnels=1
+                fi
+            else
+                msg_info "Non-interactive mode without --with-tunnels: preserving existing tunnels."
+            fi
+        else
+            msg_info "No local tunnels (ESP / GRE-FOU / IPIP-FOU / TCP-TUN) detected."
+        fi
+    fi
+
+    local active_cfg
+    active_cfg=$(resolve_active_config)
+
+    echo ""
+    msg_info "Stopping and disabling XForwarder services..."
+    systemctl stop xfwd-restart-job.service xforwarder-update.service \
+        "$DAEMON_SERVICE" "$WEB_SERVICE" \
+        forward-manager.service forward-manager-web.service >/dev/null 2>&1 || true
+    systemctl disable "$DAEMON_SERVICE" "$WEB_SERVICE" \
+        forward-manager.service forward-manager-web.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/xforwarder.service \
+          /etc/systemd/system/xforwarder-web.service \
+          /etc/systemd/system/forward-manager.service \
+          /etc/systemd/system/forward-manager-web.service 2>/dev/null || true
+
+    msg_info "Removing XForwarder NFTables tables & DSR Direct kernel policy routes..."
+    _cleanup_xforwarder_nft_and_dsr
+    _flush_xforwarder_rule_conntrack "$active_cfg"
+
+    msg_info "Stopping HAProxy / Nginx and removing XForwarder forwarding rules..."
+    _cleanup_xforwarder_proxies
+
+    # Uninstall tunnels BEFORE deleting $INSTALL_DIR so $INSTALL_DIR/tunnels/* scripts remain available
+    if (( remove_tunnels == 1 )); then
+        if (( ${#tunnel_items[@]} > 0 )); then
+            _uninstall_detected_tunnels "${tunnel_items[@]}"
+        else
+            msg_info "No local tunnels found to remove."
+        fi
+    elif (( ${#tunnel_items[@]} > 0 )); then
+        msg_info "Preserved ${#tunnel_items[@]} existing tunnel(s): ${tunnel_names[*]}"
+    fi
+
+    msg_info "Cleaning XForwarder sysctl tuning & limits..."
+    rm -f /etc/sysctl.d/99-xforwarder.conf /etc/sysctl.d/99-xforwarder-dsr.conf 2>/dev/null || true
+    if [[ -f /etc/security/limits.conf ]]; then
+        sed -i '/^# BEGIN XFORWARDER LIMITS$/,/^# END XFORWARDER LIMITS$/d' /etc/security/limits.conf 2>/dev/null || true
+    fi
+    sysctl --system >/dev/null 2>&1 || true
+
+    msg_info "Removing XForwarder installation, configuration, databases, and CLI commands..."
+    rm -f "$BIN_LINK" "$SHORT_LINK" "$LEGACY_BIN_LINK" "$LEGACY_SHORT_LINK" 2>/dev/null || true
+    rm -rf "$INSTALL_DIR" /opt/forward-manager /opt/xforwarder-tunnels \
+           "$CONFIG_DIR" "$LEGACY_CONFIG_DIR" \
+           /run/xforwarder /run/forward-manager 2>/dev/null || true
+
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl reset-failed >/dev/null 2>&1 || true
+
+    UNINSTALLED_CLI=1
+    echo ""
+    msg_ok "XForwarder and all HAProxy, Nginx, and NFTables rules have been completely removed."
+}
+
 show_menu() {
     ui_has_input || { show_status; return 0; }
     MENU_ACTIVE=1
@@ -2066,10 +2487,12 @@ show_menu() {
             "Backup & Restore (Export / Import JSON)" \
             "Check & Install System Dependencies" \
             "Kernel & Network Optimizer (BBR, Conntrack, ESP/DSR & Reset)" \
+            "Uninstall XForwarder (Remove Panel, Rules & Optional Tunnels)" \
             "Exit" || break
 
         MENU_ACTIVE=0
         UPDATED_CLI=0
+        UNINSTALLED_CLI=0
         echo ""
         case "$choice" in
             0) show_web_access_info ;;
@@ -2083,8 +2506,14 @@ show_menu() {
             8) backup_restore_menu ;;
             9) check_root; ensure_dependencies ;;
             10) tune_network_menu ;;
-            11) break ;;
+            11) uninstall_xforwarder || true ;;
+            12) break ;;
         esac
+        if (( UNINSTALLED_CLI )); then
+            echo ""
+            read -r -p "  Press Enter to exit..." _ <&"$UI_FD" || true
+            return 0
+        fi
         echo ""
         read -r -p "  Press Enter to return to menu..." _ <&"$UI_FD" || break
         if (( UPDATED_CLI )) && [[ -x "$BIN_LINK" ]]; then
@@ -2261,6 +2690,47 @@ case "${1:-}" in
             fi
         fi
         ;;
+    uninstall|remove|--uninstall)
+        shift || true
+        local auto_yes=0 tunnel_mode=""
+        if [[ "${YES:-0}" == "1" ]]; then
+            auto_yes=1
+        fi
+        while [[ $# -gt 0 ]]; do
+            case "${1:-}" in
+                -y|--yes|--force)
+                    auto_yes=1
+                    shift
+                    ;;
+                --with-tunnels|--remove-tunnels|--purge-tunnels)
+                    if [[ "$tunnel_mode" == "keep" ]]; then
+                        msg_err "Cannot combine --with-tunnels and --keep-tunnels."
+                        exit 1
+                    fi
+                    tunnel_mode="with"
+                    shift
+                    ;;
+                --keep-tunnels|--no-tunnels)
+                    if [[ "$tunnel_mode" == "with" ]]; then
+                        msg_err "Cannot combine --with-tunnels and --keep-tunnels."
+                        exit 1
+                    fi
+                    tunnel_mode="keep"
+                    shift
+                    ;;
+                -h|--help)
+                    echo "Usage: xforwarder uninstall [-y|--yes] [--with-tunnels|--keep-tunnels]"
+                    exit 0
+                    ;;
+                *)
+                    msg_err "Unknown option for uninstall: $1"
+                    echo "Usage: xforwarder uninstall [-y|--yes] [--with-tunnels|--keep-tunnels]"
+                    exit 1
+                    ;;
+            esac
+        done
+        uninstall_xforwarder "$auto_yes" "${tunnel_mode:-ask}"
+        ;;
     "")
         if ! is_installed; then
             install_xforwarder
@@ -2269,7 +2739,7 @@ case "${1:-}" in
         fi
         ;;
     *)
-        echo "Usage: xforwarder {install|update [--via auto|direct|iface|proxy]|tune|check-deps|status|url|port|username|password|path|settings|export|import-config|restart|logs}"
+        echo "Usage: xforwarder {install|update [--via auto|direct|iface|proxy]|uninstall [-y] [--with-tunnels|--keep-tunnels]|tune|check-deps|status|url|port|username|password|path|settings|export|import-config|restart|logs}"
         exit 1
         ;;
 esac

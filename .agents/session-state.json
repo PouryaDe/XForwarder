@@ -1,14 +1,14 @@
 {
-  "last_updated": "2026-12-02T15:08:00+03:30",
-  "active_task": "Hybrid TCP+UDP Support for NFTables DSR SYN-ACK & Direct (v1.14.9)",
+  "last_updated": "2026-12-02T20:15:00+03:30",
+  "active_task": "Complete XForwarder Uninstaller (Menu + CLI + Optional Tunnel Prompt, v1.15.0)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Enabled hybrid TCP+UDP ('both') validation in core/config_manager.py for nftables_dsr_synack and nftables_dsr_direct while preserving UDP-only rejection",
-    "Implemented hybrid UDP stateful kernel DNAT + masquerade for nftables_dsr_synack and local/3rd-hop UDP handling + counters for nftables_dsr_direct in core/engine.py",
-    "Updated web/js/modules/rule_modal.js and web/js/modules/i18n.js so TCP+UDP submits cleanly, preserves 'both' on type selection, and renders UDP DNAT flow preview",
-    "Added unit & UI edge-case tests in tests/test_nftables_dsr.py and tests/test_ui_and_api_edge_cases.py and synchronized SemVer v1.14.9"
+    "Added interactive menu option and CLI command (uninstall/remove/--uninstall with -y, --with-tunnels, --keep-tunnels) to xforwarder.sh",
+    "Implemented isolated removal of XForwarder services, table ip/ip6 xfwd_orchestrator, DSR Direct policy routes, per-rule conntrack entries, XForwarder-generated HAProxy/Nginx rules (preserving non-XForwarder configs), and sysctl/limits files",
+    "Added interactive prompt to optionally uninstall local tunnels (ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN) with DRY helper scanning and failsafe cleanup",
+    "Updated README.md, .agents/skills/xfwd-ops/SKILL.md, synchronized SemVer v1.15.0, and added static + live bash CLI edge-case tests in tests/test_ui_and_api_edge_cases.py"
   ],
   "next_steps": [],
-  "notes": "Verified full pipeline via .agents/scripts/verify-all.py and updated graphify-out AST knowledge graph."
+  "notes": "Verified full pipeline via .agents/scripts/verify-all.py, bash -n syntax check, and updated graphify-out."
 }

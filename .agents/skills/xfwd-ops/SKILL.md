@@ -16,6 +16,7 @@ This skill guides the agent through operating, maintaining, configuring, and ver
 - Import configuration from backup JSON: `sudo xforwarder import-config <file.json> [--merge|--replace]`
 - Restart all services: `sudo xforwarder restart`
 - Tail live engine logs: `sudo xforwarder logs`
+- Uninstall XForwarder completely (removes panel, HAProxy/Nginx/NFTables rules, and prompts about tunnels): `sudo xforwarder uninstall [-y] [--with-tunnels|--keep-tunnels]`
 - Backward compatible aliases: `fwdman` and `forward-manager` also work interchangeably.
 
 ## Configuration Schema (`/etc/xforwarder/config.json`)
