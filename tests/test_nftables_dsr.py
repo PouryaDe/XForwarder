@@ -736,11 +736,27 @@ class TestNFTablesDSRMethods(unittest.TestCase):
         norm2, mod2 = migrate_and_normalize_config(norm1)
         self.assertFalse(mod2, "Second normalization pass for SYN-ACK/Direct must be idempotent")
 
-        # Reject UDP / both, IPv6, ranges, excluded_ports, missing spoof_ip / ingress_iface
+        # Hybrid TCP+UDP ('both') is valid for nftables_dsr_synack and nftables_dsr_direct
+        for hybrid_rule in (
+            {
+                "port": 1000,
+                "protocol": "both",
+                "destinations": [{"priority": 1, "type": "nftables_dsr_synack", "target": "10.250.51.2", "port": 1000, "tunnel_iface": "esp1", "spoof_ip": "198.51.100.25"}]
+            },
+            {
+                "port": 1000,
+                "protocol": "both",
+                "destinations": [{"priority": 1, "type": "nftables_dsr_direct", "target": "10.250.51.2", "port": 1000, "spoof_ip": "198.51.100.25", "ingress_iface": "esp1"}]
+            },
+        ):
+            ok_h, err_h = validate_rule(hybrid_rule)
+            self.assertTrue(ok_h, f"Expected valid hybrid TCP+UDP rule, got: {err_h}")
+
+        # Reject UDP-only, IPv6, ranges, excluded_ports, missing spoof_ip / ingress_iface
         for bad_rule in (
             {
                 "port": 443,
-                "protocol": "both",
+                "protocol": "udp",
                 "destinations": [{"priority": 1, "type": "nftables_dsr_synack", "target": "10.250.50.1", "port": 24443}]
             },
             {
@@ -1905,6 +1921,163 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             eng_retry.run_loop()
             self.assertEqual(eng_retry.sync_firewall_and_proxies.call_count, 3)
             loss_sched.trigger_now.assert_not_called()
+
+    def test_engine_generates_hybrid_tcp_udp_dsr_synack_and_direct_rulesets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Iran (nftables_dsr_synack) with protocol='both' (1:1 port 1000 and translated port 1001->24443)
+            cfg_path = os.path.join(tmp, "config_iran.json")
+            state_path = os.path.join(tmp, "state_iran.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "schema_version": 3,
+                    "wan_interface": "eth0",
+                    "rules": [
+                        {
+                            "id": "rule-1000",
+                            "port": 1000,
+                            "protocol": "both",
+                            "active_priority": 1,
+                            "destinations": [{
+                                "priority": 1, "type": "nftables_dsr_synack",
+                                "target": "10.250.51.2", "port": 1000,
+                                "tunnel_iface": "esp1", "spoof_ip": "198.51.100.25",
+                            }],
+                        },
+                        {
+                            "id": "rule-1001",
+                            "port": 1001,
+                            "protocol": "both",
+                            "active_priority": 1,
+                            "destinations": [{
+                                "priority": 1, "type": "nftables_dsr_synack",
+                                "target": "10.250.51.2", "port": 24443,
+                                "tunnel_iface": "esp1", "spoof_ip": "198.51.100.25",
+                            }],
+                        },
+                    ],
+                }, f)
+
+            captured_iran = {}
+            def fake_apply_iran(dnat_rules, **kwargs):
+                captured_iran["kwargs"] = kwargs
+                captured_iran["ruleset"] = generate_nftables_ruleset(
+                    dnat_rules,
+                    rule_ports=kwargs.get("rule_ports"),
+                    enable_ipv6=False,
+                    rule_ranges=kwargs.get("rule_ranges"),
+                    custom_oifs=kwargs.get("custom_oifs"),
+                    raw_rules=kwargs.get("raw_rules"),
+                    snat_rules=kwargs.get("snat_rules"),
+                    dsr_mss_rules=kwargs.get("dsr_mss_rules"),
+                    has_untracked=kwargs.get("has_untracked", False),
+                    raw_postrouting_rules=kwargs.get("raw_postrouting_rules"),
+                    extra_forward_rules=kwargs.get("extra_forward_rules"),
+                )
+                return True, None, captured_iran["ruleset"]
+
+            eng_iran = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            with patch("core.engine.apply_nftables", side_effect=fake_apply_iran), \
+                 patch("core.engine.apply_haproxy", return_value=(True, None)), \
+                 patch("core.engine.apply_nginx", return_value=(True, None)):
+                ok_i, errs_i = eng_iran.sync_firewall_and_proxies()
+            self.assertTrue(ok_i, errs_i)
+            rs_i = captured_iran["ruleset"]
+            # TCP keeps DSR SYN-ACK rules
+            self.assertIn('iifname "eth0" ip daddr 198.51.100.25 tcp dport 1000 notrack ip daddr set 10.250.51.2', rs_i)
+            self.assertIn('iifname "eth0" ip daddr 198.51.100.25 tcp dport 1001 notrack ip daddr set 10.250.51.2 tcp dport set 24443', rs_i)
+            # UDP uses stateful NFTables DNAT + masquerade
+            self.assertIn('iifname "eth0" ip daddr 198.51.100.25 udp dport 1000 dnat to 10.250.51.2:1000', rs_i)
+            self.assertIn('iifname "eth0" ip daddr 198.51.100.25 udp dport 1001 dnat to 10.250.51.2:24443', rs_i)
+            self.assertIn('oifname "esp1" masquerade', rs_i)
+            self.assertIn('iifname "eth0" ip daddr 10.250.51.2 udp dport 24443 counter name cnt_in_1001', rs_i)
+            self.assertIn('iifname "esp1" ip saddr 10.250.51.2 udp sport 24443 counter name cnt_out_1001', rs_i)
+
+            # 2. Outside (nftables_dsr_direct) with protocol='both': local service & 3rd-hop exit_target
+            cfg_out = os.path.join(tmp, "config_out.json")
+            state_out = os.path.join(tmp, "state_out.json")
+            with open(cfg_out, "w", encoding="utf-8") as f:
+                json.dump({
+                    "schema_version": 3,
+                    "wan_interface": "eth0",
+                    "rules": [
+                        {
+                            "id": "rule-1000",
+                            "port": 1000,
+                            "protocol": "both",
+                            "active_priority": 1,
+                            "destinations": [{
+                                "priority": 1, "type": "nftables_dsr_direct",
+                                "target": "10.250.51.2", "port": 1000,
+                                "spoof_ip": "198.51.100.25", "ingress_iface": "esp1",
+                            }],
+                        },
+                        {
+                            "id": "rule-1002",
+                            "port": 1002,
+                            "protocol": "both",
+                            "active_priority": 1,
+                            "destinations": [{
+                                "priority": 1, "type": "nftables_dsr_direct",
+                                "target": "10.250.51.2", "port": 24444,
+                                "spoof_ip": "198.51.100.25", "ingress_iface": "esp1",
+                                "exit_target": "203.0.113.50", "exit_port": 1002,
+                            }],
+                        },
+                        {
+                            "id": "rule-1003",
+                            "port": 1003,
+                            "protocol": "both",
+                            "active_priority": 1,
+                            "destinations": [{
+                                "priority": 1, "type": "nftables_dsr_direct",
+                                "target": "10.250.51.2", "port": 24445,
+                                "spoof_ip": "198.51.100.25", "ingress_iface": "esp1",
+                                "exit_target": "203.0.113.51", "exit_port": 8443,
+                            }],
+                        },
+                    ],
+                }, f)
+
+            captured_out = {}
+            def fake_apply_out(dnat_rules, **kwargs):
+                captured_out["ruleset"] = generate_nftables_ruleset(
+                    dnat_rules,
+                    rule_ports=kwargs.get("rule_ports"),
+                    enable_ipv6=False,
+                    rule_ranges=kwargs.get("rule_ranges"),
+                    custom_oifs=kwargs.get("custom_oifs"),
+                    raw_rules=kwargs.get("raw_rules"),
+                    dsr_mss_rules=kwargs.get("dsr_mss_rules"),
+                    has_untracked=kwargs.get("has_untracked", False),
+                    input_rules=kwargs.get("input_rules"),
+                    raw_output_rules=kwargs.get("raw_output_rules"),
+                    route_output_rules=kwargs.get("route_output_rules"),
+                    raw_postrouting_rules=kwargs.get("raw_postrouting_rules"),
+                    extra_forward_rules=kwargs.get("extra_forward_rules"),
+                )
+                return True, None, captured_out["ruleset"]
+
+            ha_out = []
+            eng_out = XForwarderEngine(config_path=cfg_out, state_file_path=state_out)
+            with patch("core.engine._supports_ip_transparent", return_value=True), \
+                 patch("core.engine.apply_nftables", side_effect=fake_apply_out), \
+                 patch("core.engine.apply_haproxy", side_effect=lambda ha, **kw: ha_out.extend(ha) or (True, None)), \
+                 patch("core.engine.apply_nginx", return_value=(True, None)):
+                ok_o, errs_o = eng_out.sync_firewall_and_proxies()
+            self.assertTrue(ok_o, errs_o)
+            rs_o = captured_out["ruleset"]
+            # Local UDP protection & counters on Outside
+            self.assertIn('ip daddr 10.250.51.2 udp dport 1000 iifname != "esp1" drop', rs_o)
+            self.assertIn('iifname "esp1" ip daddr 10.250.51.2 udp dport 1000 counter name cnt_in_1000', rs_o)
+            self.assertIn('oifname "esp1" ip saddr 10.250.51.2 udp sport 1000 counter name cnt_out_1000', rs_o)
+            # 3rd-hop UDP DNAT + counters alongside HAProxy TCP listener (no duplicate forward rule when exit_port == client_p)
+            self.assertIn('iifname "esp1" ip daddr 10.250.51.2 udp dport 24444 dnat to 203.0.113.50:1002', rs_o)
+            self.assertNotIn('ip daddr 203.0.113.50 udp dport 1002 counter name cnt_in_1002', rs_o)
+            self.assertIn('iifname "esp1" ip daddr 10.250.51.2 udp dport 24445 dnat to 203.0.113.51:8443', rs_o)
+            self.assertIn('iifname "esp1" ip daddr 203.0.113.51 udp dport 8443 counter name cnt_in_1003', rs_o)
+            self.assertIn('oifname "esp1" ip saddr 203.0.113.51 udp sport 8443 counter name cnt_out_1003', rs_o)
+            self.assertIn("listen dsr_exit_1002_24444", "\n".join(ha_out))
+            self.assertIn("listen dsr_exit_1003_24445", "\n".join(ha_out))
 
 
 if __name__ == "__main__":

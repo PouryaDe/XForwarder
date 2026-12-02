@@ -2205,11 +2205,11 @@ stream {
         with open(sh_path, "r", encoding="utf-8") as f:
             sh_code = f.read()
 
-        # 1. Version 1.14.8 alignment across stack
-        self.assertIn('APP_VERSION = "1.14.8"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.14.8"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.14.8</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.14.8</span>', html)
+        # 1. Version 1.14.9 alignment across stack
+        self.assertIn('APP_VERSION = "1.14.9"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.14.9"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.14.9</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.14.9</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
 
@@ -4151,6 +4151,48 @@ await (async () => {
 assert.equal(ruleSaves().length, 1);
 assert.equal(ruleSaves()[0].url, "/xfwd-admin/api/rules/rule-443");
 assert.equal(ruleSaves()[0].opts.method, "PUT");
+
+// D. Add rule with nftables_dsr_synack + TCP + UDP (both) succeeds without error and keeps protocol='both'
+fetchCalls.length = 0;
+modalMod.openAddRuleModal();
+elements.get("formPort").value = "1000";
+elements.get("formProto").value = "both";
+elements.get("formCategory").value = "MyWg";
+syncMockBoxesFromRule({
+    port: 1000,
+    protocol: "both",
+    destinations: [{ priority: 1, type: "nftables_dsr_synack", target: "10.250.51.2", port: 1000, tunnel_iface: "esp1", spoof_ip: "198.51.100.99", is_relay: true, enabled: true }]
+});
+const dsrTypeSel = priorityBoxes[0].querySelector(".dest-type");
+dsrTypeSel.closest = (c) => (c === ".priority-box" ? priorityBoxes[0] : null);
+modalMod.handleDestTypeChange(dsrTypeSel);
+assert.equal(elements.get("formProto").value, "both", "handleDestTypeChange must preserve TCP+UDP ('both') on nftables_dsr_synack");
+modalMod.refreshDsrFlowPreview(dsrBox);
+assert.ok(guideEl.innerHTML.includes("UDP"), "Hybrid TCP+UDP flow preview should show UDP tunnel DNAT row");
+await (async () => {
+    const handlers = formEl.listeners.submit || [];
+    for (const h of handlers) {
+        await h({ preventDefault() {} });
+    }
+})();
+assert.equal(ruleSaves().length, 1, "Saving nftables_dsr_synack with TCP+UDP must submit cleanly");
+const dsrHybridBody = JSON.parse(ruleSaves()[0].opts.body);
+assert.equal(dsrHybridBody.protocol, "both");
+assert.equal(dsrHybridBody.destinations[0].type, "nftables_dsr_synack");
+
+// Edge case: UDP-only ('udp') is still coerced by handleDestTypeChange -> 'both' and rejected if forced to 'udp' on submit
+elements.get("formProto").value = "udp";
+modalMod.handleDestTypeChange(dsrTypeSel);
+assert.equal(elements.get("formProto").value, "both", "handleDestTypeChange should coerce udp-only to both");
+elements.get("formProto").value = "udp";
+fetchCalls.length = 0;
+await (async () => {
+    const handlers = formEl.listeners.submit || [];
+    for (const h of handlers) {
+        await h({ preventDefault() {} });
+    }
+})();
+assert.equal(ruleSaves().length, 0, "UDP-only nftables_dsr_synack must still be rejected client-side");
 console.log("NODE_RULE_CLONE_OK");
 process.exit(0);
 """

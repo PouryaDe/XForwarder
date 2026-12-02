@@ -1,14 +1,13 @@
 {
-  "last_updated": "2026-12-02T00:08:00+03:30",
-  "active_task": "ESP-Direct NAT-T Port Alignment, Sequential Optimize & Topology Test Button (v1.14.6)",
+  "last_updated": "2026-12-02T15:08:00+03:30",
+  "active_task": "Hybrid TCP+UDP Support for NFTables DSR SYN-ACK & Direct (v1.14.9)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Added validated optional iface binding and network topology cache invalidation to POST /api/test-loss in core/web_server.py and core/openapi_spec.py",
-    "Added per-tunnel Test button (testTopologyTunnel) with 3.5s polling spinner/result persistence and live latency + packet loss pill updates in web/js/modules/stats.js, web/app.js, CSS, and i18n",
-    "Fixed ESP-in-UDP (encap=yes) port_nat_t binding and sa_installed-gated suggest_encap in tunnels/ESP-Direct/esp-tunnel.sh (DRY resolve_swanctl_ike_port)",
-    "Serialized ESP pair optimize Kharej->Iran with converged _effective_esp_tun_loss evaluation and tunnels.json metadata sync in core/tunnel_manager.py",
-    "Added unit & API edge-case tests in tests/test_tunnels_and_nodes.py and tests/test_ui_and_api_edge_cases.py and synchronized SemVer v1.14.6"
+    "Enabled hybrid TCP+UDP ('both') validation in core/config_manager.py for nftables_dsr_synack and nftables_dsr_direct while preserving UDP-only rejection",
+    "Implemented hybrid UDP stateful kernel DNAT + masquerade for nftables_dsr_synack and local/3rd-hop UDP handling + counters for nftables_dsr_direct in core/engine.py",
+    "Updated web/js/modules/rule_modal.js and web/js/modules/i18n.js so TCP+UDP submits cleanly, preserves 'both' on type selection, and renders UDP DNAT flow preview",
+    "Added unit & UI edge-case tests in tests/test_nftables_dsr.py and tests/test_ui_and_api_edge_cases.py and synchronized SemVer v1.14.9"
   ],
   "next_steps": [],
   "notes": "Verified full pipeline via .agents/scripts/verify-all.py and updated graphify-out AST knowledge graph."

@@ -1673,9 +1673,9 @@ def validate_rule(body: dict) -> Tuple[bool, str]:
 
         if d_type in ("nftables_dsr_synack", "nftables_dsr_direct"):
             if port_range_str or body.get("excluded_ports"):
-                return False, f"Port ranges / exclusions are not supported for '{d_type}' (single TCP port only)"
-            if proto != "tcp":
-                return False, "NFTables DSR (SYN-ACK / Direct) supports TCP only — set rule protocol to 'tcp'"
+                return False, f"Port ranges / exclusions are not supported for '{d_type}' (single TCP or TCP+UDP port only)"
+            if proto not in ("tcp", "both"):
+                return False, "NFTables DSR (SYN-ACK / Direct) supports TCP or TCP+UDP only — set rule protocol to 'tcp' or 'both'"
 
         target_ip_obj = None
         if d_type == "haproxy":
@@ -1807,7 +1807,7 @@ def validate_rule(body: dict) -> Tuple[bool, str]:
             else:
                 ep_val, _, ep_range = parse_port_spec(raw_exit_port)
                 if ep_val is None or ep_range:
-                    return False, "3rd-hop Exit Port must be a valid single TCP port (1-65535)"
+                    return False, "3rd-hop Exit Port must be a valid single port (1-65535)"
                 d["exit_port"] = ep_val
             local_bind_p = int(d.get("port") or start_p)
             if raw_exit_target == clean_target and int(d["exit_port"]) == local_bind_p:

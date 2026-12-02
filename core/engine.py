@@ -1946,7 +1946,7 @@ class XForwarderEngine:
                     dsr_mss = self._detect_dsr_mss(wan_iface, raw_t_iface, ip_kw)
                     self._append_dsr_mss_rules(nft_dsr_mss_rules, seen_dsr_mss, ip_kw, clean_target, dsr_mss)
                 elif dest_type == "nftables_dsr_synack":
-                    if is_ipv6 or port_range or excl_expr or proto != "tcp" or not port or port == web_port:
+                    if is_ipv6 or port_range or excl_expr or proto not in ("tcp", "both") or not port or port == web_port:
                         continue
                     try:
                         client_p = int(port)
@@ -1955,7 +1955,8 @@ class XForwarderEngine:
                         continue
                     if not (1 <= client_p <= 65535 and 1 <= backend_p <= 65535):
                         continue
-                    iran_ip = str(dest.get("spoof_ip") or "").strip().strip("[]")
+                    raw_spoof_synack = str(dest.get("spoof_ip") or "").strip().strip("[]")
+                    iran_ip = raw_spoof_synack
                     if iran_ip:
                         try:
                             if ipaddress.ip_address(iran_ip).version != 4:
@@ -2002,8 +2003,21 @@ class XForwarderEngine:
                         nft_extra_forward_rules.append(
                             f'        {tun_in_match}ip saddr {clean_target} tcp sport {backend_p} tcp flags & (syn | ack) == (syn | ack) counter name cnt_out_{client_p}'
                         )
+                    # Hybrid TCP+UDP: UDP uses stateful kernel DNAT + masquerade over the tunnel
+                    if proto == "both":
+                        udp_daddr = f"ip daddr {raw_spoof_synack} " if raw_spoof_synack else ""
+                        nft_dnat_rules.append(
+                            f'        iifname "{wan_iface}" {udp_daddr}udp dport {client_p} dnat to {clean_target}:{backend_p}'
+                        )
+                        if backend_p != client_p:
+                            nft_extra_forward_rules.append(
+                                f'        iifname "{wan_iface}" ip daddr {clean_target} udp dport {backend_p} counter name cnt_in_{client_p}'
+                            )
+                            nft_extra_forward_rules.append(
+                                f'        {tun_in_match}ip saddr {clean_target} udp sport {backend_p} counter name cnt_out_{client_p}'
+                            )
                 elif dest_type == "nftables_dsr_direct":
-                    if is_ipv6 or port_range or excl_expr or proto != "tcp" or not port or port == web_port:
+                    if is_ipv6 or port_range or excl_expr or proto not in ("tcp", "both") or not port or port == web_port:
                         continue
                     try:
                         client_p = int(port)
@@ -2062,6 +2076,27 @@ class XForwarderEngine:
                                 or backend_p == web_port
                             )
                             if 1 <= exit_p <= 65535 and not is_self_loop and not bind_conflict:
+                                send_proxy = bool(dest.get("proxy_protocol", False) or dest.get("send_proxy", False))
+                                if proto == "both":
+                                    if exit_ip_obj.version == 4:
+                                        nft_dnat_rules.append(
+                                            f'        iifname "{ingress_iface}" ip daddr {clean_target} udp dport {backend_p} dnat to {raw_exit}:{exit_p}'
+                                        )
+                                        # Only add explicit forward counters when exit_p differs from client_p;
+                                        # matching ports are already counted once by _build_forward_counter_vmaps.
+                                        if exit_p != client_p:
+                                            nft_extra_forward_rules.append(
+                                                f'        iifname "{ingress_iface}" ip daddr {raw_exit} udp dport {exit_p} counter name cnt_in_{client_p}'
+                                            )
+                                            nft_extra_forward_rules.append(
+                                                f'        oifname "{ingress_iface}" ip saddr {raw_exit} udp sport {exit_p} counter name cnt_out_{client_p}'
+                                            )
+                                    elif _is_ip_locally_bindable(clean_target):
+                                        pp_ngx = " proxy_protocol on;" if send_proxy else ""
+                                        nginx_entries.append(
+                                            f"    # [UDP for DSR Direct 3rd-hop {comment_clean}]\n"
+                                            f"    server {{ listen {clean_target}:{backend_p} udp reuseport; proxy_pass [{raw_exit}]:{exit_p};{pp_ngx} proxy_timeout 60s; }}"
+                                        )
                                 if use_transparent_bind is None:
                                     use_transparent_bind = _supports_ip_transparent()
                                 if not use_transparent_bind and not _is_ip_locally_bindable(clean_target):
@@ -2069,7 +2104,6 @@ class XForwarderEngine:
                                     continue
                                 seen_haproxy_binds.add((clean_target, backend_p))
                                 exit_str = f"[{raw_exit}]:{exit_p}" if exit_ip_obj.version == 6 else f"{raw_exit}:{exit_p}"
-                                send_proxy = bool(dest.get("proxy_protocol", False) or dest.get("send_proxy", False))
                                 proxy_flag = " send-proxy-v2" if send_proxy else ""
                                 transparent_flag = " transparent" if use_transparent_bind else ""
                                 haproxy_entries.append(
@@ -2079,6 +2113,16 @@ class XForwarderEngine:
                                 )
                         except (ValueError, TypeError):
                             pass
+                    elif proto == "both":
+                        nft_input_rules.append(
+                            f'        ip daddr {clean_target} udp dport {backend_p} iifname != "{ingress_iface}" drop'
+                        )
+                        nft_input_rules.append(
+                            f'        iifname "{ingress_iface}" ip daddr {clean_target} udp dport {backend_p} counter name cnt_in_{client_p}'
+                        )
+                        nft_raw_postrouting_rules.append(
+                            f'        oifname "{ingress_iface}" ip saddr {clean_target} udp sport {backend_p} counter name cnt_out_{client_p}'
+                        )
                 elif dest_type == "nftables_dsr_relay":
                     spoof_ip = str(dest.get("spoof_ip") or "").strip().strip("[]")
                     try:
@@ -2280,16 +2324,21 @@ class XForwarderEngine:
         protected_ports = get_protected_ports(self.config)
         web_port = int((self.config.get("web") or {}).get("port", 8090) or 8090)
         for r in self.config.get("rules", []):
+            r_proto = str(r.get("protocol", "both")).lower()
             for d in r.get("destinations", []):
-                if d.get("enabled", True) and d.get("type") == "nftables":
+                if not d.get("enabled", True):
+                    continue
+                d_type = d.get("type")
+                if d_type == "nftables" or (d_type == "nftables_dsr_synack" and r_proto == "both"):
                     t_iface = str(d.get("tunnel_iface") or "").strip()
                     if t_iface:
                         custom_oifs.add(t_iface)
-                    for m in (d.get("lb_targets") or []):
-                        if isinstance(m, dict) and m.get("enabled", True):
-                            m_iface = str(m.get("tunnel_iface") or "").strip()
-                            if m_iface:
-                                custom_oifs.add(m_iface)
+                    if d_type == "nftables":
+                        for m in (d.get("lb_targets") or []):
+                            if isinstance(m, dict) and m.get("enabled", True):
+                                m_iface = str(m.get("tunnel_iface") or "").strip()
+                                if m_iface:
+                                    custom_oifs.add(m_iface)
             if self._build_nft_excl_expr(r, protected_ports):
                 continue
             for sub_s, sub_e in self._resolve_safe_nft_intervals(r, protected_ports, web_port):

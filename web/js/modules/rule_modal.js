@@ -1172,10 +1172,25 @@ function buildDsrFlowPreviewHtml(opts) {
 
     const flowIcon = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg>`;
     const arrowSvg = `<span class="dsr-arrow" aria-hidden="true">→</span>`;
+    const isHybridUdp = (String(opts.proto || "tcp").toLowerCase() === "both");
+    const udpLabel = escapeHtml(t("modal.dsr_udp_dnat", {}, "2-Way Tunnel DNAT"));
 
     if (type === "nftables_dsr_synack") {
         const modeLabel = escapeHtml(t("modal.dsr_mode_synack", {}, "SYN-ACK Bypass"));
         const directLabel = escapeHtml(t("modal.dsr_direct_outside", {}, "Download Direct from Outside"));
+        const udpRow = isHybridUdp ? `
+                <div class="dsr-flow-row">
+                    <span class="dsr-flow-tag is-up">UDP</span>
+                    <div class="dsr-flow-hops">
+                        <span class="dsr-hop is-client">Client</span>
+                        ${arrowSvg}
+                        <span class="dsr-hop is-iface font-mono">${tunIface}</span>
+                        ${arrowSvg}
+                        <span class="dsr-hop is-endpoint font-mono">${target}:${port}</span>
+                        <span class="dsr-hop-sep">·</span>
+                        <span class="dsr-hop is-label">${udpLabel}</span>
+                    </div>
+                </div>` : "";
         return `
             ${conflictHtml}
             <div class="dsr-flow-header">
@@ -1205,6 +1220,7 @@ function buildDsrFlowPreviewHtml(opts) {
                         <span class="dsr-hop is-direct">${directLabel}</span>
                     </div>
                 </div>
+                ${udpRow}
             </div>
         `;
     }
@@ -1214,6 +1230,21 @@ function buildDsrFlowPreviewHtml(opts) {
     const hop2 = exitTarget
         ? `${arrowSvg}<span class="dsr-hop is-label">HAProxy</span>${arrowSvg}<span class="dsr-hop is-endpoint font-mono">${exitTarget}:${exitPort}</span>`
         : `${arrowSvg}<span class="dsr-hop is-client">Local Service</span>`;
+    const directUdpTarget = exitTarget
+        ? `${arrowSvg}<span class="dsr-hop is-endpoint font-mono">${exitTarget}:${exitPort}</span>`
+        : `${arrowSvg}<span class="dsr-hop is-client">Local Service</span>`;
+    const directUdpRow = isHybridUdp ? `
+            <div class="dsr-flow-row">
+                <span class="dsr-flow-tag is-up">UDP</span>
+                <div class="dsr-flow-hops">
+                    <span class="dsr-hop is-iface font-mono">${tunIface}</span>
+                    ${arrowSvg}
+                    <span class="dsr-hop is-endpoint font-mono">${target}:${port}</span>
+                    ${directUdpTarget}
+                    <span class="dsr-hop-sep">·</span>
+                    <span class="dsr-hop is-label">${udpLabel}</span>
+                </div>
+            </div>` : "";
     return `
         ${conflictHtml}
         <div class="dsr-flow-header">
@@ -1244,6 +1275,7 @@ function buildDsrFlowPreviewHtml(opts) {
                     <span class="dsr-hop is-endpoint font-mono">${spoofIp}:${inPort}</span>
                 </div>
             </div>
+            ${directUdpRow}
         </div>
     `;
 }
@@ -1282,8 +1314,10 @@ export function refreshDsrFlowPreview(box) {
         rawDsrConflict && rawDsrConflict.conflictRule && inboundConflict
         && getRuleId(rawDsrConflict.conflictRule) === getRuleId(inboundConflict)
     ) ? null : rawDsrConflict;
+    const proto = (document.getElementById("formProto")?.value || "both").toLowerCase();
     guideEl.innerHTML = buildDsrFlowPreviewHtml({
         type,
+        proto,
         inboundPort,
         target,
         port,
@@ -1814,8 +1848,8 @@ export function handleDestTypeChange(selectEl) {
     }
     if (isDsrSynack || isDsrDirect) {
         const protoEl = document.getElementById("formProto");
-        if (protoEl && protoEl.value !== "tcp") {
-            protoEl.value = "tcp";
+        if (protoEl && protoEl.value === "udp") {
+            protoEl.value = "both";
         }
     }
     if (lbActive) {
@@ -2563,6 +2597,13 @@ export function initRuleModal(fetchStatusCallback) {
         });
     }
 
+    const formProtoEl = document.getElementById("formProto");
+    if (formProtoEl) {
+        formProtoEl.addEventListener("change", () => {
+            document.querySelectorAll("#destinationsContainer .priority-box").forEach(b => refreshDsrFlowPreview(b));
+        });
+    }
+
     const catInput = document.getElementById("formCategory");
     if (catInput) {
         const triggerPicker = () => {
@@ -2724,11 +2765,11 @@ export function initRuleModal(fetchStatusCallback) {
                 if (d.type === "nftables_dsr_synack" || d.type === "nftables_dsr_direct") {
                     const protoVal = (document.getElementById("formProto")?.value || "both").toLowerCase();
                     if (inbound.rangeStr || excludedPorts.length > 0) {
-                        showToast(`Priority #${i + 1} (${d.type}) supports a single TCP port only (no port ranges)`, "error");
+                        showToast(`Priority #${i + 1} (${d.type}) supports a single port only (no port ranges)`, "error");
                         return;
                     }
-                    if (protoVal !== "tcp") {
-                        showToast(`Priority #${i + 1} (${d.type}) requires Protocol = TCP Only`, "error");
+                    if (protoVal !== "tcp" && protoVal !== "both") {
+                        showToast(`Priority #${i + 1} (${d.type}) requires Protocol = TCP or TCP + UDP`, "error");
                         return;
                     }
                     const tgtVer = detectIpVersion(d.target);
