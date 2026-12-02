@@ -1,14 +1,15 @@
 {
-  "last_updated": "2026-12-02T23:40:00+03:30",
-  "active_task": "Standardize DSR Option B Naming, Protocol-Aware Type Filtering & Service/Tunnel Advisor (v1.15.1)",
+  "last_updated": "2026-12-03T01:42:00+03:30",
+  "active_task": "Asymmetric ESP ECMP Ports, Tunnel Rebuild UI/Engine & Install Tuning Parity (v1.16.0)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Unified Option B DSR labels across rule_modal.js, index.html, traffic.js, bulk_edit.js, and rules.js while preserving internal config keys",
-    "Added protocol-aware (<optgroup>) destination Type filtering (hiding DSR Hybrid on UDP-only) and live language-sync refresh via onLanguageChanged",
-    "Implemented interactive Service & Tunnel Advisor presets (VLESS TCP, WireGuard UDP, OpenVPN/Mixed, Direct IPv6) and per-destination dynamic method guide cards",
-    "Added full EN/FA i18n localization, Ovira Mint dark/light/RTL CSS styling (synced to web/style.css), Node.js behavioral tests, and bumped SemVer to v1.15.1"
+    "Added asymmetric ECMP port support (--local-port/--remote-port) to esp-tunnel.sh v1.1.7 while keeping encap=no (Raw ESP Proto 50) as the default",
+    "Added ~1.5s ECMP UDP port prober (_probe_clean_esp_remote_port) in tunnel_manager.py with active Kharej sibling port preservation and deterministic fallback",
+    "Replaced Optimize button on tunnel cards and topology canvas inspector with Rebuild (بازسازی) modal supporting encap/MTU/port selection and two-sided atomic recreate",
+    "Ensured kernel/NIC/RPS/offload optimizations (apply_live_nic_tuning) execute automatically during both tunnel install and rebuild across ESP-Direct, GRE-FOU, and IPIP-FOU",
+    "Bumped SemVer to v1.16.0, added edge-case unit tests, verified all 458 tests via verify-all.py, and updated graphify-out"
   ],
   "next_steps": [],
-  "notes": "Verified full pipeline via .agents/scripts/verify-all.py, updated graphify-out, and committed/pushed clean workspace."
+  "notes": "Verified full pipeline via .agents/scripts/verify-all.py and committed/pushed clean workspace."
 }

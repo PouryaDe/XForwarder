@@ -287,7 +287,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.15.1</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.16.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2014,7 +2014,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.15.1</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.16.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3428,6 +3428,14 @@
                         </div>
                     </div>
 
+                    <div class="form-group" id="wizEspEncapGroup" style="display:none;">
+                        <label for="wizEspEncap" data-i18n="tunnels.wiz_esp_encap">ESP Transport Encapsulation</label>
+                        <select id="wizEspEncap" class="form-control">
+                            <option value="no" selected data-i18n="tunnels.esp_encap_no">Raw ESP (Proto 50 · Default)</option>
+                            <option value="yes" data-i18n="tunnels.esp_encap_yes">ESP-in-UDP (Asymmetric ECMP Bypass · Auto-Probe)</option>
+                        </select>
+                    </div>
+
                     <details class="wiz-advanced-box">
                         <summary data-i18n="tunnels.wiz_advanced">Advanced Parameters (Auto-Configured)</summary>
                         <div class="wiz-advanced-body">
@@ -3471,6 +3479,16 @@
                                     <option value="xforwarder" data-i18n="tunnels.esp_mode_xfwd">XForwarder Native (DSR SYN-ACK / Direct · Recommended)</option>
                                     <option value="standalone" data-i18n="tunnels.esp_mode_standalone">Standalone (Self-managed DSR nftables)</option>
                                 </select>
+                            </div>
+                            <div class="form-row-2" id="wizEspPortsGroup" style="display:none;">
+                                <div class="form-group">
+                                    <label for="wizEspLocalPort" data-i18n="tunnels.wiz_esp_local_port">Iran UDP Port (optional)</label>
+                                    <input type="number" id="wizEspLocalPort" class="form-control font-mono ltr-mono" min="1" max="65535" placeholder="4502">
+                                </div>
+                                <div class="form-group">
+                                    <label for="wizEspRemotePort" data-i18n="tunnels.wiz_esp_remote_port">Kharej UDP Port (optional)</label>
+                                    <input type="number" id="wizEspRemotePort" class="form-control font-mono ltr-mono" min="1" max="65535" placeholder="Auto-probe clean port">
+                                </div>
                             </div>
                             <div class="form-row-3" id="wizTcpTunGroup" style="display:none;">
                                 <div class="form-group">
@@ -3525,6 +3543,63 @@
             <div id="tunnelTestBody" class="tunnel-test-body"></div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-primary" id="btnDoneTunnelTest" data-i18n="tunnels.wiz_done">Done</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Rebuild Tunnel Modal -->
+    <div class="modal-backdrop" id="rebuildTunnelModal">
+        <div class="modal-card" style="max-width: 560px;">
+            <div class="modal-header">
+                <div>
+                    <h3 id="rebTunnelTitle" data-i18n="tunnels.reb_title">Rebuild Tunnel</h3>
+                    <p class="modal-subtitle" id="rebTunnelSub" data-i18n="tunnels.reb_sub">Recreates both endpoints cleanly with preserved specs and full kernel/NIC tuning</p>
+                </div>
+                <button type="button" class="modal-close" id="btnCloseRebuildTunnel">&times;</button>
+            </div>
+            <div id="rebFormPane">
+                <form id="rebuildTunnelForm">
+                    <div id="rebSummaryBox" class="wiz-hw-banner" style="margin-bottom:14px;">--</div>
+                    <div class="form-row-2">
+                        <div class="form-group" id="rebMtuGroup">
+                            <label for="rebMtu" data-i18n="tunnels.wiz_mtu">Tunnel MTU</label>
+                            <input type="number" id="rebMtu" class="form-control font-mono ltr-mono" min="1200" max="1472" value="1400">
+                        </div>
+                        <div class="form-group" id="rebPortGroup">
+                            <label for="rebPort" data-i18n="tunnels.wiz_port">Transport Port</label>
+                            <input type="number" id="rebPort" class="form-control font-mono ltr-mono" min="1" max="65535" value="4501">
+                        </div>
+                    </div>
+                    <div class="form-group" id="rebEspEncapGroup" style="display:none;">
+                        <label for="rebEncap" data-i18n="tunnels.wiz_esp_encap">ESP Transport Encapsulation</label>
+                        <select id="rebEncap" class="form-control">
+                            <option value="no" data-i18n="tunnels.esp_encap_no">Raw ESP (Proto 50 · Default)</option>
+                            <option value="yes" data-i18n="tunnels.esp_encap_yes">ESP-in-UDP (Asymmetric ECMP Bypass · Auto-Probe)</option>
+                        </select>
+                    </div>
+                    <div class="form-row-2" id="rebEspPortsGroup" style="display:none;">
+                        <div class="form-group">
+                            <label for="rebLocalPort" data-i18n="tunnels.wiz_esp_local_port">Iran UDP Port (optional)</label>
+                            <input type="number" id="rebLocalPort" class="form-control font-mono ltr-mono" min="1" max="65535" placeholder="4502">
+                        </div>
+                        <div class="form-group">
+                            <label for="rebRemotePort" data-i18n="tunnels.wiz_esp_remote_port">Kharej UDP Port (optional)</label>
+                            <input type="number" id="rebRemotePort" class="form-control font-mono ltr-mono" min="1" max="65535" placeholder="Auto-probe clean port">
+                        </div>
+                    </div>
+                    <div id="rebErrorBox" class="login-error" style="display:none;margin-top:12px;"></div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" id="btnCancelRebuildTunnel" data-i18n="modal.cancel">Cancel</button>
+                        <button type="submit" class="btn btn-primary" id="btnConfirmRebuildTunnel" data-i18n="tunnels.reb_btn">Rebuild Tunnel</button>
+                    </div>
+                </form>
+            </div>
+            <div id="rebProgressPane" style="display:none;">
+                <div class="wiz-job-status is-run" id="rebJobStep">Starting rebuild...</div>
+                <div class="wiz-job-logs font-mono ltr-mono" id="rebJobLogs"></div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-primary" id="btnRebDone" style="display:none;" data-i18n="tunnels.wiz_done">Done</button>
+                </div>
             </div>
         </div>
     </div>

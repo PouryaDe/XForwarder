@@ -11,9 +11,11 @@ import os
 import re
 import secrets
 import shlex
+import socket
+import struct
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 try:
     from core.ssh_nodes import (
@@ -426,6 +428,20 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
         if not (1 <= ike_port <= 65535):
             return False, "ESP-Direct IKE port must be between 1 and 65535", {}
         clean["mode"], clean["encap"], clean["psk"], clean["port"] = mode, encap, psk, ike_port
+        for pk in ("local_port", "remote_port"):
+            raw_pv = raw.get(pk)
+            if raw_pv is not None and raw_pv != "":
+                if isinstance(raw_pv, bool):
+                    return False, f"ESP-Direct {pk} must be an integer between 1 and 65535", {}
+                try:
+                    pv = int(raw_pv)
+                except (TypeError, ValueError):
+                    return False, f"ESP-Direct {pk} must be an integer between 1 and 65535", {}
+                if not (1 <= pv <= 65535):
+                    return False, f"ESP-Direct {pk} must be between 1 and 65535", {}
+                clean[pk] = pv
+        if "auto_probe_ports" in raw:
+            clean["auto_probe_ports"] = bool(raw.get("auto_probe_ports"))
 
     if proto == "tcp_tun":
         try:
@@ -468,12 +484,26 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
         if ls and rs:
             args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
     elif proto == "esp_direct":
+        ike_port = int(cfg.get("port", 4501) or 4501)
+        local_port = cfg.get("local_port")
+        remote_port = cfg.get("remote_port")
+        encap_mode = cfg.get("encap", "no")
+        role_lp = local_port if role == "iran" else remote_port
+        role_rp = remote_port if role == "iran" else local_port
+        if encap_mode == "yes" and role == "kharej" and role_lp:
+            base_nat_t = 4500 if ike_port == 500 else (ike_port + 1 if ike_port < 65535 else 4502)
+            if int(role_lp) == 4500:
+                ike_port = 500
+            elif int(role_lp) != base_nat_t:
+                ike_port = max(1, int(role_lp) - 1)
         args.extend([
             "--mode", cfg.get("mode", "xforwarder"),
-            "--encap", cfg.get("encap", "no"),
-            "--ike-port", str(cfg.get("port", 4501)),
+            "--encap", encap_mode,
+            "--ike-port", str(ike_port),
             "--psk", cfg["psk"],
         ])
+        if role_lp and role_rp:
+            args.extend(["--local-port", str(role_lp), "--remote-port", str(role_rp)])
     elif proto == "tcp_tun":
         args.extend([
             "--port", str(cfg["port"]), "--streams", str(cfg["streams"]),
@@ -559,6 +589,7 @@ def deploy_tunnel_pair_sync(
     tunnels_path_override: Optional[str] = None,
     ssh_dir_override: Optional[str] = None,
     runner: Optional[Callable] = None,
+    port_prober: Optional[Callable[..., Optional[int]]] = None,
 ) -> Tuple[bool, str, Dict[str, Any]]:
     """
     Executes two-sided tunnel deployment (stage -> Kharej -> Iran -> verify)
@@ -567,10 +598,30 @@ def deploy_tunnel_pair_sync(
     proto = cfg["protocol"]
     meta = TUNNEL_PROTOCOLS[proto]
     iran_id, kharej_id, tid = cfg["iran_node_id"], cfg["kharej_node_id"], cfg["tunnel_id"]
+    deploy_cfg = dict(cfg)
 
     def _log(step: str, msg: str) -> None:
         if job_id:
             _update_job(job_id, step=step, log=msg)
+
+    probe_note: Optional[str] = None
+    if proto == "esp_direct" and deploy_cfg.get("encap") == "yes":
+        ike_base = int(deploy_cfg.get("port", 4501) or 4501)
+        default_ir_port = 4500 if ike_base == 500 else (ike_base + 1 if ike_base < 65535 else 4502)
+        if not deploy_cfg.get("local_port"):
+            deploy_cfg["local_port"] = default_ir_port
+        if not deploy_cfg.get("remote_port") and deploy_cfg.get("auto_probe_ports", True):
+            _log("probe", "Probing clean asymmetric ESP-in-UDP ECMP port between Iran and Kharej...")
+            picked_port, probe_note = _probe_clean_esp_remote_port(
+                iran_id, kharej_id, tid, deploy_cfg,
+                nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+                runner=runner, port_prober=port_prober,
+            )
+            deploy_cfg["remote_port"] = picked_port
+            if probe_note:
+                _log("probe", probe_note)
+        elif not deploy_cfg.get("remote_port"):
+            deploy_cfg["remote_port"] = (45100 + tid) if (45100 + tid) <= 65535 else 45200
 
     _log("stage", f"Staging {meta['name']} scripts to endpoints...")
     ok_dir, local_dir_or_err = _ensure_local_tunnel_dir(
@@ -593,7 +644,7 @@ def deploy_tunnel_pair_sync(
 
     _log("deploy_kharej", f"Installing {meta['name']} (Kharej/Exit) on {kharej_id}...")
     kh_res = run_node_command(
-        kharej_id, build_install_command(kh_script, "kharej", cfg), timeout=120.0,
+        kharej_id, build_install_command(kh_script, "kharej", deploy_cfg), timeout=120.0,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
     if not kh_res.get("ok"):
@@ -601,7 +652,7 @@ def deploy_tunnel_pair_sync(
 
     _log("deploy_iran", f"Installing {meta['name']} (Iran/Relay) on {iran_id}...")
     ir_res = run_node_command(
-        iran_id, build_install_command(ir_script, "iran", cfg), timeout=120.0,
+        iran_id, build_install_command(ir_script, "iran", deploy_cfg), timeout=120.0,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
     if not ir_res.get("ok"):
@@ -616,19 +667,23 @@ def deploy_tunnel_pair_sync(
     pair_id = f"{proto}:{iran_id}:{tid}->{kharej_id}:{tid}"
     record = {
         "pair_id": pair_id,
-        "label": cfg.get("label") or f"{meta['name']} #{tid}",
+        "label": deploy_cfg.get("label") or f"{meta['name']} #{tid}",
         "protocol": proto,
         "iran_node_id": iran_id,
         "kharej_node_id": kharej_id,
         "tunnel_id": tid,
         "kharej_tunnel_id": tid,
-        "subnet_prefix": cfg["subnet_prefix"],
-        "mtu": cfg["mtu"],
-        "port": cfg.get("port", meta["default_port"]),
+        "subnet_prefix": deploy_cfg["subnet_prefix"],
+        "mtu": deploy_cfg["mtu"],
+        "port": deploy_cfg.get("port", meta["default_port"]),
         "created_at": int(time.time()),
     }
     if proto == "esp_direct":
-        record["encap"] = cfg["encap"]
+        record["encap"] = deploy_cfg["encap"]
+        if deploy_cfg.get("local_port"):
+            record["local_port"] = int(deploy_cfg["local_port"])
+        if deploy_cfg.get("remote_port"):
+            record["remote_port"] = int(deploy_cfg["remote_port"])
     with _TUNNELS_LOCK:
         managed = [m for m in load_managed_tunnels(tunnels_path_override) if m.get("pair_id") != pair_id]
         managed.append(record)
@@ -643,12 +698,15 @@ def deploy_tunnel_pair_sync(
     diag = test_tunnel_end_to_end(
         {
             "protocol": proto,
-            "iran": {"node_id": iran_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}", "remote_tun": f"{cfg['subnet_prefix']}.2", "mtu": cfg["mtu"], "port": cfg.get("port", meta["default_port"])},
-            "kharej": {"node_id": kharej_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}", "remote_tun": f"{cfg['subnet_prefix']}.1", "mtu": cfg["mtu"], "port": cfg.get("port", meta["default_port"])},
+            "iran": {"node_id": iran_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}", "remote_tun": f"{deploy_cfg['subnet_prefix']}.2", "mtu": deploy_cfg["mtu"], "port": deploy_cfg.get("port", meta["default_port"])},
+            "kharej": {"node_id": kharej_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}", "remote_tun": f"{deploy_cfg['subnet_prefix']}.1", "mtu": deploy_cfg["mtu"], "port": deploy_cfg.get("port", meta["default_port"])},
         },
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
-    return True, "", {"pair": record, "diagnostics": diag}
+    extra: Dict[str, Any] = {"pair": record, "diagnostics": diag}
+    if probe_note:
+        extra["probe_note"] = probe_note
+    return True, "", extra
 
 
 def _enqueue_tunnel_job(sig: tuple, step: str, initial_log: str) -> Tuple[bool, str, str]:
@@ -700,14 +758,473 @@ def start_create_tunnel_job(raw_payload: Dict[str, Any]) -> Tuple[bool, str, Dic
     return True, "", {"job_id": job_id}
 
 
+def _probe_clean_esp_remote_port(
+    iran_id: str,
+    kharej_id: str,
+    tid: int,
+    cfg: Dict[str, Any],
+    *,
+    nodes_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+    port_prober: Optional[Callable[..., Optional[int]]] = None,
+) -> Tuple[int, Optional[str]]:
+    """
+    Selects a clean Kharej UDP port for ESP-in-UDP asymmetric ECMP bypass.
+    Keeps active Kharej strongSwan sibling NAT-T ports intact when present, otherwise
+    runs a ~1.5s probe across high candidate ports (falling back to 45100+tid).
+    """
+    default_port = (45100 + tid) if (45100 + tid) <= 65535 else 45200
+    iran_lp = int(cfg.get("local_port") or 4502)
+    ike_base = int(cfg.get("port") or 4501)
+    used_ports: Set[int] = set()
+
+    disc = discover_node_tunnels(
+        kharej_id,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+    if disc.get("ok"):
+        for ep in disc.get("tunnels") or []:
+            try:
+                ep_id = int(ep.get("id") or 0)
+            except (TypeError, ValueError):
+                ep_id = 0
+            if ep_id == tid and ep.get("protocol") == "esp_direct":
+                continue
+            for pk in ("port", "local_port"):
+                pv = ep.get(pk)
+                if pv and not isinstance(pv, bool):
+                    try:
+                        used_ports.add(int(pv))
+                    except (TypeError, ValueError):
+                        pass
+            if (
+                ep.get("protocol") == "esp_direct"
+                and ep.get("status") == "active"
+                and str(ep.get("encap", "")).lower() == "yes"
+            ):
+                sib_port = ep.get("local_port") or ep.get("port")
+                try:
+                    sib_p = int(sib_port)
+                except (TypeError, ValueError):
+                    sib_p = 0
+                if 1 <= sib_p <= 65535:
+                    return sib_p, f"Aligned Kharej ESP-in-UDP port to active sibling esp{ep_id} port {sib_p}."
+
+    if port_prober is not None:
+        picked = port_prober(iran_id, kharej_id, tid, cfg, set(used_ports))
+        if isinstance(picked, int) and 1 <= picked <= 65535 and picked not in used_ports:
+            return picked, f"Selected probed clean Kharej ESP-in-UDP port {picked}."
+
+    raw_candidates = [
+        45140, 45141, 45142, 45150, 45160, 45170, 45180,
+        45190, 45210, 45220, 45240, 45260, 45280, default_port,
+    ]
+    blocked = used_ports | {iran_lp, ike_base}
+    candidates: List[int] = []
+    for p in raw_candidates:
+        if 1024 <= p <= 65535 and p not in blocked and p not in candidates:
+            candidates.append(p)
+    if not candidates:
+        candidates = [default_port]
+
+    if runner is not None:
+        return candidates[0], None
+
+    iran_ip = str(cfg.get("iran_public_ip") or "").strip()
+    kharej_ip = str(cfg.get("kharej_public_ip") or "").strip()
+    if not (_is_valid_ipv4(iran_ip) and _is_valid_ipv4(kharej_ip)):
+        return candidates[0], f"Using deterministic Kharej ESP-in-UDP port {candidates[0]}."
+
+    probe_ports = candidates[:10]
+    nonce = secrets.token_hex(4)
+    kh_code = (
+        "import select,socket,time\n"
+        f"ports={probe_ports!r}; nonce={nonce!r}; socks={{}}\n"
+        "try:\n"
+        " for p in ports:\n"
+        "  s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n"
+        "  try:\n"
+        "   s.bind(('0.0.0.0',p)); s.setblocking(False); socks[s]=p\n"
+        "  except Exception:\n"
+        "   s.close()\n"
+        " dl=time.monotonic()+4.0\n"
+        " while socks and time.monotonic()<dl:\n"
+        "  r,_,_=select.select(list(socks),[],[],0.25)\n"
+        "  for s in r:\n"
+        "   try:\n"
+        "    data,addr=s.recvfrom(512)\n"
+        "    if nonce.encode() in data:\n"
+        "     s.sendto(data[:4]+f'XFWD_PONG:{nonce}:{socks[s]}'.encode(),addr)\n"
+        "   except Exception: pass\n"
+        "finally:\n"
+        " for s in socks: s.close()\n"
+    )
+    run_node_command(
+        kharej_id,
+        f"nohup python3 -c {shlex.quote(kh_code)} </dev/null >/dev/null 2>&1 &",
+        timeout=10.0,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+    )
+    time.sleep(0.25)
+
+    ir_code = (
+        "import json,select,socket,struct,time\n"
+        f"dst={kharej_ip!r}; src={iran_ip!r}; sport={iran_lp}; ports={probe_ports!r}; nonce={nonce!r}\n"
+        "def csum(b):\n"
+        " if len(b)%2: b+=b'\\x00'\n"
+        " s=sum((b[i]<<8)+b[i+1] for i in range(0,len(b),2))\n"
+        " while s>>16: s=(s&0xffff)+(s>>16)\n"
+        " return (~s)&0xffff\n"
+        "tx=rx=None\n"
+        "try:\n"
+        " tx=socket.socket(socket.AF_INET,socket.SOCK_RAW,socket.IPPROTO_UDP)\n"
+        " rx=socket.socket(socket.AF_INET,socket.SOCK_RAW,socket.IPPROTO_UDP); rx.setblocking(False)\n"
+        " sent={}; stats={p:[0,0.0] for p in ports}\n"
+        " sip=socket.inet_aton(src); dip=socket.inet_aton(dst)\n"
+        " for rnd in range(4):\n"
+        "  for dp in ports:\n"
+        "   tok=f'{nonce}:{dp}:{rnd}'.encode(); pay=b'\\xde\\xad\\xbe\\xefXFWD_ECMP:'+tok\n"
+        "   ulen=8+len(pay); uh=struct.pack('!HHHH',sport,dp,ulen,0)\n"
+        "   pseudo=sip+dip+struct.pack('!BBH',0,socket.IPPROTO_UDP,ulen)+uh+pay\n"
+        "   ck=csum(pseudo) or 0xffff; pkt=struct.pack('!HHHH',sport,dp,ulen,ck)+pay\n"
+        "   try:\n"
+        "    tx.sendto(pkt,(dst,0)); sent[(dp,rnd)]=time.monotonic()\n"
+        "   except Exception: pass\n"
+        "   while True:\n"
+        "    r,_,_=select.select([rx],[],[],0.005)\n"
+        "    if not r: break\n"
+        "    try:\n"
+        "     raw,addr=rx.recvfrom(1024)\n"
+        "     if addr[0]!=dst or len(raw)<28: continue\n"
+        "     ihl=(raw[0]&0x0f)*4\n"
+        "     if len(raw)<ihl+8: continue\n"
+        "     rs,rd=struct.unpack('!HH',raw[ihl:ihl+4]); body=raw[ihl+8:]\n"
+        "     if rd==sport and rs in stats and f'XFWD_PONG:{nonce}:{rs}'.encode() in body:\n"
+        "      t0=sent.pop((rs,rnd),None)\n"
+        "      if t0 is None:\n"
+        "       for kr in range(4):\n"
+        "        if (rs,kr) in sent: t0=sent.pop((rs,kr)); break\n"
+        "      if t0 is not None:\n"
+        "       stats[rs][0]+=1; stats[rs][1]+=(time.monotonic()-t0)*1000.0\n"
+        "    except Exception: break\n"
+        "  time.sleep(0.06)\n"
+        " dl=time.monotonic()+0.45\n"
+        " while time.monotonic()<dl:\n"
+        "  r,_,_=select.select([rx],[],[],0.04)\n"
+        "  if not r: continue\n"
+        "  try:\n"
+        "   raw,addr=rx.recvfrom(1024)\n"
+        "   if addr[0]!=dst or len(raw)<28: continue\n"
+        "   ihl=(raw[0]&0x0f)*4\n"
+        "   if len(raw)<ihl+8: continue\n"
+        "   rs,rd=struct.unpack('!HH',raw[ihl:ihl+4]); body=raw[ihl+8:]\n"
+        "   if rd==sport and rs in stats and f'XFWD_PONG:{nonce}:{rs}'.encode() in body:\n"
+        "    for kr in range(4):\n"
+        "     if (rs,kr) in sent:\n"
+        "      t0=sent.pop((rs,kr)); stats[rs][0]+=1; stats[rs][1]+=(time.monotonic()-t0)*1000.0; break\n"
+        "  except Exception: pass\n"
+        " out={str(p):{'rx':v[0],'avg':round(v[1]/v[0],2) if v[0] else 9999.0} for p,v in stats.items()}\n"
+        " print(json.dumps(out))\n"
+        "except Exception as e:\n"
+        " print(json.dumps({'err':str(e)}))\n"
+        "finally:\n"
+        " if tx: tx.close()\n"
+        " if rx: rx.close()\n"
+    )
+    pr_res = run_node_command(
+        iran_id,
+        f"python3 -c {shlex.quote(ir_code)}",
+        timeout=10.0,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+    )
+    if pr_res.get("ok") and pr_res.get("stdout"):
+        try:
+            data = json.loads(str(pr_res["stdout"]).strip().splitlines()[-1])
+            if isinstance(data, dict) and not data.get("err"):
+                ranked: List[Tuple[int, float, int]] = []
+                for p in probe_ports:
+                    st = data.get(str(p)) or {}
+                    rx = int(st.get("rx", 0) or 0)
+                    avg = float(st.get("avg", 9999.0) or 9999.0)
+                    if rx > 0:
+                        ranked.append((-rx, avg, p))
+                if ranked:
+                    ranked.sort()
+                    best_rx = -ranked[0][0]
+                    best_avg = ranked[0][1]
+                    best_port = ranked[0][2]
+                    return best_port, (
+                        f"ECMP probe selected Kharej UDP port {best_port} ({best_rx}/4 replies, {best_avg:.1f} ms avg)."
+                    )
+        except Exception:
+            pass
+
+    return candidates[0], f"ECMP probe unavailable or blocked; using deterministic Kharej port {candidates[0]}."
+
+
+def _read_endpoint_rebuild_metadata(
+    nid: str,
+    tid: int,
+    proto: str,
+    *,
+    nodes_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Dict[str, Any]:
+    """Reads full tunnel parameters (including PSK and WAN iface) from a live node for Rebuild."""
+    meta = TUNNEL_PROTOCOLS[proto]
+    ifn = f"{meta['if_prefix']}{tid}"
+    snip = (
+        "import json,os,re\n"
+        f"proto={proto!r}; tid={tid}; ifn={ifn!r}; d={{}}\n"
+        "def kv(p):\n"
+        " r={}\n"
+        " if os.path.isfile(p):\n"
+        "  for ln in open(p,'r',encoding='utf-8',errors='replace'):\n"
+        "   m=re.match(r'^\\s*([A-Z0-9_]+)\\s*=\\s*\"?([^\"]*?)\"?\\s*(?:#.*)?$',ln.strip())\n"
+        "   if m: r[m.group(1)]=m.group(2)\n"
+        " return r\n"
+        "if proto=='tcp_tun':\n"
+        " c=kv(f'/etc/xforwarder-tcptun/tcptun-{tid}.conf')\n"
+        " d={'local_real':c.get('LOCAL_REAL',''),'remote_real':c.get('REMOTE_REAL',''),'wan_iface':c.get('IF_WAN',''),"
+        "'local_tun':c.get('LOCAL_TUN',''),'remote_tun':c.get('REMOTE_TUN',''),'mtu':c.get('TUN_MTU',''),"
+        "'port':c.get('SERVER_PORT',''),'psk':c.get('PSK',''),'streams':c.get('STREAMS',''),"
+        "'race':c.get('RACE',''),'race_small':c.get('RACE_SMALL','')}\n"
+        "else:\n"
+        " v=kv(f'/usr/local/bin/{ifn}-up.sh')\n"
+        " d={'local_real':v.get('LOCAL_REAL',''),'remote_real':v.get('REMOTE_REAL',''),'wan_iface':v.get('IF_WAN',''),"
+        "'local_tun':v.get('LOCAL_TUN',''),'remote_tun':v.get('REMOTE_TUN',''),'mtu':v.get('TUN_MTU',''),"
+        "'port':v.get('IKE_PORT') or v.get('FOU_PORT',''),'mode':v.get('DSR_MODE',''),'encap':v.get('ENCAP_MODE',''),"
+        "'local_port':v.get('LOCAL_PORT',''),'remote_port':v.get('REMOTE_PORT',''),'gre_key':v.get('GRE_KEY',''),"
+        "'local_spoof':v.get('LOCAL_SPOOF',''),'remote_spoof':v.get('REMOTE_SPOOF','')}\n"
+        " if proto=='esp_direct':\n"
+        "  pf=f'/etc/xforwarder-esp/esp{tid}.psk'\n"
+        "  sf=f'/etc/swanctl/conf.d/esp-tun-{tid}.conf'\n"
+        "  if os.path.isfile(pf): d['psk']=open(pf,'r',encoding='utf-8',errors='replace').read().strip()\n"
+        "  if os.path.isfile(sf):\n"
+        "   st=open(sf,'r',encoding='utf-8',errors='replace').read()\n"
+        "   if not d.get('psk'):\n"
+        "    ms=re.search(r'secret\\s*=\\s*(?:0x)?([0-9a-fA-F]{64})',st)\n"
+        "    if ms: d['psk']=ms.group(1)\n"
+        "   if not d.get('encap'):\n"
+        "    me=re.search(r'^\\s*encap\\s*=\\s*(yes|no)\\b',st,re.M)\n"
+        "    if me: d['encap']=me.group(1)\n"
+        "   if not d.get('local_port'):\n"
+        "    mlp=re.search(r'^\\s*local_port\\s*=\\s*(\\d+)\\b',st,re.M)\n"
+        "    if mlp: d['local_port']=mlp.group(1)\n"
+        "   if not d.get('remote_port'):\n"
+        "    mrp=re.search(r'^\\s*remote_port\\s*=\\s*(\\d+)\\b',st,re.M)\n"
+        "    if mrp: d['remote_port']=mrp.group(1)\n"
+        "print(json.dumps(d))\n"
+    )
+    res = run_node_command(
+        nid, f"python3 -c {shlex.quote(snip)}", timeout=15.0,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+    if res.get("ok") and res.get("stdout"):
+        for line in reversed(str(res["stdout"]).splitlines()):
+            line = line.strip()
+            if line.startswith("{") and line.endswith("}"):
+                try:
+                    obj = json.loads(line)
+                    if isinstance(obj, dict):
+                        return obj
+                except Exception:
+                    pass
+    return {}
+
+
+def _collect_rebuild_cfg(
+    payload: Dict[str, Any],
+    targets: List[Tuple[str, int]],
+    proto: str,
+    pair_id: str,
+    overrides: Dict[str, Any],
+    *,
+    nodes_path_override: Optional[str] = None,
+    tunnels_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """Collects and validates a complete two-sided deployment configuration for tunnel rebuild."""
+    iran_nid, iran_tid = targets[0]
+    kharej_nid, kharej_tid = targets[1]
+    nodes_by_id = {n["id"]: n for n in load_nodes_store(nodes_path_override)}
+    ir_node = nodes_by_id.get(iran_nid, {})
+    kh_node = nodes_by_id.get(kharej_nid, {})
+
+    managed = load_managed_tunnels(tunnels_path_override)
+    mrec = next((m for m in managed if pair_id and m.get("pair_id") == pair_id), None) or next(
+        (
+            m for m in managed
+            if m.get("protocol") == proto
+            and m.get("iran_node_id") == iran_nid
+            and m.get("kharej_node_id") == kharej_nid
+            and int(m.get("tunnel_id", 0) or 0) == iran_tid
+        ),
+        None,
+    )
+
+    ir_meta = _read_endpoint_rebuild_metadata(
+        iran_nid, iran_tid, proto,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+    kh_meta = _read_endpoint_rebuild_metadata(
+        kharej_nid, kharej_tid, proto,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+
+    # Also pull live node discovery info if direct metadata had gaps (e.g. mocked tests)
+    ir_ep: Dict[str, Any] = dict(payload.get("iran") or {}) if isinstance(payload.get("iran"), dict) else {}
+    kh_ep: Dict[str, Any] = dict(payload.get("kharej") or {}) if isinstance(payload.get("kharej"), dict) else {}
+    if not ir_meta.get("local_tun") or not kh_meta.get("local_tun"):
+        d_ir = discover_node_tunnels(iran_nid, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner)
+        for ep in d_ir.get("tunnels") or []:
+            if ep.get("protocol") == proto and int(ep.get("id") or 0) == iran_tid:
+                ir_ep = {**ep, **ir_ep}
+                break
+        d_kh = discover_node_tunnels(kharej_nid, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner)
+        for ep in d_kh.get("tunnels") or []:
+            if ep.get("protocol") == proto and int(ep.get("id") or 0) == kharej_tid:
+                kh_ep = {**ep, **kh_ep}
+                break
+
+    def _pick(*vals: Any) -> Any:
+        for v in vals:
+            if v not in (None, ""):
+                return v
+        return None
+
+    local_tun = str(_pick(ir_meta.get("local_tun"), ir_ep.get("local_tun"), "") or "")
+    subnet_prefix = str(
+        _pick(
+            (mrec or {}).get("subnet_prefix"),
+            ".".join(local_tun.split("/")[0].split(".")[:3]) if local_tun.count(".") >= 2 else "",
+            ir_ep.get("subnet_prefix"),
+            kh_ep.get("subnet_prefix"),
+        ) or ""
+    )
+    if not subnet_prefix:
+        return False, "Could not determine existing tunnel subnet_prefix for safe rebuild.", {}
+
+    ir_ips = (ir_node.get("profile") or {}).get("wan_ips") or []
+    kh_ips = (kh_node.get("profile") or {}).get("wan_ips") or []
+    iran_pub = str(_pick(ir_meta.get("local_real"), ir_ep.get("local_real"), kh_meta.get("remote_real"), ir_node.get("host"), ir_ips[0] if ir_ips else "") or "")
+    kharej_pub = str(_pick(kh_meta.get("local_real"), kh_ep.get("local_real"), ir_meta.get("remote_real"), kh_node.get("host"), kh_ips[0] if kh_ips else "") or "")
+
+    meta = TUNNEL_PROTOCOLS[proto]
+    raw_cfg: Dict[str, Any] = {
+        "protocol": proto,
+        "iran_node_id": iran_nid,
+        "kharej_node_id": kharej_nid,
+        "tunnel_id": iran_tid,
+        "label": str(_pick((mrec or {}).get("label"), payload.get("label"), f"{meta['name']} #{iran_tid}")),
+        "subnet_prefix": subnet_prefix,
+        "mtu": _pick(overrides.get("mtu"), (mrec or {}).get("mtu"), ir_meta.get("mtu"), ir_ep.get("mtu"), meta["default_mtu"]),
+        "port": _pick(overrides.get("port"), (mrec or {}).get("port"), ir_meta.get("port"), ir_ep.get("port"), meta["default_port"]),
+        "iran_public_ip": iran_pub,
+        "kharej_public_ip": kharej_pub,
+        "iran_wan_iface": str(_pick(ir_meta.get("wan_iface"), (ir_node.get("profile") or {}).get("wan_iface"), "") or ""),
+        "kharej_wan_iface": str(_pick(kh_meta.get("wan_iface"), (kh_node.get("profile") or {}).get("wan_iface"), "") or ""),
+    }
+
+    if proto == "gre_fou":
+        raw_cfg["gre_key"] = _pick(ir_meta.get("gre_key"), kh_meta.get("gre_key"), ir_ep.get("gre_key"), (mrec or {}).get("gre_key"), iran_tid)
+    if proto in ("gre_fou", "ipip_fou"):
+        raw_cfg["local_spoof"] = str(_pick(ir_meta.get("local_spoof"), ir_ep.get("local_spoof"), "") or "")
+        raw_cfg["remote_spoof"] = str(_pick(ir_meta.get("remote_spoof"), ir_ep.get("remote_spoof"), "") or "")
+    elif proto == "esp_direct":
+        old_encap = str(_pick(ir_meta.get("encap"), ir_ep.get("encap"), (mrec or {}).get("encap"), "no") or "no").lower()
+        new_encap = str(_pick(overrides.get("encap"), old_encap) or "no").lower()
+        raw_cfg["mode"] = str(_pick(ir_meta.get("mode"), ir_ep.get("mode"), "xforwarder") or "xforwarder")
+        raw_cfg["encap"] = new_encap
+        raw_cfg["psk"] = str(_pick(ir_meta.get("psk"), kh_meta.get("psk"), secrets.token_hex(32)))
+
+        if "local_port" in overrides:
+            raw_cfg["local_port"] = overrides["local_port"]
+        elif new_encap == "yes" and old_encap == "yes":
+            lp_val = _pick(ir_meta.get("local_port"), ir_ep.get("local_port"), (mrec or {}).get("local_port"))
+            if lp_val:
+                raw_cfg["local_port"] = lp_val
+
+        if "remote_port" in overrides:
+            raw_cfg["remote_port"] = overrides["remote_port"]
+        raw_cfg["auto_probe_ports"] = bool(overrides.get("auto_probe_ports", "remote_port" not in overrides))
+    elif proto == "tcp_tun":
+        raw_cfg["streams"] = _pick(ir_meta.get("streams"), kh_meta.get("streams"), ir_ep.get("streams"), 6)
+        raw_cfg["race"] = _pick(ir_meta.get("race"), kh_meta.get("race"), ir_ep.get("race"), 2)
+        raw_cfg["race_small"] = _pick(ir_meta.get("race_small"), kh_meta.get("race_small"), ir_ep.get("race_small"), 3)
+        raw_cfg["psk"] = str(_pick(ir_meta.get("psk"), kh_meta.get("psk"), f"xfwd-{secrets.token_hex(8)}"))
+
+    return validate_create_tunnel_payload(raw_cfg)
+
+
+def _execute_rebuild_tunnel(
+    payload: Dict[str, Any],
+    spec: Dict[str, Any],
+    local_dir: str,
+    *,
+    job_id: Optional[str] = None,
+    nodes_path_override: Optional[str] = None,
+    tunnels_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+    port_prober: Optional[Callable[..., Optional[int]]] = None,
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """Atomically tears down both tunnel endpoints and redeploys from scratch with preserved/updated settings."""
+    proto = spec["protocol"]
+    targets = spec["targets"]
+    pair_id = spec["pair_id"]
+    if len(targets) < 2:
+        return False, "Rebuild requires both Iran and Kharej tunnel endpoints to be registered and paired.", {}
+
+    if job_id:
+        _update_job(job_id, step="inspect", log="Inspecting live tunnel parameters across both endpoints...")
+    ok_cfg, err_cfg, clean_cfg = _collect_rebuild_cfg(
+        payload, targets, proto, pair_id, spec.get("overrides", {}),
+        nodes_path_override=nodes_path_override, tunnels_path_override=tunnels_path_override,
+        ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+    if not ok_cfg:
+        return False, err_cfg, {}
+
+    if job_id:
+        _update_job(job_id, step="teardown", log="Removing previous tunnel instance from Iran and Kharej...")
+    un_errs, _ = _run_tunnel_targets(
+        targets, proto, "uninstall", local_dir,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+    )
+    if un_errs:
+        return False, f"Failed to clean up existing tunnel before rebuild: {'; '.join(un_errs)}", {}
+
+    if pair_id:
+        with _TUNNELS_LOCK:
+            managed = [m for m in load_managed_tunnels(tunnels_path_override) if m.get("pair_id") != pair_id]
+            save_managed_tunnels(managed, tunnels_path_override)
+
+    return deploy_tunnel_pair_sync(
+        clean_cfg,
+        job_id=job_id,
+        nodes_path_override=nodes_path_override,
+        tunnels_path_override=tunnels_path_override,
+        ssh_dir_override=ssh_dir_override,
+        runner=runner,
+        port_prober=port_prober,
+    )
+
+
 def _parse_tunnel_action_spec(payload: Any) -> Tuple[bool, str, Dict[str, Any]]:
     """Validates and normalizes a tunnel lifecycle action payload."""
     if not isinstance(payload, dict):
         return False, "Payload must be a JSON object", {}
     action = str(payload.get("action", "") or "").strip().lower()
-    if action not in ("start", "stop", "restart", "optimize", "upgrade", "delete", "uninstall"):
+    if action not in ("start", "stop", "restart", "optimize", "upgrade", "rebuild", "recreate", "delete", "uninstall"):
         return False, f"Unsupported tunnel action '{action}'", {}
-    cli_action = "uninstall" if action == "delete" else ("optimize" if action == "upgrade" else action)
+    cli_action = (
+        "uninstall" if action == "delete"
+        else ("optimize" if action == "upgrade" else ("rebuild" if action == "recreate" else action))
+    )
 
     proto = str(payload.get("protocol", "") or "").strip()
     if proto not in TUNNEL_PROTOCOLS:
@@ -746,12 +1263,33 @@ def _parse_tunnel_action_spec(payload: Any) -> Tuple[bool, str, Dict[str, Any]]:
     if not targets:
         return False, "At least one tunnel endpoint is required", {}
 
+    overrides: Dict[str, Any] = {}
+    if cli_action == "rebuild":
+        if len(targets) < 2:
+            return False, "Rebuild requires both Iran and Kharej tunnel endpoints to be registered and paired.", {}
+        if payload.get("encap") not in (None, ""):
+            ev = payload.get("encap")
+            if isinstance(ev, bool) or str(ev).strip().lower() not in ("yes", "no"):
+                return False, "Rebuild encap override must be 'yes' or 'no'", {}
+            overrides["encap"] = str(ev).strip().lower()
+        for ik in ("mtu", "port", "local_port", "remote_port"):
+            if payload.get(ik) not in (None, ""):
+                if isinstance(payload.get(ik), bool):
+                    return False, f"Rebuild {ik} override must be an integer", {}
+                try:
+                    overrides[ik] = int(payload[ik])
+                except (TypeError, ValueError):
+                    return False, f"Rebuild {ik} override must be an integer", {}
+        if "auto_probe_ports" in payload:
+            overrides["auto_probe_ports"] = bool(payload.get("auto_probe_ports"))
+
     return True, "", {
         "action": action,
         "cli_action": cli_action,
         "protocol": proto,
         "targets": targets,
         "pair_id": str(payload.get("pair_id", "") or "").strip(),
+        "overrides": overrides,
     }
 
 
@@ -1147,12 +1685,14 @@ def _maybe_auto_switch_esp_encap(
 def execute_tunnel_action(
     payload: Dict[str, Any],
     *,
+    job_id: Optional[str] = None,
     nodes_path_override: Optional[str] = None,
     tunnels_path_override: Optional[str] = None,
     ssh_dir_override: Optional[str] = None,
     runner: Optional[Callable] = None,
+    port_prober: Optional[Callable[..., Optional[int]]] = None,
 ) -> Tuple[bool, str, Dict[str, Any]]:
-    """Executes start, stop, restart, optimize/upgrade, or delete on one or both tunnel endpoints."""
+    """Executes start, stop, restart, rebuild/recreate, optimize/upgrade, or delete on tunnel endpoints."""
     ok_spec, err_spec, spec = _parse_tunnel_action_spec(payload)
     if not ok_spec:
         return False, err_spec, {}
@@ -1169,6 +1709,19 @@ def execute_tunnel_action(
     if not ok_dir:
         return False, local_dir_or_err, {}
     local_dir = local_dir_or_err
+
+    if cli_action == "rebuild":
+        return _execute_rebuild_tunnel(
+            payload,
+            spec,
+            local_dir,
+            job_id=job_id,
+            nodes_path_override=nodes_path_override,
+            tunnels_path_override=tunnels_path_override,
+            ssh_dir_override=ssh_dir_override,
+            runner=runner,
+            port_prober=port_prober,
+        )
 
     aligned_port: Optional[int] = None
     port_note: Optional[str] = None
@@ -1294,6 +1847,7 @@ def start_tunnel_action_job(
         try:
             ok_act, err_act, act_res = execute_tunnel_action(
                 raw_payload,
+                job_id=job_id,
                 nodes_path_override=nodes_path_override,
                 tunnels_path_override=tunnels_path_override,
                 ssh_dir_override=ssh_dir_override,

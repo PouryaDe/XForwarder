@@ -646,7 +646,7 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
                 "get": {"tags": ["Tunnels"], "summary": "Poll live step-by-step tunnel deployment progress (read scope)", "responses": {"200": {"description": "Job status"}}},
             },
             "/api/tunnels/action": {
-                "post": {"tags": ["Tunnels"], "summary": "Start, stop, restart, optimize/upgrade, or delete tunnel endpoints (write scope)", "responses": {"200": {"description": "Action completed"}}},
+                "post": {"tags": ["Tunnels"], "summary": "Start, stop, restart, rebuild/recreate, optimize/upgrade, or delete tunnel endpoints (write scope)", "responses": {"200": {"description": "Action completed"}}},
             },
             "/api/tunnels/test": {
                 "post": {"tags": ["Tunnels"], "summary": "Run control-plane, ICMP latency/loss, and PMTU fragmentation diagnostics (write scope)", "responses": {"200": {"description": "Diagnostic report"}}},

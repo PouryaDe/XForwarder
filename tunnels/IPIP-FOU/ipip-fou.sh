@@ -3056,6 +3056,7 @@ cli_ipip_install() {
     create_keepalive_service "$tid" "$REMOTE_TUN" "yes"
     generate_watchdog "$wd_script"
     create_watchdog_timer "$tid" "$wd_script" "yes"
+    apply_live_nic_tuning "${IF_WAN}" "${TUN_IF}"
     return 0
 }
 

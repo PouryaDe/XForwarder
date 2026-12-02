@@ -472,7 +472,11 @@ function renderInspector(layout) {
                 <span class="n8n-insp-sep">&rarr;</span>
                 <span>${escapeHtml(khLabel)} (${escapeHtml(khEndpointMeta)})</span>
                 <span class="n8n-insp-pill">MTU ${escapeHtml(String(tun.mtu || "--"))}</span>
-                ${tun.port ? `<span class="n8n-insp-pill">Port ${escapeHtml(String(tun.port))}</span>` : ""}
+                ${tun.protocol === "esp_direct"
+                    ? (tun.encap === "yes" && tun.local_port && tun.remote_port
+                        ? `<span class="n8n-insp-pill">ESP-UDP ${escapeHtml(String(tun.local_port))}&harr;${escapeHtml(String(tun.remote_port))}</span>`
+                        : `<span class="n8n-insp-pill">ESP Proto 50</span>`)
+                    : (tun.port ? `<span class="n8n-insp-pill">Port ${escapeHtml(String(tun.port))}</span>` : "")}
             </div>
         </div>
         <div class="n8n-insp-actions">
@@ -480,7 +484,7 @@ function renderInspector(layout) {
             <button type="button" class="btn btn-primary btn-xs" data-act="test-tunnel" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_test", {}, "Test Tunnel"))}</span></button>
             ${ir ? `<button type="button" class="btn btn-secondary btn-xs" data-act="use-rule" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_use_rule", {}, "Use in Port Rule"))}</span></button>` : ""}
             <button type="button" class="btn btn-ghost-subtle btn-xs" data-act="tunnel-op" data-op="restart" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_restart", {}, "Restart"))}</span></button>
-            <button type="button" class="btn btn-ghost-subtle btn-xs" data-act="tunnel-op" data-op="optimize" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_optimize", {}, "Optimize"))}</span></button>
+            <button type="button" class="btn btn-ghost-subtle btn-xs" data-act="rebuild-tunnel" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_rebuild", {}, "Rebuild"))}</span></button>
             <button type="button" class="btn btn-danger-soft btn-xs" data-act="tunnel-op" data-op="delete" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_delete", {}, "Delete"))}</span></button>
         </div>`;
         return;
@@ -808,6 +812,7 @@ export function initTunnelsCanvas(handlers) {
         const nodeId = btn.getAttribute("data-node-id") || "";
         if (act === "test-tunnel" && idx >= 0) actionHandlers.onTestTunnel?.(idx);
         if (act === "use-rule" && idx >= 0) actionHandlers.onUseTunnelRule?.(idx);
+        if (act === "rebuild-tunnel" && idx >= 0) actionHandlers.onRebuildTunnel?.(idx);
         if (act === "tunnel-op" && idx >= 0) actionHandlers.onTunnelAction?.(idx, btn.getAttribute("data-op"));
         if (act === "refresh-node" && nodeId) actionHandlers.onRefreshNode?.(nodeId);
         if (act === "edit-node" && nodeId) actionHandlers.onEditNode?.(nodeId);

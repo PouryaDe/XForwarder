@@ -23,6 +23,8 @@ let inFlightTunnelsPromise = null;
 let hasCompletedTunnelsLoad = false;
 let wizardProto = "ipip_fou";
 let wizardJobPollTimer = null;
+let rebuildJobPollTimer = null;
+let rebuildTargetIdx = -1;
 let editingNodeId = null;
 let recRequestSeq = 0;
 const pendingTunnelActions = new Set();
@@ -492,7 +494,14 @@ function renderTunnelsGrid(tunnelEntries = getTunnelEntriesSorted()) {
             ? t("tunnels.src_panel", {}, "Panel")
             : t("tunnels.src_discovered", {}, "Discovered");
         const protoName = PROTOCOL_META[tun.protocol]?.transport || "";
-        const portBadge = tun.port && tun.protocol !== "esp_direct" ? `${protoName}:${tun.port}` : protoName;
+        let portBadge = tun.port && tun.protocol !== "esp_direct" ? `${protoName}:${tun.port}` : protoName;
+        if (tun.protocol === "esp_direct") {
+            const lp = tun.local_port || ir?.local_port;
+            const rp = tun.remote_port || ir?.remote_port;
+            portBadge = tun.encap === "yes"
+                ? (lp && rp ? `ESP-UDP ${lp}↔${rp}` : "ESP-UDP")
+                : "ESP · Proto 50";
+        }
         const rawLabel = String(tun.label || "").trim();
         const protoDisplay = tun.protocol_name || tun.protocol;
         const shortId = ir?.id || kh?.id || "";
@@ -558,7 +567,7 @@ function renderTunnelsGrid(tunnelEntries = getTunnelEntriesSorted()) {
                 </div>
                 <div class="tunnel-actions-secondary">
                     <button type="button" class="btn btn-ghost-subtle btn-xs" onclick="window.triggerTunnelAction(${idx}, 'restart')">${escapeHtml(t("tunnels.btn_restart", {}, "Restart"))}</button>
-                    <button type="button" class="btn btn-ghost-subtle btn-xs" onclick="window.triggerTunnelAction(${idx}, 'optimize')">${escapeHtml(t("tunnels.btn_optimize", {}, "Optimize"))}</button>
+                    <button type="button" class="btn btn-ghost-subtle btn-xs" onclick="window.openRebuildTunnelModal(${idx})">${escapeHtml(t("tunnels.btn_rebuild", {}, "Rebuild"))}</button>
                     <button type="button" class="btn btn-danger-soft btn-xs" onclick="window.triggerTunnelAction(${idx}, 'delete')">${escapeHtml(t("tunnels.btn_delete", {}, "Delete"))}</button>
                 </div>
             </div>
@@ -935,6 +944,13 @@ export function closeTunnelWizardModal() {
     document.getElementById("tunnelWizardModal")?.classList.remove("show");
 }
 
+export function syncWizardEspEncapVisibility() {
+    const isEsp = wizardProto === "esp_direct";
+    const encapVal = document.getElementById("wizEspEncap")?.value || "no";
+    const portsGroup = document.getElementById("wizEspPortsGroup");
+    if (portsGroup) portsGroup.style.display = (isEsp && encapVal === "yes") ? "grid" : "none";
+}
+
 export function selectWizardProtocol(proto) {
     if (!PROTOCOL_META[proto]) return;
     wizardProto = proto;
@@ -949,7 +965,9 @@ export function selectWizardProtocol(proto) {
     document.getElementById("wizPortGroup").style.display = isEsp ? "none" : "block";
     document.getElementById("wizGreKeyGroup").style.display = isGre ? "block" : "none";
     document.getElementById("wizSpoofGroup").style.display = isFou ? "grid" : "none";
+    document.getElementById("wizEspEncapGroup").style.display = isEsp ? "block" : "none";
     document.getElementById("wizEspModeGroup").style.display = isEsp ? "block" : "none";
+    syncWizardEspEncapVisibility();
     document.getElementById("wizTcpTunGroup").style.display = isTcp ? "grid" : "none";
     document.getElementById("wizPskGroup").style.display = (isEsp || isTcp) ? "block" : "none";
     refreshTunnelRecommendation();
@@ -993,6 +1011,16 @@ async function refreshTunnelRecommendation() {
         if (rec.gre_key) document.getElementById("wizGreKey").value = String(rec.gre_key);
         if (rec.psk) document.getElementById("wizPsk").value = rec.psk;
         if (rec.mode) document.getElementById("wizEspMode").value = rec.mode;
+        if (wizardProto === "esp_direct") {
+            const encEl = document.getElementById("wizEspEncap");
+            if (encEl) encEl.value = rec.encap === "yes" ? "yes" : "no";
+            const lpEl = document.getElementById("wizEspLocalPort");
+            const rpEl = document.getElementById("wizEspRemotePort");
+            if (lpEl) lpEl.value = "";
+            if (rpEl) rpEl.value = "";
+            if (lpEl && rec.local_port) lpEl.placeholder = String(rec.local_port);
+            syncWizardEspEncapVisibility();
+        }
         if (rec.streams) document.getElementById("wizStreams").value = String(rec.streams);
         if (rec.race) document.getElementById("wizRace").value = String(rec.race);
         if (rec.race_small) document.getElementById("wizRaceSmall").value = String(rec.race_small);
@@ -1057,6 +1085,15 @@ async function handleDeployTunnelSubmit(e) {
         race: parseInt(document.getElementById("wizRace")?.value || "2", 10),
         race_small: parseInt(document.getElementById("wizRaceSmall")?.value || "3", 10),
     };
+    if (wizardProto === "esp_direct") {
+        payload.encap = document.getElementById("wizEspEncap")?.value || "no";
+        if (payload.encap === "yes") {
+            const lp = parseInt(document.getElementById("wizEspLocalPort")?.value || "0", 10);
+            const rp = parseInt(document.getElementById("wizEspRemotePort")?.value || "0", 10);
+            if (lp >= 1 && lp <= 65535) payload.local_port = lp;
+            if (rp >= 1 && rp <= 65535) payload.remote_port = rp;
+        }
+    }
 
     const deployBtn = document.getElementById("btnWizDeploy");
     const cancelBtn = document.getElementById("btnCancelTunnelWizard");
@@ -1100,12 +1137,13 @@ async function handleDeployTunnelSubmit(e) {
     }
 }
 
-async function pollTunnelDeploymentJob(jobId, prevTunnelKeys = null) {
-    const modal = document.getElementById("tunnelWizardModal");
+async function pollModalJobProgress(opts) {
+    const { jobId, modalId, stepElId, logElId, doneBtnId, timerSetter, prevTunnelKeys = null, runningLabel = null } = opts;
+    const modal = document.getElementById(modalId);
     if (modal && !modal.classList.contains("show")) return;
-    const stepEl = document.getElementById("wizJobStep");
-    const logEl = document.getElementById("wizJobLogs");
-    const doneBtn = document.getElementById("btnWizDone");
+    const stepEl = document.getElementById(stepElId);
+    const logEl = document.getElementById(logElId);
+    const doneBtn = document.getElementById(doneBtnId);
 
     try {
         const res = await fetch(`${API_BASE}/tunnels/jobs/${encodeURIComponent(jobId)}`);
@@ -1115,9 +1153,10 @@ async function pollTunnelDeploymentJob(jobId, prevTunnelKeys = null) {
         const job = data.job;
 
         if (stepEl) {
+            const runTxt = runningLabel || t("tunnels.job_running", {}, "Deploying");
             const stepText = job.status === "succeeded"
                 ? t("tunnels.job_done", {}, "Tunnel Pair Active & Verified")
-                : (job.status === "failed" ? `${t("tunnels.job_failed", {}, "Deployment Failed")}: ${job.error}` : `${t("tunnels.job_running", {}, "Deploying")}: ${job.step}`);
+                : (job.status === "failed" ? `${t("tunnels.job_failed", {}, "Deployment Failed")}: ${job.error}` : `${runTxt}: ${job.step}`);
             stepEl.className = `wiz-job-status ${job.status === "succeeded" ? "is-ok" : (job.status === "failed" ? "is-err" : "is-run")}`;
             stepEl.innerHTML = job.status === "running"
                 ? `<span class="btn-spinner wiz-step-spinner"></span><span>${escapeHtml(stepText)}</span>`
@@ -1129,7 +1168,8 @@ async function pollTunnelDeploymentJob(jobId, prevTunnelKeys = null) {
         }
 
         if (job.status === "running") {
-            wizardJobPollTimer = setTimeout(() => pollTunnelDeploymentJob(jobId, prevTunnelKeys), 900);
+            const tid = setTimeout(() => pollModalJobProgress(opts), 850);
+            if (typeof timerSetter === "function") timerSetter(tid);
         } else {
             if (doneBtn) doneBtn.style.display = "inline-flex";
             await loadTunnelsWorkspace(false, { prevTunnelKeys, force: true });
@@ -1140,6 +1180,163 @@ async function pollTunnelDeploymentJob(jobId, prevTunnelKeys = null) {
             stepEl.className = "wiz-job-status is-err";
         }
         if (doneBtn) doneBtn.style.display = "inline-flex";
+    }
+}
+
+function pollTunnelDeploymentJob(jobId, prevTunnelKeys = null) {
+    return pollModalJobProgress({
+        jobId,
+        modalId: "tunnelWizardModal",
+        stepElId: "wizJobStep",
+        logElId: "wizJobLogs",
+        doneBtnId: "btnWizDone",
+        timerSetter: tid => { wizardJobPollTimer = tid; },
+        prevTunnelKeys,
+    });
+}
+
+function syncRebuildEspEncapVisibility() {
+    const encapGroup = document.getElementById("rebEspEncapGroup");
+    const isEsp = encapGroup && encapGroup.style.display !== "none";
+    const encapVal = document.getElementById("rebEncap")?.value || "no";
+    const portsGroup = document.getElementById("rebEspPortsGroup");
+    const portGroup = document.getElementById("rebPortGroup");
+    if (portsGroup) portsGroup.style.display = (isEsp && encapVal === "yes") ? "grid" : "none";
+    if (portGroup && isEsp) portGroup.style.display = encapVal === "yes" ? "none" : "block";
+}
+
+export function closeRebuildTunnelModal() {
+    if (rebuildJobPollTimer) {
+        clearTimeout(rebuildJobPollTimer);
+        rebuildJobPollTimer = null;
+    }
+    rebuildTargetIdx = -1;
+    document.getElementById("rebuildTunnelModal")?.classList.remove("show");
+}
+
+export function openRebuildTunnelModal(idx) {
+    const tun = cachedTunnels[idx];
+    const modal = document.getElementById("rebuildTunnelModal");
+    if (!tun || !modal) return;
+    if (pendingTunnelActions.has(getTunnelPairKey(tun, idx))) return;
+    rebuildTargetIdx = idx;
+
+    const ir = tun.iran;
+    const kh = tun.kharej;
+    const isPaired = Boolean(ir && kh);
+    const isEsp = tun.protocol === "esp_direct";
+
+    document.getElementById("rebFormPane").style.display = "block";
+    document.getElementById("rebProgressPane").style.display = "none";
+    const errBox = document.getElementById("rebErrorBox");
+    if (errBox) {
+        errBox.style.display = isPaired ? "none" : "block";
+        errBox.textContent = isPaired ? "" : t("tunnels.reb_unpaired_warn", {}, "Rebuild requires both Iran and Kharej servers to be registered and paired.");
+    }
+
+    const summaryEl = document.getElementById("rebSummaryBox");
+    if (summaryEl) {
+        const irName = ir ? (getNodeById(ir.node_id)?.label || ir.node_id) : "--";
+        const khName = kh ? (getNodeById(kh.node_id)?.label || kh.node_id) : "--";
+        summaryEl.textContent = `${tun.protocol_name || tun.protocol} #${ir?.id || kh?.id || "?"} · ${irName} ↔ ${khName} (${tun.subnet_prefix ? `${tun.subnet_prefix}.0/30` : "--"})`;
+    }
+
+    document.getElementById("rebMtu").value = String(tun.mtu || 1400);
+    document.getElementById("rebPort").value = String(tun.port || 4501);
+    document.getElementById("rebPortGroup").style.display = isEsp ? "none" : (tun.port ? "block" : "none");
+    document.getElementById("rebEspEncapGroup").style.display = isEsp ? "block" : "none";
+
+    if (isEsp) {
+        const curEncap = (tun.encap || ir?.encap) === "yes" ? "yes" : "no";
+        document.getElementById("rebEncap").value = curEncap;
+        document.getElementById("rebLocalPort").value = curEncap === "yes" && (tun.local_port || ir?.local_port) ? String(tun.local_port || ir?.local_port) : "";
+        document.getElementById("rebRemotePort").value = "";
+        syncRebuildEspEncapVisibility();
+    } else {
+        document.getElementById("rebEspPortsGroup").style.display = "none";
+    }
+
+    const submitBtn = document.getElementById("btnConfirmRebuildTunnel");
+    if (submitBtn) submitBtn.disabled = !isPaired;
+    modal.classList.add("show");
+}
+
+async function handleRebuildTunnelSubmit(e) {
+    e.preventDefault();
+    const tun = cachedTunnels[rebuildTargetIdx];
+    const errBox = document.getElementById("rebErrorBox");
+    if (!tun || !tun.iran || !tun.kharej) return;
+    if (errBox) errBox.style.display = "none";
+
+    const payload = {
+        action: "rebuild",
+        async: true,
+        pair_id: tun.pair_id,
+        protocol: tun.protocol,
+        iran: { node_id: tun.iran.node_id, id: tun.iran.id },
+        kharej: { node_id: tun.kharej.node_id, id: tun.kharej.id },
+    };
+    const mtuVal = parseInt(document.getElementById("rebMtu")?.value || "0", 10);
+    if (mtuVal >= 1200 && mtuVal <= 1472) payload.mtu = mtuVal;
+    const portVal = parseInt(document.getElementById("rebPort")?.value || "0", 10);
+    if (portVal >= 1 && portVal <= 65535 && (tun.protocol !== "esp_direct" || document.getElementById("rebEncap")?.value !== "yes")) {
+        payload.port = portVal;
+    }
+    if (tun.protocol === "esp_direct") {
+        payload.encap = document.getElementById("rebEncap")?.value || "no";
+        if (payload.encap === "yes") {
+            const lp = parseInt(document.getElementById("rebLocalPort")?.value || "0", 10);
+            const rp = parseInt(document.getElementById("rebRemotePort")?.value || "0", 10);
+            if (lp >= 1 && lp <= 65535) payload.local_port = lp;
+            if (rp >= 1 && rp <= 65535) payload.remote_port = rp;
+        }
+    }
+
+    const submitBtn = document.getElementById("btnConfirmRebuildTunnel");
+    const cancelBtn = document.getElementById("btnCancelRebuildTunnel");
+    setButtonBusy(submitBtn, true, t("tunnels.rebuilding_btn", {}, "Rebuilding..."));
+    setModalLoading("rebuildTunnelModal", true);
+    if (cancelBtn) cancelBtn.disabled = true;
+
+    try {
+        const res = await fetch(`${API_BASE}/tunnels/action`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        });
+        const data = await parseJsonSafe(res);
+        if (!res.ok || !data.ok) {
+            throw new Error(data.error || "Failed to start tunnel rebuild");
+        }
+        document.getElementById("rebFormPane").style.display = "none";
+        document.getElementById("rebProgressPane").style.display = "block";
+        document.getElementById("btnRebDone").style.display = "none";
+        const stepEl = document.getElementById("rebJobStep");
+        if (stepEl) {
+            stepEl.className = "wiz-job-status is-run";
+            stepEl.innerHTML = `<span class="btn-spinner wiz-step-spinner"></span><span>${escapeHtml(t("tunnels.rebuilding_btn", {}, "Rebuilding..."))}</span>`;
+        }
+        const logEl = document.getElementById("rebJobLogs");
+        if (logEl) logEl.innerHTML = "";
+        pollModalJobProgress({
+            jobId: data.job_id,
+            modalId: "rebuildTunnelModal",
+            stepElId: "rebJobStep",
+            logElId: "rebJobLogs",
+            doneBtnId: "btnRebDone",
+            timerSetter: tid => { rebuildJobPollTimer = tid; },
+            runningLabel: t("tunnels.rebuilding_btn", {}, "Rebuilding"),
+        });
+    } catch (err) {
+        if (errBox) {
+            errBox.textContent = err.message;
+            errBox.style.display = "block";
+        }
+    } finally {
+        setModalLoading("rebuildTunnelModal", false);
+        setButtonBusy(submitBtn, false);
+        if (submitBtn) submitBtn.textContent = t("tunnels.reb_btn", {}, "Rebuild Tunnel");
+        if (cancelBtn) cancelBtn.disabled = false;
     }
 }
 
@@ -1334,6 +1531,7 @@ export function initTunnelsSection() {
         onDeleteNode: nodeId => deleteNodeItem(nodeId),
         onTestTunnel: idx => runTunnelTest(idx),
         onUseTunnelRule: idx => useTunnelInPortRule(idx),
+        onRebuildTunnel: idx => openRebuildTunnelModal(idx),
         onTunnelAction: (idx, op) => triggerTunnelAction(idx, op),
         onRetryLoad: () => loadTunnelsWorkspace(true),
     });
@@ -1348,8 +1546,15 @@ export function initTunnelsSection() {
     document.getElementById("btnCancelTunnelWizard")?.addEventListener("click", closeTunnelWizardModal);
     document.getElementById("btnWizDone")?.addEventListener("click", closeTunnelWizardModal);
     document.getElementById("tunnelWizardForm")?.addEventListener("submit", handleDeployTunnelSubmit);
+    document.getElementById("wizEspEncap")?.addEventListener("change", syncWizardEspEncapVisibility);
     document.getElementById("wizIranNode")?.addEventListener("change", refreshTunnelRecommendation);
     document.getElementById("wizKharejNode")?.addEventListener("change", refreshTunnelRecommendation);
+
+    document.getElementById("btnCloseRebuildTunnel")?.addEventListener("click", closeRebuildTunnelModal);
+    document.getElementById("btnCancelRebuildTunnel")?.addEventListener("click", closeRebuildTunnelModal);
+    document.getElementById("btnRebDone")?.addEventListener("click", closeRebuildTunnelModal);
+    document.getElementById("rebEncap")?.addEventListener("change", syncRebuildEspEncapVisibility);
+    document.getElementById("rebuildTunnelForm")?.addEventListener("submit", handleRebuildTunnelSubmit);
 
     document.querySelectorAll(".wiz-proto-card").forEach(card => {
         card.addEventListener("click", () => selectWizardProtocol(card.getAttribute("data-proto")));

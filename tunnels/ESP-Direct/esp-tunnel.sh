@@ -1,12 +1,12 @@
 #!/bin/bash
 
 # ╔════════════════════════════════════════════════════════════════╗
-# ║  ESP (IPSEC XFRM) TUNNEL & DIRECT-RETURN MANAGER v1.1.6        ║
-# ║  Route-Based XFRM (espN) + IKEv2/strongSwan + Raw ESP (Proto50)║
+# ║  ESP (IPSEC XFRM) TUNNEL & DIRECT-RETURN MANAGER v1.1.7        ║
+# ║  Route-Based XFRM (espN) + IKEv2/strongSwan + Raw/UDP-Asym ESP ║
 # ║  Supports XForwarder DSR (SYN-ACK/Direct) & Standalone Relay   ║
 # ╚════════════════════════════════════════════════════════════════╝
 
-VERSION="1.1.6"
+VERSION="1.1.7"
 DEFAULT_IKE_PORT="4501"
 
 # ─── Colors ───────────────────────────────────────────────────────
@@ -616,21 +616,97 @@ read_charon_configured_port() {
     echo "500"
 }
 
+read_charon_configured_nat_t_port() {
+    local f="" p="" cport=""
+    for f in "${STRONGSWAN_DIR}/xmanager-esp-port.conf" "${STRONGSWAN_DIR}/xmanager-esp.conf"; do
+        [ -f "$f" ] || continue
+        p=$(grep -E '^[[:space:]]*port_nat_t[[:space:]]*=' "$f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//; s/[[:space:]]+#.*$//' | tr -d '\r\n[:space:]')
+        if [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -ge 1 ] && [ "$p" -le 65535 ]; then
+            echo "$p"
+            return 0
+        fi
+    done
+    cport=$(read_charon_configured_port)
+    calc_nat_t_port "$cport"
+}
+
+resolve_esp_ports() {
+    local tid="$1" role="$2" encap_mode="$3" ike_port="$4" req_local="${5:-}" req_remote="${6:-}"
+    [[ "$ike_port" =~ ^[0-9]+$ ]] && [ "$ike_port" -ge 1 ] && [ "$ike_port" -le 65535 ] || ike_port="${DEFAULT_IKE_PORT}"
+    local base_nat_t
+    base_nat_t=$(calc_nat_t_port "$ike_port")
+    local def_kh_port=$((45100 + tid))
+    [ "$def_kh_port" -gt 65535 ] && def_kh_port=45200
+
+    if [ "$encap_mode" = "yes" ]; then
+        if [ "$role" = "iran" ]; then
+            RESOLVED_LOCAL_PORT="${req_local:-$base_nat_t}"
+            [[ "$RESOLVED_LOCAL_PORT" =~ ^[0-9]+$ ]] && [ "$RESOLVED_LOCAL_PORT" -ge 1 ] && [ "$RESOLVED_LOCAL_PORT" -le 65535 ] || RESOLVED_LOCAL_PORT="$base_nat_t"
+            if [ -n "$req_remote" ] && [[ "$req_remote" =~ ^[0-9]+$ ]] && [ "$req_remote" -ge 1 ] && [ "$req_remote" -le 65535 ]; then
+                RESOLVED_REMOTE_PORT="$req_remote"
+            else
+                RESOLVED_REMOTE_PORT="$def_kh_port"
+                [ "$RESOLVED_REMOTE_PORT" = "$RESOLVED_LOCAL_PORT" ] && RESOLVED_REMOTE_PORT=$((def_kh_port + 100))
+            fi
+            if [ "$RESOLVED_LOCAL_PORT" -eq 4500 ] 2>/dev/null; then
+                RESOLVED_IKE_PORT="500"
+            elif [ "$RESOLVED_LOCAL_PORT" -eq "$base_nat_t" ] 2>/dev/null; then
+                RESOLVED_IKE_PORT="$ike_port"
+            elif [ "$RESOLVED_LOCAL_PORT" -gt 1 ] 2>/dev/null; then
+                RESOLVED_IKE_PORT=$((RESOLVED_LOCAL_PORT - 1))
+            else
+                RESOLVED_IKE_PORT="$ike_port"
+            fi
+            RESOLVED_NAT_T_PORT="$RESOLVED_LOCAL_PORT"
+        else
+            if [ -n "$req_local" ] && [[ "$req_local" =~ ^[0-9]+$ ]] && [ "$req_local" -ge 1 ] && [ "$req_local" -le 65535 ]; then
+                RESOLVED_LOCAL_PORT="$req_local"
+            else
+                RESOLVED_LOCAL_PORT="$def_kh_port"
+                [ "$RESOLVED_LOCAL_PORT" = "4502" ] && RESOLVED_LOCAL_PORT=$((def_kh_port + 100))
+            fi
+            if [ -n "$req_remote" ] && [[ "$req_remote" =~ ^[0-9]+$ ]] && [ "$req_remote" -ge 1 ] && [ "$req_remote" -le 65535 ]; then
+                RESOLVED_REMOTE_PORT="$req_remote"
+            else
+                RESOLVED_REMOTE_PORT="4502"
+            fi
+            if [ "$RESOLVED_LOCAL_PORT" -eq 4500 ] 2>/dev/null; then
+                RESOLVED_IKE_PORT="500"
+            elif [ "$RESOLVED_LOCAL_PORT" -eq "$base_nat_t" ] 2>/dev/null; then
+                RESOLVED_IKE_PORT="$ike_port"
+            elif [ "$RESOLVED_LOCAL_PORT" -gt 1 ] 2>/dev/null; then
+                RESOLVED_IKE_PORT=$((RESOLVED_LOCAL_PORT - 1))
+            else
+                RESOLVED_IKE_PORT="$ike_port"
+            fi
+            RESOLVED_NAT_T_PORT="$RESOLVED_LOCAL_PORT"
+        fi
+    else
+        RESOLVED_IKE_PORT="$ike_port"
+        RESOLVED_NAT_T_PORT="$base_nat_t"
+        RESOLVED_LOCAL_PORT="${req_local:-$ike_port}"
+        RESOLVED_REMOTE_PORT="${req_remote:-$ike_port}"
+    fi
+}
+
 resolve_swanctl_ike_port() {
     # Map NAT-T port (e.g. 4502/4500) back to base charon.port when encap=yes and IKE_PORT is absent
-    local swan_file="$1" encap_mode="${2:-no}" port="" cport=""
+    local swan_file="$1" encap_mode="${2:-no}" port="" cport="" nport=""
     [ -f "$swan_file" ] || return 0
     port=$(grep -E '^[[:space:]]*local_port[[:space:]]*=' "$swan_file" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
     if [ "$encap_mode" = "yes" ] && [ -n "$port" ]; then
         cport=$(read_charon_configured_port)
-        [ "$port" = "$(calc_nat_t_port "$cport")" ] && port="$cport"
+        nport=$(read_charon_configured_nat_t_port)
+        if [ "$port" = "$(calc_nat_t_port "$cport")" ] || [ "$port" = "$nport" ]; then
+            port="$cport"
+        fi
     fi
     printf '%s' "$port"
 }
 
 get_sibling_esp_port_conflicts() {
-    local exclude_tid="${1:-}" target_port="${2:-}" active_port="${3:-}"
-    local f="" base="" other_tid="" other_port="" up_f=""
+    local exclude_tid="${1:-}" target_port="${2:-}" active_port="${3:-}" target_nat_t="${4:-}" active_nat_t="${5:-}"
+    local f="" base="" other_tid="" other_port="" other_encap="" up_f=""
     local all_conflicts="" active_conflicts=""
     local sas_out=""
     if command -v swanctl &>/dev/null && systemctl is-active --quiet strongswan 2>/dev/null; then
@@ -645,15 +721,22 @@ get_sibling_esp_port_conflicts() {
         [ -n "$exclude_tid" ] && [ "$other_tid" = "$exclude_tid" ] && continue
 
         other_port=$(grep -E '^[[:space:]]*local_port[[:space:]]*=' "$f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
+        other_encap=$(grep -E '^[[:space:]]*encap[[:space:]]*=' "$f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
         if [ -z "$other_port" ]; then
             up_f="${SCRIPTS_DIR}/esp${other_tid}-up.sh"
             [ -f "$up_f" ] && other_port=$(extract_up_var "IKE_PORT" "$up_f")
         fi
         [[ "$other_port" =~ ^[0-9]+$ ]] && [ "$other_port" -ge 1 ] && [ "$other_port" -le 65535 ] || other_port="500"
 
-        if [ -n "$target_port" ] && [ "$other_port" != "$target_port" ]; then
+        local expected_other="$target_port"
+        [ "$other_encap" = "yes" ] && [ -n "$target_nat_t" ] && expected_other="$target_nat_t"
+        local matches_active=0
+        if [ -n "$active_port" ] && { [ "$other_port" = "$active_port" ] || { [ "$other_encap" = "yes" ] && [ -n "$active_nat_t" ] && [ "$other_port" = "$active_nat_t" ]; }; }; then
+            matches_active=1
+        fi
+        if [ -n "$expected_other" ] && [ "$other_port" != "$expected_other" ]; then
             all_conflicts="${all_conflicts:+${all_conflicts}, }esp${other_tid}:${other_port}"
-            if [ -n "$active_port" ] && [ "$other_port" = "$active_port" ]; then
+            if [ "$matches_active" -eq 1 ]; then
                 # Check actual established/installed SA rather than RemainAfterExit oneshot unit state
                 if printf '%s\n' "$sas_out" | grep -Eq "esp-tun-${other_tid}:.*ESTABLISHED|esp-tun-${other_tid}-child:.*INSTALLED"; then
                     active_conflicts="${active_conflicts:+${active_conflicts}, }esp${other_tid}:${other_port}"
@@ -668,9 +751,14 @@ ensure_charon_no_routes() {
     local ike_port="${1:-${DEFAULT_IKE_PORT}}"
     local tid="${2:-}"
     local force_port="${3:-0}"
+    local nat_t_override="${4:-}"
     [[ "$ike_port" =~ ^[0-9]+$ ]] && [ "$ike_port" -ge 1 ] && [ "$ike_port" -le 65535 ] || ike_port="${DEFAULT_IKE_PORT}"
     local nat_t_port
-    nat_t_port=$(calc_nat_t_port "$ike_port")
+    if [[ "$nat_t_override" =~ ^[0-9]+$ ]] && [ "$nat_t_override" -ge 1 ] && [ "$nat_t_override" -le 65535 ]; then
+        nat_t_port="$nat_t_override"
+    else
+        nat_t_port=$(calc_nat_t_port "$ike_port")
+    fi
 
     # Only set global charon IKE port / install_routes=no when no unrelated strongSwan configs exist
     local foreign=0 f
@@ -682,21 +770,22 @@ ensure_charon_no_routes() {
         esac
     done
     if [ "$foreign" -eq 0 ]; then
-        local prev_port had_port_override=0
+        local prev_port prev_nat_t had_port_override=0
         prev_port=$(read_charon_configured_port)
+        prev_nat_t=$(read_charon_configured_nat_t_port)
         [ -f "${STRONGSWAN_DIR}/xmanager-esp-port.conf" ] && had_port_override=1
         local conflict_pair all_conflicts="" active_conflicts=""
         if [ -n "$tid" ]; then
-            conflict_pair=$(get_sibling_esp_port_conflicts "$tid" "$ike_port" "$prev_port")
+            conflict_pair=$(get_sibling_esp_port_conflicts "$tid" "$ike_port" "$prev_port" "$nat_t_port" "$prev_nat_t")
             all_conflicts="${conflict_pair%%|*}"
             active_conflicts="${conflict_pair#*|}"
         fi
-        if [ "$force_port" != "1" ] && [ -f "${STRONGSWAN_DIR}/xmanager-esp.conf" ] && [ "$prev_port" != "$ike_port" ] && [ -n "$active_conflicts" ]; then
-            msg_warn "Preserving active strongSwan IKEv2 port ${prev_port} used by sibling tunnel(s) (${active_conflicts}) so running tunnels stay up; align esp${tid} on BOTH servers with '--ike-port ${prev_port}' (or align all tunnels to ${DEFAULT_IKE_PORT})."
+        if [ "$force_port" != "1" ] && [ -f "${STRONGSWAN_DIR}/xmanager-esp.conf" ] && { [ "$prev_port" != "$ike_port" ] || [ "$prev_nat_t" != "$nat_t_port" ]; } && [ -n "$active_conflicts" ]; then
+            msg_warn "Preserving active strongSwan IKEv2 port ${prev_port} (NAT-T ${prev_nat_t}) used by sibling tunnel(s) (${active_conflicts}) so running tunnels stay up; align esp${tid} on BOTH servers with '--ike-port ${prev_port}' (or align all tunnels to ${DEFAULT_IKE_PORT})."
             return 0
         fi
         if [ -n "$all_conflicts" ]; then
-            msg_warn "esp${tid} uses IKEv2 port ${ike_port}, which differs from sibling tunnel(s) (${all_conflicts}). strongSwan shares one global port per host; align all ESP tunnels to one IKEv2 port (recommended: ${DEFAULT_IKE_PORT})."
+            msg_warn "esp${tid} uses IKEv2 port ${ike_port} (NAT-T ${nat_t_port}), which differs from sibling tunnel(s) (${all_conflicts}). strongSwan shares one global port per host; align all ESP tunnels to one host port."
         fi
         mkdir -p "${STRONGSWAN_DIR}"
         rm -f "${STRONGSWAN_DIR}/xmanager-esp-port.conf"
@@ -714,7 +803,7 @@ charon {
 }
 CHARON
         chmod 644 "${STRONGSWAN_DIR}/xmanager-esp.conf"
-        if { [ "$prev_port" != "$ike_port" ] || [ "$had_port_override" -eq 1 ]; } && systemctl is-active --quiet strongswan; then
+        if { [ "$prev_port" != "$ike_port" ] || [ "$prev_nat_t" != "$nat_t_port" ] || [ "$had_port_override" -eq 1 ]; } && systemctl is-active --quiet strongswan; then
             msg_info "Restarting strongSwan to apply IKEv2 UDP port ${ike_port} (NAT-T ${nat_t_port})..."
             systemctl restart strongswan &>/dev/null || true
             sleep 1
@@ -727,6 +816,7 @@ CHARON
 generate_swanctl_conf() {
     local tid="$1" role="$2" local_real="$3" remote_real="$4" outside_tun_ip="$5"
     local if_id="$6" reqid="$7" psk="$8" encap_mode="${9:-no}" ike_port="${10:-${DEFAULT_IKE_PORT}}"
+    local local_port_arg="${11:-}" remote_port_arg="${12:-}"
     [ "$encap_mode" = "yes" ] || encap_mode="no"
     [[ "$ike_port" =~ ^[0-9]+$ ]] && [ "$ike_port" -ge 1 ] && [ "$ike_port" -le 65535 ] || ike_port="${DEFAULT_IKE_PORT}"
     local conn_name="esp-tun-${tid}"
@@ -735,6 +825,10 @@ generate_swanctl_conf() {
     local conn_port="$ike_port"
     # strongSwan enables kernel UDP_ENCAP_ESPINUDP only on charon.port_nat_t; pinning remote_port=ike_port would block NAT-T float
     [ "$encap_mode" = "yes" ] && conn_port=$(calc_nat_t_port "$ike_port")
+    local conn_local_port="${local_port_arg:-$conn_port}"
+    local conn_remote_port="${remote_port_arg:-$conn_port}"
+    [[ "$conn_local_port" =~ ^[0-9]+$ ]] && [ "$conn_local_port" -ge 1 ] && [ "$conn_local_port" -le 65535 ] || conn_local_port="$conn_port"
+    [[ "$conn_remote_port" =~ ^[0-9]+$ ]] && [ "$conn_remote_port" -ge 1 ] && [ "$conn_remote_port" -le 65535 ] || conn_remote_port="$conn_port"
     local local_ts="0.0.0.0/0" remote_ts="${outside_tun_ip}/32"
     local start_act="start" dpd_act="restart" close_act="start"
 
@@ -757,8 +851,8 @@ connections {
         remote_addrs = ${remote_real}
         proposals = aes256-sha256-modp2048
         mobike = no
-        local_port = ${conn_port}
-        remote_port = ${conn_port}
+        local_port = ${conn_local_port}
+        remote_port = ${conn_remote_port}
         encap = ${encap_mode}
         unique = replace
         keyingtries = 0
@@ -829,6 +923,8 @@ REQ_ID="${REQ_ID}"
 DSR_MODE="${DSR_MODE}"
 ENCAP_MODE="${ENCAP_MODE:-no}"
 IKE_PORT="${IKE_PORT:-${DEFAULT_IKE_PORT}}"
+LOCAL_PORT="${LOCAL_PORT:-${IKE_PORT:-${DEFAULT_IKE_PORT}}}"
+REMOTE_PORT="${REMOTE_PORT:-${IKE_PORT:-${DEFAULT_IKE_PORT}}}"
 CLIENT_PORT="${CLIENT_PORT}"
 BACKEND_PORT="${BACKEND_PORT}"
 ROUTE_TABLE="${ROUTE_TABLE}"
@@ -1301,16 +1397,26 @@ setup_role() {
 
     echo ""
     msg_info "ESP encapsulation / transport mode:"
-    echo -e "   ${GREEN}1)${NC} Raw ESP (IP Protocol 50, encap=no — Recommended, avoids ISP UDP-4500 throttling)"
-    echo -e "   ${CYAN}2)${NC} ESP-in-UDP (UDP NAT-T, encap=yes)"
+    echo -e "   ${GREEN}1)${NC} Raw ESP (IP Protocol 50, encap=no — Default, zero UDP encap overhead)"
+    echo -e "   ${CYAN}2)${NC} ESP-in-UDP Asymmetric ECMP Ports (encap=yes — bypasses congested ECMP hash)"
     local emode="" encap_mode="no"
     read -r -p "  Select [1]: " emode
     emode=$(echo "${emode:-1}" | tr -d '\r\n[:space:]')
     [ "$emode" = "2" ] && encap_mode="yes"
 
     echo ""
-    local ike_port=""
-    read_port "IKEv2 UDP port (${DEFAULT_IKE_PORT} recommended to avoid ISP NAT/ALG on 500)" "${DEFAULT_IKE_PORT}" ike_port
+    local ike_port="" local_port_val="" remote_port_val=""
+    read_port "IKEv2 base UDP port (${DEFAULT_IKE_PORT} recommended to avoid ISP NAT/ALG on 500)" "${DEFAULT_IKE_PORT}" ike_port
+    resolve_esp_ports "$tid" "$role" "$encap_mode" "$ike_port"
+    if [ "$encap_mode" = "yes" ]; then
+        read_port "Local ESP-in-UDP port (${role_label})" "${RESOLVED_LOCAL_PORT}" local_port_val
+        read_port "Remote peer ESP-in-UDP port" "${RESOLVED_REMOTE_PORT}" remote_port_val
+        resolve_esp_ports "$tid" "$role" "$encap_mode" "$ike_port" "$local_port_val" "$remote_port_val"
+    fi
+    ike_port="$RESOLVED_IKE_PORT"
+    local_port_val="$RESOLVED_LOCAL_PORT"
+    remote_port_val="$RESOLVED_REMOTE_PORT"
+    local nat_t_port_val="$RESOLVED_NAT_T_PORT"
 
     echo ""
     msg_info "Forwarding integration mode:"
@@ -1350,7 +1456,11 @@ setup_role() {
     echo -e "  Peer Tunnel IP   : ${YELLOW}${remote_tun}${NC}"
     echo -e "  MTU              : ${WHITE}${tun_mtu}${NC}"
     echo -e "  Encap Mode       : ${CYAN}${encap_mode}${NC}"
-    echo -e "  IKEv2 UDP Port   : ${CYAN}${ike_port}${NC}"
+    if [ "$encap_mode" = "yes" ]; then
+        echo -e "  ESP-in-UDP Ports : ${CYAN}local ${local_port_val} <-> remote ${remote_port_val}${NC} (IKE base ${ike_port})"
+    else
+        echo -e "  IKEv2 UDP Port   : ${CYAN}${ike_port}${NC}"
+    fi
     echo -e "  Forward Mode     : ${MAGENTA}${dsr_mode}${NC}"
     if [ "$dsr_mode" = "standalone" ]; then
         echo -e "  Client/Backend   : ${CYAN}${client_port} -> ${outside_tun_ip}:${backend_port}${NC} (table ${route_table}, mark ${route_mark})"
@@ -1379,6 +1489,8 @@ setup_role() {
     DSR_MODE="$dsr_mode"
     ENCAP_MODE="$encap_mode"
     IKE_PORT="$ike_port"
+    LOCAL_PORT="$local_port_val"
+    REMOTE_PORT="$remote_port_val"
     CLIENT_PORT="$client_port"
     BACKEND_PORT="$backend_port"
     ROUTE_TABLE="$route_table"
@@ -1392,8 +1504,8 @@ setup_role() {
     persist_sysctl_tuning
     local force_ike_port=0
     [ -n "${CLI_UPGRADE_IKE_PORT:-}" ] && force_ike_port=1
-    ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port"
-    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port"
+    ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port" "$nat_t_port_val"
+    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port" "$local_port_val" "$remote_port_val"
     generate_esp_up "$up_script"
     generate_esp_down "$down_script"
     generate_watchdog "$wd_script"
@@ -1402,6 +1514,7 @@ setup_role() {
         msg_err "ESP Tunnel ${tid} (${tun_if}) failed to start! Check: journalctl -xeu esp-tunnel-${tid}.service"
         return 1
     fi
+    apply_live_nic_tuning "$if_wan"
 
     echo ""
     msg_ok "ESP Tunnel ${tid} (${tun_if}) configured and started!"
@@ -1413,6 +1526,9 @@ setup_role() {
         echo -e "  Subnet Prefix : ${WHITE}${custom_sub}${NC}"
         echo -e "  Encap Mode    : ${WHITE}${encap_mode}${NC}"
         echo -e "  IKEv2 Port    : ${WHITE}${ike_port}${NC}"
+        if [ "$encap_mode" = "yes" ]; then
+            echo -e "  Kharej Port   : ${WHITE}${remote_port_val}${NC} (Remote on Kharej = ${local_port_val})"
+        fi
         echo -e "  64-hex PSK    : ${YELLOW}${BOLD}${psk_val}${NC}"
         echo -e "  ${DIM}(Saved at ${psk_file}, chmod 600)${NC}"
         print_double_line
@@ -1797,7 +1913,8 @@ upgrade_single_tunnel() {
     fi
 
     local role tun_if if_wan local_real remote_real local_tun remote_tun
-    local tun_mtu if_id reqid dsr_mode encap_mode ike_port client_port backend_port route_table rule_prio route_mark
+    local tun_mtu if_id reqid dsr_mode encap_mode old_encap ike_port local_port remote_port nat_t_port
+    local client_port backend_port route_table rule_prio route_mark
     role=$(extract_up_var "ROLE" "$up_f")
     tun_if=$(extract_up_var "TUN_IF" "$up_f")
     if_wan=$(extract_up_var "IF_WAN" "$up_f")
@@ -1811,6 +1928,8 @@ upgrade_single_tunnel() {
     dsr_mode=$(extract_up_var "DSR_MODE" "$up_f")
     encap_mode=$(extract_up_var "ENCAP_MODE" "$up_f")
     ike_port=$(extract_up_var "IKE_PORT" "$up_f")
+    local_port=$(extract_up_var "LOCAL_PORT" "$up_f")
+    remote_port=$(extract_up_var "REMOTE_PORT" "$up_f")
     client_port=$(extract_up_var "CLIENT_PORT" "$up_f")
     backend_port=$(extract_up_var "BACKEND_PORT" "$up_f")
     route_table=$(extract_up_var "ROUTE_TABLE" "$up_f")
@@ -1824,18 +1943,42 @@ upgrade_single_tunnel() {
     [ -z "$if_id" ] && if_id=$(printf '0x%x' $((0x4250 + tid)))
     [ -z "$reqid" ] && reqid=$((4251000 + tid))
     [ -z "$dsr_mode" ] && dsr_mode="xforwarder"
+    if [ -z "$encap_mode" ] && [ -f "$swan_f" ]; then
+        encap_mode=$(grep -E '^[[:space:]]*encap[[:space:]]*=' "$swan_f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
+    fi
+    [ "$encap_mode" = "yes" ] || encap_mode="no"
+    old_encap="$encap_mode"
     if [ -n "${CLI_UPGRADE_ENCAP:-}" ]; then
         if [ "${CLI_UPGRADE_ENCAP}" != "yes" ] && [ "${CLI_UPGRADE_ENCAP}" != "no" ]; then
             msg_err "Invalid --encap '${CLI_UPGRADE_ENCAP}'. Must be 'yes' or 'no'."
             return 1
         fi
         encap_mode="${CLI_UPGRADE_ENCAP}"
+        if [ "$encap_mode" != "$old_encap" ]; then
+            local_port=""
+            remote_port=""
+        fi
     fi
-    if [ -z "$encap_mode" ] && [ -f "$swan_f" ]; then
-        encap_mode=$(grep -E '^[[:space:]]*encap[[:space:]]*=' "$swan_f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
+    if [ -z "$local_port" ] && [ -f "$swan_f" ] && [ "$encap_mode" = "$old_encap" ]; then
+        local_port=$(grep -E '^[[:space:]]*local_port[[:space:]]*=' "$swan_f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
     fi
-    [ -z "$encap_mode" ] && encap_mode="no"
-    [ "$encap_mode" = "yes" ] || encap_mode="no"
+    if [ -z "$remote_port" ] && [ -f "$swan_f" ] && [ "$encap_mode" = "$old_encap" ]; then
+        remote_port=$(grep -E '^[[:space:]]*remote_port[[:space:]]*=' "$swan_f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
+    fi
+    if [ -n "${CLI_UPGRADE_LOCAL_PORT:-}" ]; then
+        if [[ ! "${CLI_UPGRADE_LOCAL_PORT}" =~ ^[0-9]+$ ]] || [ "${CLI_UPGRADE_LOCAL_PORT}" -lt 1 ] || [ "${CLI_UPGRADE_LOCAL_PORT}" -gt 65535 ]; then
+            msg_err "Invalid --local-port '${CLI_UPGRADE_LOCAL_PORT}'. Must be 1-65535."
+            return 1
+        fi
+        local_port="${CLI_UPGRADE_LOCAL_PORT}"
+    fi
+    if [ -n "${CLI_UPGRADE_REMOTE_PORT:-}" ]; then
+        if [[ ! "${CLI_UPGRADE_REMOTE_PORT}" =~ ^[0-9]+$ ]] || [ "${CLI_UPGRADE_REMOTE_PORT}" -lt 1 ] || [ "${CLI_UPGRADE_REMOTE_PORT}" -gt 65535 ]; then
+            msg_err "Invalid --remote-port '${CLI_UPGRADE_REMOTE_PORT}'. Must be 1-65535."
+            return 1
+        fi
+        remote_port="${CLI_UPGRADE_REMOTE_PORT}"
+    fi
     if [ -n "${CLI_UPGRADE_IKE_PORT:-}" ]; then
         if [[ ! "${CLI_UPGRADE_IKE_PORT}" =~ ^[0-9]+$ ]] || [ "${CLI_UPGRADE_IKE_PORT}" -lt 1 ] || [ "${CLI_UPGRADE_IKE_PORT}" -gt 65535 ]; then
             msg_err "Invalid --ike-port '${CLI_UPGRADE_IKE_PORT}'. Must be 1-65535."
@@ -1850,6 +1993,11 @@ upgrade_single_tunnel() {
         ike_port=$(read_charon_configured_port)
     fi
     [[ "$ike_port" =~ ^[0-9]+$ ]] && [ "$ike_port" -ge 1 ] && [ "$ike_port" -le 65535 ] || ike_port="500"
+    resolve_esp_ports "$tid" "$role" "$encap_mode" "$ike_port" "$local_port" "$remote_port"
+    ike_port="$RESOLVED_IKE_PORT"
+    local_port="$RESOLVED_LOCAL_PORT"
+    remote_port="$RESOLVED_REMOTE_PORT"
+    nat_t_port="$RESOLVED_NAT_T_PORT"
     [ -z "$client_port" ] && client_port="1036"
     [ -z "$backend_port" ] && backend_port="24443"
     [ -z "$route_table" ] && route_table=$((42500 + tid))
@@ -1903,6 +2051,8 @@ upgrade_single_tunnel() {
     DSR_MODE="$dsr_mode"
     ENCAP_MODE="$encap_mode"
     IKE_PORT="$ike_port"
+    LOCAL_PORT="$local_port"
+    REMOTE_PORT="$remote_port"
     CLIENT_PORT="$client_port"
     BACKEND_PORT="$backend_port"
     ROUTE_TABLE="$route_table"
@@ -1911,8 +2061,8 @@ upgrade_single_tunnel() {
 
     local force_ike_port=0
     [ -n "${CLI_UPGRADE_IKE_PORT:-}" ] && force_ike_port=1
-    ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port"
-    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port"
+    ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port" "$nat_t_port"
+    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port" "$local_port" "$remote_port"
     generate_esp_up "$up_f"
     generate_esp_down "$down_f"
     generate_watchdog "$wd_f"
@@ -1939,9 +2089,10 @@ upgrade_single_tunnel() {
         fi
         systemctl restart "esp-keepalive-${tid}" || true
         systemctl restart "esp-watchdog-${tid}.timer" || true
+        apply_live_nic_tuning "$if_wan"
     fi
 
-    msg_ok "Upgraded esp${tid} (${role}, ${dsr_mode}, encap=${encap_mode}, ike_port=${ike_port}) to v${VERSION}: replay_window=1024, unique=replace, smart watchdog, XForwarder route sync."
+    msg_ok "Upgraded esp${tid} (${role}, ${dsr_mode}, encap=${encap_mode}, ike_port=${ike_port}, ports=${local_port}<->${remote_port}) to v${VERSION}: replay_window=1024, unique=replace, smart watchdog, XForwarder route sync."
     [ "$was_active" -eq 1 ] && diagnose_esp_health "$tid" || true
     return 0
 }
@@ -2109,12 +2260,13 @@ cli_esp_ensure_prereqs() {
 }
 
 cli_esp_list_json() {
-    local ids=() tid up_f tun_if role lreal rreal ltun rtun mtu dmode emode iport st link_up
+    local ids=() tid up_f swan_f tun_if role lreal rreal ltun rtun mtu dmode emode iport lport rport st link_up
     mapfile -t ids < <(get_all_tunnel_ids)
     printf '['
     local first=1
     for tid in "${ids[@]}"; do
         up_f="${SCRIPTS_DIR}/esp${tid}-up.sh"
+        swan_f="${SWANCTL_DIR}/esp-tun-${tid}.conf"
         tun_if="esp${tid}"
         role=$(extract_up_var "ROLE" "$up_f")
         lreal=$(extract_up_var "LOCAL_REAL" "$up_f")
@@ -2125,26 +2277,38 @@ cli_esp_list_json() {
         dmode=$(extract_up_var "DSR_MODE" "$up_f")
         emode=$(extract_up_var "ENCAP_MODE" "$up_f")
         iport=$(extract_up_var "IKE_PORT" "$up_f")
-        if [ -z "$emode" ] && [ -f "${SWANCTL_DIR}/esp-tun-${tid}.conf" ]; then
-            emode=$(grep -E '^[[:space:]]*encap[[:space:]]*=' "${SWANCTL_DIR}/esp-tun-${tid}.conf" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
+        lport=$(extract_up_var "LOCAL_PORT" "$up_f")
+        rport=$(extract_up_var "REMOTE_PORT" "$up_f")
+        if [ -z "$emode" ] && [ -f "$swan_f" ]; then
+            emode=$(grep -E '^[[:space:]]*encap[[:space:]]*=' "$swan_f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
         fi
-        [ "$emode" = "no" ] || emode="yes"
-        if [ -z "$iport" ] && [ -f "${SWANCTL_DIR}/esp-tun-${tid}.conf" ]; then
-            iport=$(resolve_swanctl_ike_port "${SWANCTL_DIR}/esp-tun-${tid}.conf" "$emode")
+        [ "$emode" = "yes" ] || emode="no"
+        if [ -z "$iport" ] && [ -f "$swan_f" ]; then
+            iport=$(resolve_swanctl_ike_port "$swan_f" "$emode")
         fi
         [[ "$iport" =~ ^[0-9]+$ ]] || iport="500"
+        if [ -z "$lport" ] && [ -f "$swan_f" ]; then
+            lport=$(grep -E '^[[:space:]]*local_port[[:space:]]*=' "$swan_f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
+        fi
+        if [ -z "$rport" ] && [ -f "$swan_f" ]; then
+            rport=$(grep -E '^[[:space:]]*remote_port[[:space:]]*=' "$swan_f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
+        fi
+        local def_p="$iport"
+        [ "$emode" = "yes" ] && def_p=$(calc_nat_t_port "$iport")
+        [[ "$lport" =~ ^[0-9]+$ ]] || lport="$def_p"
+        [[ "$rport" =~ ^[0-9]+$ ]] || rport="$def_p"
         [ -z "$rtun" ] && [ -n "$ltun" ] && rtun=$(derive_remote_tun_from_local "$ltun")
         st=$(systemctl is-active "esp-tunnel-${tid}.service" 2>/dev/null || echo "inactive")
         link_up="false"
         ip link show dev "$tun_if" 2>/dev/null | grep -q "UP" && link_up="true"
         [ $first -eq 0 ] && printf ','
         first=0
-        printf '{"id":%s,"protocol":"esp_direct","ifname":"%s","role":"%s","local_real":"%s","remote_real":"%s","local_tun":"%s","remote_tun":"%s","mtu":%s,"mode":"%s","encap":"%s","ike_port":%s,"service":"esp-tunnel-%s.service","status":"%s","link_up":%s}' \
+        printf '{"id":%s,"protocol":"esp_direct","ifname":"%s","role":"%s","local_real":"%s","remote_real":"%s","local_tun":"%s","remote_tun":"%s","mtu":%s,"mode":"%s","encap":"%s","ike_port":%s,"local_port":%s,"remote_port":%s,"service":"esp-tunnel-%s.service","status":"%s","link_up":%s}' \
             "$tid" "$(esp_json_escape "$tun_if")" "$(esp_json_escape "$role")" \
             "$(esp_json_escape "$lreal")" "$(esp_json_escape "$rreal")" \
             "$(esp_json_escape "$ltun")" "$(esp_json_escape "$rtun")" \
             "${mtu:-1400}" "$(esp_json_escape "${dmode:-xforwarder}")" \
-            "$(esp_json_escape "$emode")" "$iport" \
+            "$(esp_json_escape "$emode")" "$iport" "$lport" "$rport" \
             "$tid" "$(esp_json_escape "$st")" "$link_up"
     done
     printf ']\n'
@@ -2154,6 +2318,7 @@ cli_esp_install() {
     local tid="$1" role="$2" dsr_mode="$3" local_real="$4" remote_real="$5"
     local custom_sub="$6" tun_mtu="$7" psk_val="$8" if_wan="$9"
     local client_port="${10:-1036}" backend_port="${11:-24443}" encap_mode="${12:-no}" ike_port="${13:-${DEFAULT_IKE_PORT}}"
+    local local_port_arg="${14:-}" remote_port_arg="${15:-}"
 
     [[ "$tid" =~ ^[0-9]+$ ]] && [ "$tid" -ge 1 ] && [ "$tid" -le 254 ] || { msg_err "Invalid Tunnel ID: ${tid}"; return 1; }
     [ "$role" = "iran" ] || [ "$role" = "kharej" ] || { msg_err "Invalid role: ${role}"; return 1; }
@@ -2166,6 +2331,14 @@ cli_esp_install() {
     [ -z "$ike_port" ] && ike_port="${DEFAULT_IKE_PORT}"
     if [[ ! "$ike_port" =~ ^[0-9]+$ ]] || [ "$ike_port" -lt 1 ] || [ "$ike_port" -gt 65535 ]; then
         msg_err "Invalid --ike-port '${ike_port}'. Must be 1-65535."
+        return 1
+    fi
+    if [ -n "$local_port_arg" ] && { [[ ! "$local_port_arg" =~ ^[0-9]+$ ]] || [ "$local_port_arg" -lt 1 ] || [ "$local_port_arg" -gt 65535 ]; }; then
+        msg_err "Invalid --local-port '${local_port_arg}'. Must be 1-65535."
+        return 1
+    fi
+    if [ -n "$remote_port_arg" ] && { [[ ! "$remote_port_arg" =~ ^[0-9]+$ ]] || [ "$remote_port_arg" -lt 1 ] || [ "$remote_port_arg" -gt 65535 ]; }; then
+        msg_err "Invalid --remote-port '${remote_port_arg}'. Must be 1-65535."
         return 1
     fi
 
@@ -2229,10 +2402,17 @@ cli_esp_install() {
         systemctl stop "esp-watchdog-${tid}.timer" "esp-keepalive-${tid}" "esp-tunnel-${tid}" &>/dev/null || true
     fi
 
+    resolve_esp_ports "$tid" "$role" "$encap_mode" "$ike_port" "$local_port_arg" "$remote_port_arg"
+    ike_port="$RESOLVED_IKE_PORT"
+    local nat_t_port_val="$RESOLVED_NAT_T_PORT"
+    local local_port_val="$RESOLVED_LOCAL_PORT"
+    local remote_port_val="$RESOLVED_REMOTE_PORT"
+
     TUNNEL_ID="$tid"; ROLE="$role"; TUN_IF="$tun_if"; IF_WAN="$if_wan"
     LOCAL_REAL="$local_real"; REMOTE_REAL="$remote_real"
     LOCAL_TUN="$local_tun"; REMOTE_TUN="$remote_tun"; TUN_MTU="$tun_mtu"
-    IF_ID="$if_id"; REQ_ID="$reqid"; DSR_MODE="$dsr_mode"; ENCAP_MODE="$encap_mode"; IKE_PORT="$ike_port"
+    IF_ID="$if_id"; REQ_ID="$reqid"; DSR_MODE="$dsr_mode"; ENCAP_MODE="$encap_mode"
+    IKE_PORT="$ike_port"; LOCAL_PORT="$local_port_val"; REMOTE_PORT="$remote_port_val"
     CLIENT_PORT="$client_port"; BACKEND_PORT="$backend_port"
     ROUTE_TABLE="$route_table"; RULE_PRIORITY="$rule_prio"; ROUTE_MARK="$route_mark"
 
@@ -2243,8 +2423,8 @@ cli_esp_install() {
     persist_sysctl_tuning
     local force_ike_port=0
     [ -n "${CLI_UPGRADE_IKE_PORT:-}" ] && force_ike_port=1
-    ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port"
-    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port"
+    ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port" "$nat_t_port_val"
+    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port" "$local_port_val" "$remote_port_val"
     generate_esp_up "$up_script"
     generate_esp_down "$down_script"
     generate_watchdog "$wd_script"
@@ -2252,6 +2432,8 @@ cli_esp_install() {
         msg_err "ESP Tunnel ${tid} (${tun_if}) failed to start."
         return 1
     fi
+    apply_live_nic_tuning "$if_wan"
+    diagnose_esp_health "$tid" || true
     return 0
 }
 
@@ -2310,6 +2492,7 @@ if [ $# -gt 0 ]; then
     CLI_LOCAL_IP="" CLI_REMOTE_IP="" CLI_SUBNET="" CLI_MTU="" CLI_PSK="" CLI_WAN=""
     CLI_CLIENT_PORT="1036" CLI_BACKEND_PORT="24443" CLI_ENCAP="no" CLI_UPGRADE_ENCAP=""
     CLI_IKE_PORT="${DEFAULT_IKE_PORT}" CLI_UPGRADE_IKE_PORT=""
+    CLI_LOCAL_PORT="" CLI_UPGRADE_LOCAL_PORT="" CLI_REMOTE_PORT="" CLI_UPGRADE_REMOTE_PORT=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --upgrade|upgrade) CLI_ACTION="upgrade"; shift ;;
@@ -2329,6 +2512,8 @@ if [ $# -gt 0 ]; then
             --backend-port) CLI_BACKEND_PORT="${2:-}"; shift 2 ;;
             --encap) CLI_ENCAP="${2:-}"; CLI_UPGRADE_ENCAP="${2:-}"; shift 2 ;;
             --ike-port) CLI_IKE_PORT="${2:-}"; CLI_UPGRADE_IKE_PORT="${2:-}"; shift 2 ;;
+            --local-port) CLI_LOCAL_PORT="${2:-}"; CLI_UPGRADE_LOCAL_PORT="${2:-}"; shift 2 ;;
+            --remote-port) CLI_REMOTE_PORT="${2:-}"; CLI_UPGRADE_REMOTE_PORT="${2:-}"; shift 2 ;;
             *) msg_err "Unknown argument: $1"; exit 2 ;;
         esac
     done
@@ -2337,7 +2522,7 @@ if [ $# -gt 0 ]; then
             cli_esp_list_json
             exit 0 ;;
         install)
-            cli_esp_install "$CLI_ID" "$CLI_ROLE" "$CLI_MODE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_SUBNET" "$CLI_MTU" "$CLI_PSK" "$CLI_WAN" "$CLI_CLIENT_PORT" "$CLI_BACKEND_PORT" "$CLI_ENCAP" "$CLI_IKE_PORT"
+            cli_esp_install "$CLI_ID" "$CLI_ROLE" "$CLI_MODE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_SUBNET" "$CLI_MTU" "$CLI_PSK" "$CLI_WAN" "$CLI_CLIENT_PORT" "$CLI_BACKEND_PORT" "$CLI_ENCAP" "$CLI_IKE_PORT" "$CLI_LOCAL_PORT" "$CLI_REMOTE_PORT"
             rc=$?
             [ "$CLI_JSON" -eq 1 ] && [ $rc -eq 0 ] && cli_esp_list_json
             exit $rc ;;

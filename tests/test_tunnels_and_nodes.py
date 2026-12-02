@@ -1009,17 +1009,21 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
 
         esp_txt = (Path(REPO_ROOT) / "tunnels" / "ESP-Direct" / "esp-tunnel.sh").read_text(encoding="utf-8")
         for needle in (
-            'VERSION="1.1.6"',
+            'VERSION="1.1.7"',
             'DEFAULT_IKE_PORT="4501"',
             'ENCAP_MODE="${ENCAP_MODE:-no}"',
             'IKE_PORT="${IKE_PORT:-${DEFAULT_IKE_PORT}}"',
             'CLI_ENCAP="no"',
             'CLI_IKE_PORT="${DEFAULT_IKE_PORT}"',
+            "resolve_esp_ports",
             "port_nat_t = ${nat_t_port}",
             'conn_port="$ike_port"',
             '[ "$encap_mode" = "yes" ] && conn_port=$(calc_nat_t_port "$ike_port")',
-            "local_port = ${conn_port}",
-            "remote_port = ${conn_port}",
+            "local_port = ${conn_local_port}",
+            "remote_port = ${conn_remote_port}",
+            "--local-port)",
+            "--remote-port)",
+            'apply_live_nic_tuning "$if_wan"',
             "resolve_swanctl_ike_port",
             '[ "$sa_installed" -eq 1 ] && [ "$tun_loss" -ge 10 ]',
             "--ike-port)",
@@ -2036,6 +2040,216 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
             canvas_js = f.read()
         self.assertNotIn("ControlPersist", ssh_nodes_py)
         self.assertIn("nodeByIp", canvas_js)
+
+    def test_asymmetric_esp_ports_install_tunings_and_rebuild_flow(self):
+        from pathlib import Path
+        from core import ssh_nodes, tunnel_discovery, tunnel_manager
+
+        repo = Path(REPO_ROOT)
+        # 1. GRE-FOU & IPIP-FOU cli install paths invoke apply_live_nic_tuning
+        gre_sh = (repo / "tunnels" / "GRE-FOU" / "fou.sh").read_text(encoding="utf-8")
+        ipip_sh = (repo / "tunnels" / "IPIP-FOU" / "ipip-fou.sh").read_text(encoding="utf-8")
+        self.assertIn('apply_live_nic_tuning "${IF_WAN}" "${TUN_IF}"', gre_sh)
+        self.assertIn('apply_live_nic_tuning "${IF_WAN}" "${TUN_IF}"', ipip_sh)
+
+        # 2. Default recommendation stays encap=no while exposing default asymmetric candidate ports
+        rec = tunnel_discovery.recommend_tunnel_params(
+            "esp_direct",
+            {"id": "primary", "host": "198.51.100.1", "profile": {"cpu_cores": 2, "ram_mb": 2048, "wan_mtu": 1500, "wan_iface": "eth0"}},
+            {"id": "kh-1", "host": "203.0.113.2", "profile": {"cpu_cores": 2, "ram_mb": 2048, "wan_mtu": 1500, "wan_iface": "ens3"}},
+            [],
+        )
+        self.assertEqual(rec["encap"], "no")
+        self.assertEqual(rec["local_port"], 4502)
+        self.assertEqual(rec["remote_port"], 45100 + rec["tunnel_id"])
+
+        # 3. build_install_command swaps local_port/remote_port and sets matching Kharej IKE base port
+        ok_v, err_v, clean_cfg = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "esp_direct",
+            "iran_node_id": "primary",
+            "kharej_node_id": "kh-1",
+            "tunnel_id": 15,
+            "iran_public_ip": "198.51.100.1",
+            "kharej_public_ip": "203.0.113.2",
+            "subnet_prefix": "10.87.15",
+            "mtu": 1400,
+            "port": 4501,
+            "encap": "yes",
+            "local_port": 4502,
+            "remote_port": 45140,
+            "psk": "a" * 64,
+        })
+        self.assertTrue(ok_v, err_v)
+        ir_cmd = tunnel_manager.build_install_command("/opt/x/esp-tunnel.sh", "iran", clean_cfg)
+        kh_cmd = tunnel_manager.build_install_command("/opt/x/esp-tunnel.sh", "kharej", clean_cfg)
+        self.assertIn("--encap yes --ike-port 4501", ir_cmd)
+        self.assertIn("--local-port 4502 --remote-port 45140", ir_cmd)
+        self.assertIn("--encap yes --ike-port 45139", kh_cmd)
+        self.assertIn("--local-port 45140 --remote-port 4502", kh_cmd)
+
+        # 4. Active Kharej sibling with encap=yes preserves global charon.port_nat_t on probe
+        with patch(
+            "core.tunnel_manager.discover_node_tunnels",
+            return_value={
+                "ok": True,
+                "tunnels": [{"id": 14, "protocol": "esp_direct", "status": "active", "encap": "yes", "local_port": 4502, "port": 4501}],
+            },
+        ):
+            picked_sib, _ = tunnel_manager._probe_clean_esp_remote_port("primary", "kh-1", 15, clean_cfg)
+            self.assertEqual(picked_sib, 4502)
+
+        # 5. Deployment with port_prober persists asymmetric ports & rebuild toggles encap cleanly
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_path = os.path.join(tmpdir, "nodes.json")
+            tunnels_path = os.path.join(tmpdir, "tunnels.json")
+            ssh_dir = os.path.join(tmpdir, "ssh")
+            ssh_nodes.save_nodes_store([
+                {"id": "primary", "label": "Iran", "host": "198.51.100.1", "port": 22, "username": "root", "is_primary": True, "profile": {"wan_ips": ["198.51.100.1"], "wan_iface": "eth0"}},
+                {"id": "kh-1", "label": "Kharej", "host": "203.0.113.2", "port": 22, "username": "root", "auth_mode": "password", "password": "pw", "is_primary": False, "profile": {"wan_ips": ["203.0.113.2"], "wan_iface": "ens3"}},
+            ], nodes_path)
+
+            # Unpaired rebuild must fail fast without tearing down anything
+            ok_unp, err_unp, _ = tunnel_manager.execute_tunnel_action(
+                {"action": "rebuild", "protocol": "esp_direct", "iran": {"node_id": "primary", "id": 15}},
+                nodes_path_override=nodes_path, tunnels_path_override=tunnels_path, ssh_dir_override=ssh_dir,
+                runner=lambda *a, **kw: SimpleNamespace(returncode=0, stdout="", stderr=""),
+            )
+            self.assertFalse(ok_unp)
+            self.assertIn("both Iran and Kharej", err_unp)
+
+            commands = []
+
+            def fake_rebuild_run(nid, cmd, timeout=45.0, **kwargs):
+                commands.append((nid, cmd))
+                if "python3 -c" in cmd and "esp15" in cmd:
+                    is_ir = (nid == "primary")
+                    return {
+                        "ok": True,
+                        "returncode": 0,
+                        "stdout": json.dumps({
+                            "local_real": "198.51.100.1" if is_ir else "203.0.113.2",
+                            "remote_real": "203.0.113.2" if is_ir else "198.51.100.1",
+                            "wan_iface": "eth0" if is_ir else "ens3",
+                            "local_tun": "10.87.15.1/30" if is_ir else "10.87.15.2/30",
+                            "remote_tun": "10.87.15.2" if is_ir else "10.87.15.1",
+                            "mtu": "1400",
+                            "port": "4501",
+                            "mode": "xforwarder",
+                            "encap": "no",
+                            "psk": "b" * 64,
+                        }) + "\n",
+                        "stderr": "",
+                    }
+                if "ping " in cmd:
+                    return {"ok": True, "returncode": 0, "stdout": "5 packets transmitted, 5 received, 0% packet loss\nrtt min/avg/max/mdev = 77.0/78.4/79.1/0.6 ms\n", "stderr": ""}
+                return {"ok": True, "returncode": 0, "stdout": "active\nESTABLISHED\n", "stderr": ""}
+
+            with patch("core.tunnel_manager.discover_node_tunnels", return_value={"ok": True, "tunnels": []}), \
+                 patch("core.tunnel_manager.run_node_command", side_effect=fake_rebuild_run), \
+                 patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": True}):
+                ok_reb, err_reb, res_reb = tunnel_manager.execute_tunnel_action(
+                    {
+                        "action": "rebuild",
+                        "protocol": "esp_direct",
+                        "pair_id": "esp_direct:primary:15->kh-1:15",
+                        "iran": {"node_id": "primary", "id": 15},
+                        "kharej": {"node_id": "kh-1", "id": 15},
+                        "encap": "yes",
+                    },
+                    nodes_path_override=nodes_path,
+                    tunnels_path_override=tunnels_path,
+                    ssh_dir_override=ssh_dir,
+                    port_prober=lambda *a, **kw: 45142,
+                )
+            self.assertTrue(ok_reb, err_reb)
+            pair_rec = res_reb["pair"]
+            self.assertEqual(pair_rec["encap"], "yes")
+            self.assertEqual(pair_rec["local_port"], 4502)
+            self.assertEqual(pair_rec["remote_port"], 45142)
+            joined = "\n".join(c for _, c in commands)
+            self.assertIn("--action uninstall --id 15", joined)
+            self.assertIn("--local-port 45142 --remote-port 4502", joined)
+            self.assertIn("--local-port 4502 --remote-port 45142", joined)
+
+        # 6. Web UI exposes Rebuild (بازسازی) + encap selector defaulting to 'no' on Create & Rebuild modals
+        html = (repo / "web" / "index.html").read_text(encoding="utf-8")
+        tun_js = (repo / "web" / "js" / "modules" / "tunnels.js").read_text(encoding="utf-8")
+        canv_js = (repo / "web" / "js" / "modules" / "tunnels_canvas.js").read_text(encoding="utf-8")
+        i18n_js = (repo / "web" / "js" / "modules" / "i18n.js").read_text(encoding="utf-8")
+        self.assertIn('id="wizEspEncap"', html)
+        self.assertIn('id="rebuildTunnelModal"', html)
+        self.assertIn('option value="no" selected', html)
+        self.assertIn('window.openRebuildTunnelModal', tun_js)
+        self.assertNotIn("triggerTunnelAction(${idx}, 'optimize')", tun_js)
+        self.assertIn('data-act="rebuild-tunnel"', canv_js)
+        self.assertNotIn('data-op="optimize"', canv_js)
+        self.assertIn('"tunnels.btn_rebuild": "Rebuild"', i18n_js)
+        self.assertIn('"tunnels.btn_rebuild": "بازسازی"', i18n_js)
+
+        # 7. Edge cases: port validation, missing subnet guard on rebuild, encap yes->no cleanup, discovery pairing
+        self.assertFalse(tunnel_manager.validate_create_tunnel_payload({
+            **clean_cfg, "local_port": True,
+        })[0])
+        self.assertFalse(tunnel_manager.validate_create_tunnel_payload({
+            **clean_cfg, "remote_port": 70000,
+        })[0])
+        self.assertFalse(tunnel_manager.execute_tunnel_action({
+            "action": "rebuild", "protocol": "esp_direct",
+            "iran": {"node_id": "primary", "id": 15},
+            "kharej": {"node_id": "kh-1", "id": 15},
+            "encap": True,
+        })[0])
+        self.assertFalse(tunnel_manager.execute_tunnel_action({
+            "action": "rebuild", "protocol": "esp_direct",
+            "iran": {"node_id": "primary", "id": 15},
+            "kharej": {"node_id": "kh-1", "id": 15},
+            "mtu": "bad",
+        })[0])
+
+        # Missing subnet_prefix must abort before uninstalling live endpoints
+        uninstall_called = []
+        with patch("core.tunnel_manager.discover_node_tunnels", return_value={"ok": True, "tunnels": []}), \
+             patch("core.tunnel_manager.run_node_command", side_effect=lambda nid, cmd, **kw: (uninstall_called.append(cmd) if "uninstall" in cmd else None) or {"ok": True, "stdout": "{}"}):
+            ok_nosub, err_nosub, _ = tunnel_manager.execute_tunnel_action({
+                "action": "rebuild", "protocol": "esp_direct",
+                "iran": {"node_id": "primary", "id": 15},
+                "kharej": {"node_id": "kh-1", "id": 15},
+            })
+        self.assertFalse(ok_nosub)
+        self.assertIn("subnet_prefix", err_nosub)
+        self.assertEqual(uninstall_called, [])
+
+        # Discovery parser & pairing preserve encap, local_port, remote_port
+        parsed_ep = tunnel_discovery.parse_node_tunnels_output(
+            json.dumps([{
+                "id": 15, "protocol": "esp_direct", "role": "iran", "status": "active", "link_up": True,
+                "local_tun": "10.87.15.1/30", "remote_tun": "10.87.15.2", "port": 4501,
+                "encap": "yes", "local_port": 4502, "remote_port": 45140,
+            }]),
+            "primary",
+            "Iran",
+        )
+        self.assertEqual(parsed_ep[0]["encap"], "yes")
+        self.assertEqual(parsed_ep[0]["local_port"], 4502)
+        self.assertEqual(parsed_ep[0]["remote_port"], 45140)
+        paired = tunnel_discovery.pair_discovered_tunnels(
+            parsed_ep + [{
+                "node_id": "kh-1", "node_label": "Kharej", "id": 15, "protocol": "esp_direct",
+                "role": "kharej", "status": "active", "link_up": True, "subnet_prefix": "10.87.15",
+                "local_tun": "10.87.15.2/30", "remote_tun": "10.87.15.1", "port": 45139,
+                "encap": "yes", "local_port": 45140, "remote_port": 4502,
+            }],
+            [],
+        )
+        self.assertEqual(paired[0]["encap"], "yes")
+        self.assertEqual(paired[0]["local_port"], 4502)
+        self.assertEqual(paired[0]["remote_port"], 45140)
+
+        # Socket safety: probe snippet closes all raw/UDP sockets in finally blocks
+        tm_src = (repo / "core" / "tunnel_manager.py").read_text(encoding="utf-8")
+        self.assertIn("if tx: tx.close()", tm_src)
+        self.assertIn("if rx: rx.close()", tm_src)
+        self.assertIn("for s in socks: s.close()", tm_src)
 
 
 if __name__ == "__main__":

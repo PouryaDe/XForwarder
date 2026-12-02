@@ -233,18 +233,38 @@ for up in sorted(glob.glob("/usr/local/bin/esp*-up.sh")):
     ike_port = 0
     if (v.get("IKE_PORT") or "").isdigit():
         ike_port = int(v["IKE_PORT"])
-    if not (1 <= ike_port <= 65535):
-        swan_path = f"/etc/swanctl/conf.d/esp-tun-{tid}.conf"
-        if os.path.isfile(swan_path):
-            try:
-                with open(swan_path, "r", encoding="utf-8", errors="replace") as sf:
-                    m_lp = re.search(r"^\s*local_port\s*=\s*(\d+)\b", sf.read(), re.M)
+    encap_val = str(v.get("ENCAP_MODE", "") or "").strip().lower()
+    lport = int(v["LOCAL_PORT"]) if (v.get("LOCAL_PORT") or "").isdigit() else 0
+    rport = int(v["REMOTE_PORT"]) if (v.get("REMOTE_PORT") or "").isdigit() else 0
+    swan_path = f"/etc/swanctl/conf.d/esp-tun-{tid}.conf"
+    if os.path.isfile(swan_path):
+        try:
+            with open(swan_path, "r", encoding="utf-8", errors="replace") as sf:
+                stxt = sf.read()
+                if encap_val not in ("yes", "no"):
+                    m_en = re.search(r"^\s*encap\s*=\s*(yes|no)\b", stxt, re.M)
+                    if m_en:
+                        encap_val = m_en.group(1).lower()
+                if not (1 <= lport <= 65535):
+                    m_lp = re.search(r"^\s*local_port\s*=\s*(\d+)\b", stxt, re.M)
                     if m_lp:
-                        ike_port = int(m_lp.group(1))
-            except Exception:
-                pass
+                        lport = int(m_lp.group(1))
+                if not (1 <= rport <= 65535):
+                    m_rp = re.search(r"^\s*remote_port\s*=\s*(\d+)\b", stxt, re.M)
+                    if m_rp:
+                        rport = int(m_rp.group(1))
+        except Exception:
+            pass
+    if encap_val not in ("yes", "no"):
+        encap_val = "no"
+    if not (1 <= ike_port <= 65535) and (1 <= lport <= 65535):
+        ike_port = (lport - 1) if (encap_val == "yes" and lport > 1 and lport != 4500) else (500 if encap_val == "yes" and lport == 4500 else lport)
     if not (1 <= ike_port <= 65535):
         ike_port = 500
+    if not (1 <= lport <= 65535):
+        lport = (ike_port + 1) if encap_val == "yes" else ike_port
+    if not (1 <= rport <= 65535):
+        rport = lport
     results.append({
         "id": tid, "protocol": "esp_direct", "ifname": ifn,
         "role": v.get("ROLE") or ("kharej" if ltun.split("/")[0].endswith(".2") else "iran"),
@@ -252,6 +272,7 @@ for up in sorted(glob.glob("/usr/local/bin/esp*-up.sh")):
         "local_real": v.get("LOCAL_REAL", ""), "remote_real": v.get("REMOTE_REAL", ""),
         "local_tun": ltun, "remote_tun": v.get("REMOTE_TUN") or derive_remote(ltun),
         "mtu": int(v.get("TUN_MTU") or live_mtu or 1400), "port": ike_port,
+        "encap": encap_val, "local_port": lport, "remote_port": rport,
         "service": f"esp-tunnel-{tid}.service", "status": svc_active(f"esp-tunnel-{tid}.service"), "link_up": up_ok,
     })
 
@@ -463,7 +484,7 @@ def parse_node_tunnels_output(stdout: str, node_id: str, node_label: str = "") -
         if tid <= 0:
             continue
         meta = TUNNEL_PROTOCOLS[proto]
-        items.append({
+        item = {
             "node_id": node_id,
             "node_label": node_label or node_id,
             "id": tid,
@@ -487,7 +508,19 @@ def parse_node_tunnels_output(stdout: str, node_id: str, node_label: str = "") -
             "service": str(entry.get("service", "")),
             "status": str(entry.get("status", "unknown")),
             "link_up": bool(entry.get("link_up", False)),
-        })
+        }
+        if proto == "esp_direct" or entry.get("encap") in ("yes", "no"):
+            item["encap"] = "yes" if str(entry.get("encap", "")).lower() == "yes" else "no"
+        for pk in ("local_port", "remote_port"):
+            pv = entry.get(pk)
+            if pv is not None and not isinstance(pv, bool):
+                try:
+                    pi = int(pv)
+                    if 1 <= pi <= 65535:
+                        item[pk] = pi
+                except (TypeError, ValueError):
+                    pass
+        items.append(item)
     return items
 
 
@@ -571,7 +604,7 @@ def pair_discovered_tunnels(
             mrec = managed_map.get((ir["protocol"], ir["node_id"], ir["id"], best_kh["node_id"], best_kh["id"]))
             both_up = ir.get("status") == "active" and best_kh.get("status") == "active" and ir.get("link_up") and best_kh.get("link_up")
             either_up = ir.get("status") == "active" or best_kh.get("status") == "active"
-            paired_list.append({
+            pair_rec = {
                 "pair_id": (mrec or {}).get("pair_id") or f"{ir['protocol']}:{ir['node_id']}:{ir['id']}->{best_kh['node_id']}:{best_kh['id']}",
                 "label": (mrec or {}).get("label") or f"{TUNNEL_PROTOCOLS[ir['protocol']]['name']} #{ir['id']}",
                 "protocol": ir["protocol"],
@@ -581,14 +614,21 @@ def pair_discovered_tunnels(
                 "status": "up" if both_up else ("degraded" if either_up else "down"),
                 "mtu": ir.get("mtu"), "port": ir.get("port"), "subnet_prefix": ir.get("subnet_prefix"),
                 "iran": ir, "kharej": best_kh, "created_at": (mrec or {}).get("created_at"),
-            })
+            }
+            if ir["protocol"] == "esp_direct":
+                pair_rec["encap"] = ir.get("encap") or (mrec or {}).get("encap") or "no"
+                if ir.get("local_port") or (mrec or {}).get("local_port"):
+                    pair_rec["local_port"] = ir.get("local_port") or (mrec or {}).get("local_port")
+                if ir.get("remote_port") or (mrec or {}).get("remote_port"):
+                    pair_rec["remote_port"] = ir.get("remote_port") or (mrec or {}).get("remote_port")
+            paired_list.append(pair_rec)
         else:
             mrec = next(
                 (mr for mr in (managed_records or [])
                  if mr.get("protocol") == ir["protocol"] and mr.get("iran_node_id") == ir["node_id"] and int(mr.get("tunnel_id", 0) or 0) == ir["id"]),
                 None,
             )
-            paired_list.append({
+            pair_rec = {
                 "pair_id": (mrec or {}).get("pair_id") or f"{ir['protocol']}:{ir['node_id']}:{ir['id']}",
                 "label": (mrec or {}).get("label") or f"{TUNNEL_PROTOCOLS[ir['protocol']]['name']} #{ir['id']}",
                 "protocol": ir["protocol"], "protocol_name": TUNNEL_PROTOCOLS[ir["protocol"]]["name"],
@@ -596,12 +636,19 @@ def pair_discovered_tunnels(
                 "status": "up" if (ir.get("status") == "active" and ir.get("link_up")) else "down",
                 "mtu": ir.get("mtu"), "port": ir.get("port"), "subnet_prefix": ir.get("subnet_prefix"),
                 "iran": ir, "kharej": None, "created_at": (mrec or {}).get("created_at"),
-            })
+            }
+            if ir["protocol"] == "esp_direct":
+                pair_rec["encap"] = ir.get("encap") or (mrec or {}).get("encap") or "no"
+                if ir.get("local_port") or (mrec or {}).get("local_port"):
+                    pair_rec["local_port"] = ir.get("local_port") or (mrec or {}).get("local_port")
+                if ir.get("remote_port") or (mrec or {}).get("remote_port"):
+                    pair_rec["remote_port"] = ir.get("remote_port") or (mrec or {}).get("remote_port")
+            paired_list.append(pair_rec)
 
     for kh in kharejs:
         if (kh["node_id"], kh["protocol"], kh["id"]) in used_kharej:
             continue
-        paired_list.append({
+        pair_rec = {
             "pair_id": f"{kh['protocol']}:{kh['node_id']}:{kh['id']}",
             "label": f"{TUNNEL_PROTOCOLS[kh['protocol']]['name']} #{kh['id']} (Kharej)",
             "protocol": kh["protocol"], "protocol_name": TUNNEL_PROTOCOLS[kh["protocol"]]["name"],
@@ -609,7 +656,14 @@ def pair_discovered_tunnels(
             "status": "up" if (kh.get("status") == "active" and kh.get("link_up")) else "down",
             "mtu": kh.get("mtu"), "port": kh.get("port"), "subnet_prefix": kh.get("subnet_prefix"),
             "iran": None, "kharej": kh, "created_at": None,
-        })
+        }
+        if kh["protocol"] == "esp_direct":
+            pair_rec["encap"] = kh.get("encap") or "no"
+            if kh.get("local_port"):
+                pair_rec["local_port"] = kh.get("local_port")
+            if kh.get("remote_port"):
+                pair_rec["remote_port"] = kh.get("remote_port")
+        paired_list.append(pair_rec)
 
     return paired_list
 
@@ -796,6 +850,8 @@ def recommend_tunnel_params(
     elif protocol == "esp_direct":
         rec["mode"] = "xforwarder"
         rec["encap"] = "no"
+        rec["local_port"] = 4502
+        rec["remote_port"] = (45100 + tid) if (45100 + tid) <= 65535 else 45200
         rec["psk"] = secrets.token_hex(32)
         mismatched_esp: List[str] = []
         for ep in endpoints:
@@ -812,7 +868,7 @@ def recommend_tunnel_params(
                 mismatched_esp.append(f"{ep.get('ifname') or ('esp' + str(ep.get('id', '?')))} (port {ep_port})")
         if mismatched_esp:
             warnings.append(
-                f"Existing ESP-Direct tunnel(s) {', '.join(mismatched_esp)} use a different IKEv2 port than {port}; strongSwan shares one global port per server. Run Optimize on existing tunnel(s) after creation to align all ESP tunnels to {port}."
+                f"Existing ESP-Direct tunnel(s) {', '.join(mismatched_esp)} use a different IKEv2 port than {port}; strongSwan shares one global port per server. Run Rebuild on existing tunnel(s) after creation to align all ESP tunnels to {port}."
             )
     elif protocol == "tcp_tun":
         if min_ram < 1000 or min_cores <= 1:
