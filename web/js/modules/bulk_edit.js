@@ -356,10 +356,10 @@ function renderBulkSummaryHeader(selectedRules) {
         haproxy: "HAProxy",
         nginx: "Nginx",
         nftables: "NFTables",
-        nftables_dsr: "DSR UP",
-        nftables_dsr_relay: "DSR Spoof",
-        nftables_dsr_synack: "DSR Iran",
-        nftables_dsr_direct: "DSR Outside"
+        nftables_dsr: "DSR Classic · Iran",
+        nftables_dsr_relay: "DSR Classic · Outside",
+        nftables_dsr_synack: "DSR Hybrid · Iran",
+        nftables_dsr_direct: "DSR Hybrid · Outside"
     };
     badgesEl.innerHTML = Array.from(typeCounts.entries())
         .map(([dt, cnt]) => `<span class="mono-tag">${cnt}× ${escapeHtml(labelMap[dt] || dt.toUpperCase())}</span>`)

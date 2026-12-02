@@ -67,10 +67,10 @@ export function populateTrafficEntitySelect(selectedType, selectedId) {
         typeOptgroup.innerHTML = `
             <option value="method:haproxy">Direct IPv6 Relay (HAProxy)</option>
             <option value="method:nftables">Kernel Tunnel DNAT (NFTables)</option>
-            <option value="method:nftables_dsr">NFTables DSR (UP)</option>
-            <option value="method:nftables_dsr_relay">NFTables DSR (Spoof)</option>
-            <option value="method:nftables_dsr_synack">NFTables DSR (SYN-ACK · Iran)</option>
-            <option value="method:nftables_dsr_direct">NFTables DSR (Direct · Outside)</option>
+            <option value="method:nftables_dsr">DSR Classic · Iran (All-Packet)</option>
+            <option value="method:nftables_dsr_relay">DSR Classic · Outside (3-Hop SNAT)</option>
+            <option value="method:nftables_dsr_synack">DSR Hybrid · Iran (SYN-ACK Bypass)</option>
+            <option value="method:nftables_dsr_direct">DSR Hybrid · Outside (Direct Return)</option>
             <option value="tunnel_type:gre">GRE Tunnels (gre*)</option>
             <option value="tunnel_type:ipip">IPIP Tunnels (ipip*)</option>
             <option value="tunnel_type:wireguard">WireGuard / AWG (awg*)</option>
@@ -332,10 +332,10 @@ export async function loadTrafficModalData() {
             const methodLabelMap = {
                 haproxy: "Direct IPv6 (HAProxy Relay)",
                 nftables: "Kernel Tunnel DNAT (NFTables)",
-                nftables_dsr: "NFTables DSR (UP)",
-                nftables_dsr_relay: "NFTables DSR (Spoof)",
-                nftables_dsr_synack: "NFTables DSR (SYN-ACK · Iran)",
-                nftables_dsr_direct: "NFTables DSR (Direct · Outside)"
+                nftables_dsr: "DSR Classic · Iran (All-Packet)",
+                nftables_dsr_relay: "DSR Classic · Outside (3-Hop SNAT)",
+                nftables_dsr_synack: "DSR Hybrid · Iran (SYN-ACK Bypass)",
+                nftables_dsr_direct: "DSR Hybrid · Outside (Direct Return)"
             };
             const methodLabel = methodLabelMap[entityId] || entityId;
             titleEl.textContent = `${methodLabel} Analytics`;

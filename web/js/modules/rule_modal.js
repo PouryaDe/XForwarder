@@ -6,13 +6,15 @@ import { API_BASE } from "./api.js";
 import { escapeHtml, showToast, getRuleId } from "./utils.js";
 import { currentRules, lastNetwork, setLastNetwork } from "./state.js";
 import { updateCategoryDatalist } from "./rules.js";
-import { t } from "./i18n.js";
+import { t, onLanguageChanged } from "./i18n.js";
 
 let currentModalDestinations = [];
 let draggedModalPrioIndex = null;
 let currentEditingRuleId = null;
 let lastAutoInboundPort = "";
 let lastAutoRuleName = "";
+let activeAdvisorScenario = null;
+let advisorLangHookRegistered = false;
 
 /**
  * Parses comma/space separated excluded ports or small sub-ranges (e.g. "22, 443, 1001").
@@ -313,23 +315,115 @@ function buildLbMemberRowHtml(member, mIdx, destType, isRangeRule, totalCount) {
     `;
 }
 
-function buildDestTypeOptionsHtml(selectedType, isRange) {
-    const sel = isRange
-        ? (isRangeCompatibleType(selectedType) ? String(selectedType).toLowerCase() : "nftables")
-        : String(selectedType || "haproxy").toLowerCase();
-    const nftRangeOpts = `
-        <option value="nftables" ${sel === "nftables" ? "selected" : ""}>NFTables (Kernel DNAT)</option>
-        <option value="nftables_dsr" ${sel === "nftables_dsr" ? "selected" : ""}>NFTables DSR (UP)</option>
-        <option value="nftables_dsr_relay" ${sel === "nftables_dsr_relay" ? "selected" : ""}>NFTables DSR (Spoof)</option>
+/**
+ * Reads the currently selected inbound rule protocol ('tcp', 'udp', or 'both').
+ */
+function getCurrentProtocol() {
+    const protoEl = document.getElementById("formProto");
+    const val = String((protoEl && protoEl.value) || "both").toLowerCase().trim();
+    return (val === "tcp" || val === "udp" || val === "both") ? val : "both";
+}
+
+/**
+ * Returns false when a forwarding method is incompatible with the selected protocol.
+ * DSR Hybrid relies on TCP SYN-ACK return and cannot operate in UDP-only mode.
+ */
+function isProtocolCompatibleType(destType, proto) {
+    const s = String(destType || "").toLowerCase().trim();
+    const p = String(proto || "both").toLowerCase().trim();
+    if (p === "udp" && (s === "nftables_dsr_synack" || s === "nftables_dsr_direct")) {
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Builds grouped `<optgroup>` `<option>` HTML for destination forwarding methods,
+ * filtered by port-range compatibility and selected protocol.
+ */
+function buildDestTypeOptionsHtml(selectedType, isRange, protocol = null) {
+    const proto = String(protocol || getCurrentProtocol()).toLowerCase();
+    let sel = String(selectedType || "haproxy").toLowerCase();
+    if (isRange && !isRangeCompatibleType(sel)) {
+        sel = "nftables";
+    } else if (!isProtocolCompatibleType(sel, proto)) {
+        sel = "nftables";
+    }
+
+    const optStdLbl = escapeHtml(t("modal.optgroup_standard", {}, "Standard Relay & Proxy"));
+    const optClassicLbl = escapeHtml(t("modal.optgroup_dsr_classic", {}, "DSR Classic · Full Return (TCP / UDP / Range / IPv6)"));
+    const optHybridLbl = escapeHtml(t("modal.optgroup_dsr_hybrid", {}, "DSR Hybrid · SYN-ACK Tunnel (Single TCP IPv4)"));
+
+    const stdOpts = isRange
+        ? `<option value="nftables" ${sel === "nftables" ? "selected" : ""}>NFTables (Kernel DNAT)</option>`
+        : `
+            <option value="haproxy" ${sel === "haproxy" ? "selected" : ""}>HAProxy (IPv6)</option>
+            <option value="nginx" ${sel === "nginx" ? "selected" : ""}>Nginx (Stream)</option>
+            <option value="nftables" ${sel === "nftables" ? "selected" : ""}>NFTables (Kernel DNAT)</option>
+        `;
+
+    const dsrClassicOpts = `
+        <option value="nftables_dsr" ${sel === "nftables_dsr" ? "selected" : ""}>DSR Classic · Iran (All-Packet)</option>
+        <option value="nftables_dsr_relay" ${sel === "nftables_dsr_relay" ? "selected" : ""}>DSR Classic · Outside (3-Hop SNAT)</option>
     `;
-    if (isRange) return nftRangeOpts;
+
+    const showHybrid = !isRange && proto !== "udp";
+    const dsrHybridGroup = showHybrid ? `
+        <optgroup label="${optHybridLbl}">
+            <option value="nftables_dsr_synack" ${sel === "nftables_dsr_synack" ? "selected" : ""}>DSR Hybrid · Iran (SYN-ACK Bypass)</option>
+            <option value="nftables_dsr_direct" ${sel === "nftables_dsr_direct" ? "selected" : ""}>DSR Hybrid · Outside (Direct Return)</option>
+        </optgroup>
+    ` : "";
+
     return `
-        <option value="haproxy" ${sel === "haproxy" ? "selected" : ""}>HAProxy (IPv6)</option>
-        <option value="nginx" ${sel === "nginx" ? "selected" : ""}>Nginx (Stream)</option>
-        ${nftRangeOpts}
-        <option value="nftables_dsr_synack" ${sel === "nftables_dsr_synack" ? "selected" : ""}>NFTables DSR (SYN-ACK · Iran)</option>
-        <option value="nftables_dsr_direct" ${sel === "nftables_dsr_direct" ? "selected" : ""}>NFTables DSR (Direct · Outside)</option>
+        <optgroup label="${optStdLbl}">
+            ${stdOpts}
+        </optgroup>
+        <optgroup label="${optClassicLbl}">
+            ${dsrClassicOpts}
+        </optgroup>
+        ${dsrHybridGroup}
     `;
+}
+
+/**
+ * Rebuilds destination type dropdowns when protocol or range constraints change,
+ * gracefully falling back incompatible rows to NFTables Kernel DNAT.
+ */
+function refreshProtocolConstraintUI(showNotice = false) {
+    const inbound = getCurrentInboundSpec();
+    const isRange = Boolean(inbound && inbound.rangeStr);
+    const proto = getCurrentProtocol();
+    const boxes = document.querySelectorAll("#destinationsContainer .priority-box");
+    const switchedPrios = [];
+
+    boxes.forEach((box, idx) => {
+        const selectEl = box.querySelector(".dest-type");
+        if (!selectEl) return;
+        const prev = String(selectEl.value || "nftables").toLowerCase();
+        selectEl.innerHTML = buildDestTypeOptionsHtml(prev, isRange, proto);
+        if (isRange && !isRangeCompatibleType(prev)) {
+            selectEl.value = "nftables";
+            if (currentModalDestinations[idx]) {
+                currentModalDestinations[idx].type = "nftables";
+            }
+        } else if (!isProtocolCompatibleType(prev, proto)) {
+            selectEl.value = "nftables";
+            switchedPrios.push(idx + 1);
+            if (currentModalDestinations[idx]) {
+                currentModalDestinations[idx].type = "nftables";
+            }
+        }
+        handleDestTypeChange(selectEl);
+    });
+
+    if (showNotice && switchedPrios.length > 0) {
+        const prioStr = switchedPrios.join(", ");
+        showToast(
+            t("modal.udp_hybrid_switched", { prio: prioStr }, `DSR Hybrid is TCP-only; Priority #${prioStr} switched to NFTables (Kernel DNAT) for UDP.`),
+            "warning"
+        );
+    }
 }
 
 function refreshRangeConstraintUI() {
@@ -340,16 +434,12 @@ function refreshRangeConstraintUI() {
         hintEl.style.display = isRange ? "inline-flex" : "none";
     }
 
+    refreshProtocolConstraintUI(false);
+
     const boxes = document.querySelectorAll("#destinationsContainer .priority-box");
     boxes.forEach((box) => {
-        const selectEl = box.querySelector(".dest-type");
         const portEl = box.querySelector(".dest-port");
-        if (selectEl) {
-            const prev = selectEl.value || "nftables";
-            selectEl.innerHTML = buildDestTypeOptionsHtml(prev, isRange);
-            if (isRange && !isRangeCompatibleType(prev)) selectEl.value = "nftables";
-            handleDestTypeChange(selectEl);
-        } else if (portEl) {
+        if (portEl && !box.querySelector(".dest-type")) {
             portEl.placeholder = isRange
                 ? (t("modal.dest_port_range_placeholder", {}, "Same range or single port"))
                 : "Default";
@@ -379,6 +469,7 @@ export function openAddRuleModal() {
     if (!modal) return;
 
     if (form) form.reset();
+    resetRuleAdvisorUI();
     if (title) title.innerText = t("modal.rule_title_add");
     updateCategoryDatalist(currentRules);
 
@@ -645,6 +736,7 @@ function _populateRuleModalFromRule(rule, { isClone = false } = {}) {
         ? `!= ${rule.excluded_ports.join(", ")}`
         : (rule.port_range || rule.port);
     if (form) form.reset();
+    resetRuleAdvisorUI();
     if (title) {
         title.innerText = isClone
             ? t("modal.rule_title_clone", { port: displayPort }, `Clone Port Rule :${displayPort}`)
@@ -724,6 +816,7 @@ export function closeRuleModal() {
     const modal = document.getElementById("ruleModal");
     if (modal) modal.classList.remove("show");
     currentEditingRuleId = null;
+    resetRuleAdvisorUI();
     const portEl = document.getElementById("formPort");
     if (portEl) portEl.classList.remove("is-conflict");
     const alertEl = document.getElementById("inboundPortAlert");
@@ -1280,6 +1373,233 @@ function buildDsrFlowPreviewHtml(opts) {
     `;
 }
 
+const RULE_SCENARIO_PRESETS = {
+    vless_tcp: {
+        proto: "tcp",
+        type: "nftables",
+        typeLabel: "NFTables (Kernel DNAT) / DSR Hybrid",
+        tunKey: "modal.adv_desc_vless_tcp_tun",
+        tunFallback: "ESP-Direct, GRE-FOU, or IPIP-FOU (use TCP-TUN if UDP/ESP is throttled)",
+        typeKey: "modal.adv_desc_vless_tcp_type",
+        typeFallback: "NFTables (Kernel DNAT) for safest 2-way stability, or DSR Hybrid (Iran + Outside) for direct Outside download (requires BCP38 check)."
+    },
+    wireguard_udp: {
+        proto: "udp",
+        type: "nftables",
+        typeLabel: "NFTables (Kernel DNAT)",
+        tunKey: "modal.adv_desc_wg_udp_tun",
+        tunFallback: "GRE-FOU, IPIP-FOU, or ESP-Direct (avoid TCP-TUN for UDP-heavy VPNs)",
+        typeKey: "modal.adv_desc_wg_udp_type",
+        typeFallback: "NFTables (Kernel DNAT) — reliable 2-way UDP behind CGNAT. Use DSR Classic · Iran only if Outside ISP permits UDP spoofing."
+    },
+    openvpn_mixed: {
+        proto: "both",
+        type: "nftables",
+        typeLabel: "NFTables (Kernel DNAT)",
+        tunKey: "modal.adv_desc_ovpn_tun",
+        tunFallback: "ESP-Direct or GRE-FOU (for TCP+UDP & ranges); TCP-TUN on strict networks",
+        typeKey: "modal.adv_desc_ovpn_type",
+        typeFallback: "NFTables (Kernel DNAT) — supports TCP+UDP, 1:1 port ranges, exclusions, and Load Balancing seamlessly."
+    },
+    direct_ipv6: {
+        proto: "tcp",
+        type: "haproxy",
+        typeLabel: "HAProxy (IPv6)",
+        tunKey: "modal.adv_desc_ipv6_tun",
+        tunFallback: "No Tunnel needed (direct IPv6 between Iran & Outside)",
+        typeKey: "modal.adv_desc_ipv6_type",
+        typeFallback: "HAProxy (IPv6) — zero-copy kernel splice, native PROXY v2 & L4 health probing (Priority #1 recommended)."
+    }
+};
+
+/**
+ * Clears active advisor chip selection and hides the recommendation banner.
+ */
+function resetRuleAdvisorUI() {
+    activeAdvisorScenario = null;
+    document.querySelectorAll("#ruleAdvisorChips .advisor-chip").forEach(btn => btn.classList.remove("is-active"));
+    const recEl = document.getElementById("ruleAdvisorRec");
+    if (recEl) {
+        recEl.style.display = "none";
+        recEl.innerHTML = "";
+    }
+}
+
+/**
+ * Toggles or renders the tunnel & forwarding recommendation banner for a workload preset.
+ */
+function selectRuleAdvisorScenario(scenarioKey, forceOpen = false) {
+    const chipsWrap = document.getElementById("ruleAdvisorChips");
+    const recEl = document.getElementById("ruleAdvisorRec");
+    if (!chipsWrap || !recEl) return;
+    const targetBtn = chipsWrap.querySelector(`.advisor-chip[data-scenario="${scenarioKey}"]`);
+    const wasActive = Boolean(targetBtn && targetBtn.classList.contains("is-active"));
+    chipsWrap.querySelectorAll(".advisor-chip").forEach(btn => btn.classList.remove("is-active"));
+
+    if ((!forceOpen && wasActive) || !RULE_SCENARIO_PRESETS[scenarioKey]) {
+        activeAdvisorScenario = null;
+        recEl.style.display = "none";
+        recEl.innerHTML = "";
+        return;
+    }
+
+    activeAdvisorScenario = scenarioKey;
+    const spec = RULE_SCENARIO_PRESETS[scenarioKey];
+    if (targetBtn) targetBtn.classList.add("is-active");
+    const tunLbl = escapeHtml(t("modal.adv_tunnel_lbl", {}, "Best Tunnel"));
+    const typeLbl = escapeHtml(t("modal.adv_method_lbl", {}, "Best Type"));
+    const tunDesc = escapeHtml(t(spec.tunKey, {}, spec.tunFallback));
+    const typeDesc = escapeHtml(t(spec.typeKey, {}, spec.typeFallback));
+    const applyLbl = escapeHtml(t("modal.adv_apply_btn", {}, "Apply Protocol & Type"));
+
+    recEl.innerHTML = `
+        <div class="advisor-rec-lines">
+            <div class="advisor-rec-row">
+                <span class="advisor-rec-key">${tunLbl}</span>
+                <span class="advisor-rec-val">${tunDesc}</span>
+            </div>
+            <div class="advisor-rec-row">
+                <span class="advisor-rec-key">${typeLbl}</span>
+                <span class="advisor-rec-val">${typeDesc}</span>
+            </div>
+        </div>
+        <div class="advisor-rec-actions">
+            <button type="button" class="btn-advisor-apply" data-apply-scenario="${escapeHtml(scenarioKey)}">${applyLbl}</button>
+        </div>
+    `;
+    recEl.style.display = "flex";
+}
+
+/**
+ * Applies a recommended protocol and Priority #1 forwarding type without overwriting user IPs.
+ */
+function applyRuleAdvisorPreset(scenarioKey) {
+    const spec = RULE_SCENARIO_PRESETS[scenarioKey];
+    if (!spec) return;
+    const protoEl = document.getElementById("formProto");
+    if (protoEl) {
+        protoEl.value = spec.proto;
+    }
+    const inbound = getCurrentInboundSpec();
+    const isRange = Boolean(inbound && inbound.rangeStr);
+    const firstBox = document.querySelector("#destinationsContainer .priority-box");
+    const targetType = (isRange && !isRangeCompatibleType(spec.type)) ? "nftables" : spec.type;
+    const appliedTypeLabel = (targetType === "nftables" && spec.type !== "nftables") ? "NFTables (Kernel DNAT)" : spec.typeLabel;
+    if (firstBox) {
+        const typeSelect = firstBox.querySelector(".dest-type");
+        if (typeSelect) {
+            typeSelect.innerHTML = buildDestTypeOptionsHtml(targetType, isRange, spec.proto);
+            typeSelect.value = targetType;
+            if (currentModalDestinations[0]) {
+                currentModalDestinations[0].type = targetType;
+            }
+            handleDestTypeChange(typeSelect);
+        }
+    }
+    refreshProtocolConstraintUI(true);
+    showToast(
+        t("modal.adv_applied_toast", { proto: spec.proto.toUpperCase(), type: appliedTypeLabel }, `Applied ${spec.proto.toUpperCase()} + ${appliedTypeLabel} recommendation to Priority #1`),
+        "success"
+    );
+}
+
+function getMethodGuideData(type, proto) {
+    const p = String(proto || "both").toLowerCase();
+    const map = {
+        haproxy: {
+            forKey: "modal.method_guide_haproxy_for",
+            forFb: "Direct IPv6 VLESS / Trojan / Reality (TCP or Mixed)",
+            tunKey: "modal.method_guide_haproxy_tun",
+            tunFb: "None (Direct IPv6)",
+            noteKey: "modal.method_guide_haproxy_note",
+            noteFb: "Zero-copy splice, supports PROXY v2 & L4 health check; UDP auto-uses Nginx."
+        },
+        nginx: {
+            forKey: "modal.method_guide_nginx_for",
+            forFb: "IPv4 / Domain direct proxy, Mixed TCP+UDP & Least-Conn LB",
+            tunKey: "modal.method_guide_nginx_tun",
+            tunFb: "None or any Tunnel IP",
+            noteKey: "modal.method_guide_nginx_note",
+            noteFb: "Single port only; supports up to 16 LB backends with passive fail detection."
+        },
+        nftables: {
+            forKey: "modal.method_guide_nftables_for",
+            forFb: "WireGuard, OpenVPN, Hysteria2, VLESS & Port Ranges",
+            tunKey: "modal.method_guide_nftables_tun",
+            tunFb: "ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN, AWG",
+            noteKey: "modal.method_guide_nftables_note",
+            noteFb: "2-way Kernel DNAT (O(1) maps + MSS clamp); works everywhere with zero BCP38 issues."
+        },
+        nftables_dsr: {
+            forKey: "modal.method_guide_dsr_for",
+            forFb: "Full-return UDP/TCP/IPv6/Range DSR on Iran (no conntrack)",
+            tunKey: "modal.method_guide_dsr_tun",
+            tunFb: "ESP-Direct, GRE-FOU, IPIP-FOU (Iran → Outside)",
+            noteKey: "modal.method_guide_dsr_note",
+            noteFb: "Requires 1:1 identical port and Outside DSR return/Spoof setup (no conntrack on Iran)."
+        },
+        nftables_dsr_relay: {
+            forKey: "modal.method_guide_dsr_relay_for",
+            forFb: "3-Server Outside intermediate relay (SNAT to 3rd server)",
+            tunKey: "modal.method_guide_dsr_relay_tun",
+            tunFb: "Receives from DSR Classic · Iran",
+            noteKey: "modal.method_guide_dsr_relay_note",
+            noteFb: "Uses conntrack+SNAT on Outside; returns directly to client with Iran IP (hides client IP from 3rd server)."
+        },
+        nftables_dsr_synack: {
+            forKey: "modal.method_guide_dsr_synack_for",
+            forFb: "High-speed TCP VLESS / Reality / SSH on Iran (single IPv4 port)",
+            tunKey: "modal.method_guide_dsr_synack_tun",
+            tunFb: "ESP-Direct, GRE-FOU, IPIP-FOU (paired with DSR Hybrid · Outside)",
+            noteKey: p === "both" ? "modal.method_guide_dsr_synack_note_both" : "modal.method_guide_dsr_synack_note_tcp",
+            noteFb: p === "both"
+                ? "TCP uses SYN-ACK DSR; UDP automatically falls back to 2-way tunnel DNAT."
+                : "Only SYN-ACK returns through tunnel; bulk download comes direct from Outside WAN."
+        },
+        nftables_dsr_direct: {
+            forKey: "modal.method_guide_dsr_direct_for",
+            forFb: "Outside receiver for DSR Hybrid (Local Xray or 3-Hop HAProxy)",
+            tunKey: "modal.method_guide_dsr_direct_tun",
+            tunFb: "Receives from DSR Hybrid · Iran (single IPv4 port)",
+            noteKey: p === "both" ? "modal.method_guide_dsr_direct_note_both" : "modal.method_guide_dsr_direct_note_tcp",
+            noteFb: p === "both"
+                ? "TCP returns direct via WAN; UDP falls back to 2-way tunnel forwarding."
+                : "Zero conntrack TCP, drops non-tunnel access, optional 3rd-hop Exit with PROXY v2."
+        }
+    };
+    return map[String(type || "nftables").toLowerCase()] || map.nftables;
+}
+
+export function refreshMethodGuide(box) {
+    if (!box) return;
+    const guideEl = box.querySelector(".dest-method-guide");
+    if (!guideEl) return;
+    const type = box.querySelector(".dest-type")?.value || "haproxy";
+    const proto = getCurrentProtocol();
+    const info = getMethodGuideData(type, proto);
+
+    const lblFor = escapeHtml(t("modal.guide_best_for", {}, "Best for"));
+    const lblTun = escapeHtml(t("modal.guide_tunnel", {}, "Tunnel"));
+    const lblNote = escapeHtml(t("modal.guide_note", {}, "Note"));
+
+    const txtFor = escapeHtml(t(info.forKey, {}, info.forFb));
+    const txtTun = escapeHtml(t(info.tunKey, {}, info.tunFb));
+    const txtNote = escapeHtml(t(info.noteKey, {}, info.noteFb));
+
+    guideEl.innerHTML = `
+        <div class="method-guide-line">
+            <span class="method-guide-pill">${lblFor}</span>
+            <span class="method-guide-text">${txtFor}</span>
+            <span class="method-guide-sep">·</span>
+            <span class="method-guide-pill is-tun">${lblTun}</span>
+            <span class="method-guide-text">${txtTun}</span>
+        </div>
+        <div class="method-guide-note">
+            <strong>${lblNote}:</strong> ${txtNote}
+        </div>
+    `;
+}
+
 export function refreshDsrFlowPreview(box) {
     if (!box) return;
     const guideEl = box.querySelector(".dest-dsr-flow-guide");
@@ -1390,7 +1710,11 @@ export function renderDestinationRow(dest, index, totalCount) {
     const isPrimary = prio === 1;
     const inboundSpec = getCurrentInboundSpec();
     const isRangeRule = Boolean(inboundSpec && inboundSpec.rangeStr);
-    const type = (isRangeRule && !isNftablesType(dest.type)) ? "nftables" : (dest.type || (isPrimary ? "haproxy" : "nftables"));
+    const rawType = (isRangeRule && !isNftablesType(dest.type))
+        ? "nftables"
+        : (dest.type || (isPrimary ? "haproxy" : "nftables"));
+    const effProto = getCurrentProtocol();
+    const type = isProtocolCompatibleType(rawType, effProto) ? rawType : "nftables";
     const target = dest.target || "";
     const port = dest.port_range || (dest.port !== undefined && dest.port !== null ? dest.port : "");
     const comment = dest.comment || "";
@@ -1501,7 +1825,7 @@ export function renderDestinationRow(dest, index, totalCount) {
             <div class="form-group dest-col-type">
                 <label>${escapeHtml(t("modal.dest_type"))}</label>
                 <select class="form-control dest-type" onchange="handleDestTypeChange(this)">
-                    ${buildDestTypeOptionsHtml(type, isRangeRule)}
+                    ${buildDestTypeOptionsHtml(type, isRangeRule, effProto)}
                 </select>
             </div>
             <div class="form-group dest-col-target" style="display:${lbEnabled ? "none" : "block"};">
@@ -1552,6 +1876,7 @@ export function renderDestinationRow(dest, index, totalCount) {
                 <span class="lb-pool-note">${escapeHtml(type === "nftables" ? t("modal.lb_nft_family_note", {}, "NFTables requires all pool IPs to be the same family.") : t("modal.lb_nginx_note", {}, "Nginx passively skips failed TCP targets (max_fails=2)."))}</span>
             </div>
         </div>
+        <div class="dest-method-guide"></div>
         <div class="dest-meta-row dest-dsr-row" style="display:${showDsrRow ? "grid" : "none"};">
             <div class="form-group flex-1 dest-spoof-ip-group">
                 <label class="label-with-tip">
@@ -1689,6 +2014,7 @@ export function renderDestinationRow(dest, index, totalCount) {
     if (lbEnabled) {
         refreshLbBoxState(div);
     }
+    refreshMethodGuide(div);
     refreshDsrFlowPreview(div);
 
     return div;
@@ -1855,6 +2181,7 @@ export function handleDestTypeChange(selectEl) {
     if (lbActive) {
         refreshLbBoxState(row);
     }
+    refreshMethodGuide(row);
     if (!targetInput) {
         refreshDsrFlowPreview(row);
         return;
@@ -2600,7 +2927,33 @@ export function initRuleModal(fetchStatusCallback) {
     const formProtoEl = document.getElementById("formProto");
     if (formProtoEl) {
         formProtoEl.addEventListener("change", () => {
+            refreshProtocolConstraintUI(true);
             document.querySelectorAll("#destinationsContainer .priority-box").forEach(b => refreshDsrFlowPreview(b));
+        });
+    }
+
+    if (!advisorLangHookRegistered && typeof onLanguageChanged === "function") {
+        advisorLangHookRegistered = true;
+        onLanguageChanged(() => {
+            if (activeAdvisorScenario) {
+                selectRuleAdvisorScenario(activeAdvisorScenario, true);
+            }
+            refreshProtocolConstraintUI(false);
+        });
+    }
+
+    const advisorBox = document.getElementById("ruleAdvisorBox");
+    if (advisorBox) {
+        advisorBox.addEventListener("click", (ev) => {
+            const chip = ev.target.closest(".advisor-chip");
+            if (chip && chip.dataset.scenario) {
+                selectRuleAdvisorScenario(chip.dataset.scenario);
+                return;
+            }
+            const applyBtn = ev.target.closest(".btn-advisor-apply");
+            if (applyBtn && applyBtn.dataset.applyScenario) {
+                applyRuleAdvisorPreset(applyBtn.dataset.applyScenario);
+            }
         });
     }
 
@@ -2758,7 +3111,7 @@ export function initRuleModal(fetchStatusCallback) {
                         ? (d.port !== null && !d.port_range)
                         : (d.port !== null && d.port !== inbound.start);
                     if (portMismatch) {
-                        showToast(`Priority #${i + 1} (NFTables DSR) requires destination port to match inbound port (${inbound.rangeStr || inbound.start})`, "error");
+                        showToast(`Priority #${i + 1} (DSR Classic · Iran) requires destination port to match inbound port (${inbound.rangeStr || inbound.start})`, "error");
                         return;
                     }
                 }
@@ -2779,16 +3132,16 @@ export function initRuleModal(fetchStatusCallback) {
                     }
                 }
                 if (d.type === "nftables_dsr_relay" && (!d.spoof_ip || !d.spoof_ip.trim())) {
-                    showToast(`Priority #${i + 1} (NFTables DSR Relay) requires Iran / Spoof IP`, "error");
+                    showToast(`Priority #${i + 1} (DSR Classic · Outside) requires Iran / Spoof IP`, "error");
                     return;
                 }
                 if (d.type === "nftables_dsr_direct") {
                     if (!d.spoof_ip || !d.spoof_ip.trim()) {
-                        showToast(`Priority #${i + 1} (NFTables DSR Direct) requires Iran / Spoof IP`, "error");
+                        showToast(`Priority #${i + 1} (DSR Hybrid · Outside) requires Iran / Spoof IP`, "error");
                         return;
                     }
                     if (!d.ingress_iface || !d.ingress_iface.trim()) {
-                        showToast(`Priority #${i + 1} (NFTables DSR Direct) requires Inbound Tunnel Interface`, "error");
+                        showToast(`Priority #${i + 1} (DSR Hybrid · Outside) requires Inbound Tunnel Interface`, "error");
                         return;
                     }
                     if (d._invalidExitPortInput) {

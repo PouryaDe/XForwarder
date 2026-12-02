@@ -287,7 +287,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.15.0</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.15.1</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2014,7 +2014,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.15.0</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.15.1</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -2314,6 +2314,27 @@
                             <datalist id="categoryDatalist"></datalist>
                         </div>
                     </div>
+                </div>
+
+                <div class="rule-advisor-box" id="ruleAdvisorBox">
+                    <div class="rule-advisor-head">
+                        <div class="rule-advisor-title-wrap">
+                            <span class="rule-advisor-badge">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                            </span>
+                            <div>
+                                <div class="rule-advisor-title" data-i18n="modal.advisor_title">Service & Tunnel Guide</div>
+                                <div class="rule-advisor-sub" data-i18n="modal.advisor_sub">Pick your workload to see the best tunnel & forwarding type</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="rule-advisor-chips" id="ruleAdvisorChips">
+                        <button type="button" class="advisor-chip" data-scenario="vless_tcp" data-i18n="modal.adv_vless_tcp">VLESS / Reality (TCP)</button>
+                        <button type="button" class="advisor-chip" data-scenario="wireguard_udp" data-i18n="modal.adv_wireguard_udp">WireGuard / Hysteria2 (UDP)</button>
+                        <button type="button" class="advisor-chip" data-scenario="openvpn_mixed" data-i18n="modal.adv_openvpn_mixed">OpenVPN / Mixed / Range</button>
+                        <button type="button" class="advisor-chip" data-scenario="direct_ipv6" data-i18n="modal.adv_direct_ipv6">Direct IPv6 (No Tunnel)</button>
+                    </div>
+                    <div class="advisor-rec-banner" id="ruleAdvisorRec" style="display:none;"></div>
                 </div>
 
                 <div class="destinations-section">
@@ -3052,10 +3073,10 @@
                                 <option value="haproxy">HAProxy (IPv6 / TCP)</option>
                                 <option value="nginx">Nginx (Stream)</option>
                                 <option value="nftables">NFTables (Kernel DNAT)</option>
-                                <option value="nftables_dsr">NFTables DSR (UP)</option>
-                                <option value="nftables_dsr_relay">NFTables DSR (Spoof)</option>
-                                <option value="nftables_dsr_synack">NFTables DSR (SYN-ACK · Iran)</option>
-                                <option value="nftables_dsr_direct">NFTables DSR (Direct · Outside)</option>
+                                <option value="nftables_dsr">DSR Classic · Iran (All-Packet)</option>
+                                <option value="nftables_dsr_relay">DSR Classic · Outside (3-Hop SNAT)</option>
+                                <option value="nftables_dsr_synack">DSR Hybrid · Iran (SYN-ACK Bypass)</option>
+                                <option value="nftables_dsr_direct">DSR Hybrid · Outside (Direct Return)</option>
                             </select>
                         </div>
 

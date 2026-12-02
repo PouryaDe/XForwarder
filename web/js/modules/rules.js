@@ -441,10 +441,10 @@ function getPrioTagClass(prio) {
 
 function formatDestTypeLabel(destType) {
     const s = String(destType || "haproxy").toLowerCase();
-    if (s === "nftables_dsr") return "NFTABLES DSR";
-    if (s === "nftables_dsr_relay") return "NFTABLES DSR RELAY";
-    if (s === "nftables_dsr_synack") return "NFTABLES DSR SYN-ACK";
-    if (s === "nftables_dsr_direct") return "NFTABLES DSR DIRECT";
+    if (s === "nftables_dsr") return "DSR CLASSIC · IRAN";
+    if (s === "nftables_dsr_relay") return "DSR CLASSIC · OUTSIDE";
+    if (s === "nftables_dsr_synack") return "DSR HYBRID · IRAN";
+    if (s === "nftables_dsr_direct") return "DSR HYBRID · OUTSIDE";
     return s.toUpperCase();
 }
 

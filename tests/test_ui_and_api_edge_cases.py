@@ -2205,11 +2205,11 @@ stream {
         with open(sh_path, "r", encoding="utf-8") as f:
             sh_code = f.read()
 
-        # 1. Version 1.15.0 alignment across stack
-        self.assertIn('APP_VERSION = "1.15.0"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.15.0"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.15.0</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.15.0</span>', html)
+        # 1. Version 1.15.1 alignment across stack
+        self.assertIn('APP_VERSION = "1.15.1"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.15.1"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.15.1</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.15.1</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
 
@@ -3296,15 +3296,21 @@ stream {
         self.assertIn('pLabel = exclList.length > 0 ? `!={${exclList.join(", ")}}` : (r.port_range || r.port)', traffic_js)
 
     def test_dsr_labels_and_category_actions_ui(self):
-        """Verifies shortened DSR labels (UP/Spoof), icon-only category copy with tooltip,
-        category hide/show eye toggle with collapse CSS, and bulk-delete endpoint."""
+        """Verifies unified Option B DSR labels across UI modules, protocol-aware filtering,
+        interactive service/tunnel advisor, category hide/show eye toggle, and bulk-delete endpoint."""
         web_dir = os.path.join(REPO_ROOT, "web")
+        with open(os.path.join(web_dir, "index.html"), "r", encoding="utf-8") as f:
+            index_html = f.read()
         with open(os.path.join(web_dir, "js", "modules", "rule_modal.js"), "r", encoding="utf-8") as f:
             modal_js = f.read()
         with open(os.path.join(web_dir, "js", "modules", "traffic.js"), "r", encoding="utf-8") as f:
             traffic_js = f.read()
+        with open(os.path.join(web_dir, "js", "modules", "bulk_edit.js"), "r", encoding="utf-8") as f:
+            bulk_js = f.read()
         with open(os.path.join(web_dir, "js", "modules", "rules.js"), "r", encoding="utf-8") as f:
             rules_js = f.read()
+        with open(os.path.join(web_dir, "js", "modules", "i18n.js"), "r", encoding="utf-8") as f:
+            i18n_js = f.read()
         with open(os.path.join(web_dir, "app.js"), "r", encoding="utf-8") as f:
             app_js = f.read()
         with open(os.path.join(web_dir, "style.css"), "r", encoding="utf-8") as f:
@@ -3312,10 +3318,43 @@ stream {
         with open(os.path.join(REPO_ROOT, "core", "web_server.py"), "r", encoding="utf-8") as f:
             ws_py = f.read()
 
-        self.assertIn(">NFTables DSR (UP)<", modal_js)
-        self.assertIn(">NFTables DSR (Spoof)<", modal_js)
-        self.assertIn(">NFTables DSR (UP)<", traffic_js)
-        self.assertIn(">NFTables DSR (Spoof)<", traffic_js)
+        expected_labels = (
+            "DSR Classic · Iran (All-Packet)",
+            "DSR Classic · Outside (3-Hop SNAT)",
+            "DSR Hybrid · Iran (SYN-ACK Bypass)",
+            "DSR Hybrid · Outside (Direct Return)",
+        )
+        for lbl in expected_labels:
+            self.assertIn(f">{lbl}<", modal_js)
+            self.assertIn(f">{lbl}<", traffic_js)
+            self.assertIn(f">{lbl}<", index_html)
+
+        self.assertIn('nftables_dsr: "DSR Classic · Iran"', bulk_js)
+        self.assertIn('nftables_dsr_relay: "DSR Classic · Outside"', bulk_js)
+        self.assertIn('nftables_dsr_synack: "DSR Hybrid · Iran"', bulk_js)
+        self.assertIn('nftables_dsr_direct: "DSR Hybrid · Outside"', bulk_js)
+        self.assertIn('"DSR CLASSIC · IRAN"', rules_js)
+        self.assertIn('"DSR HYBRID · OUTSIDE"', rules_js)
+
+        # Protocol-aware filtering & interactive advisor + method guide
+        self.assertIn("function isProtocolCompatibleType", modal_js)
+        self.assertIn("function refreshProtocolConstraintUI", modal_js)
+        self.assertIn("RULE_SCENARIO_PRESETS", modal_js)
+        self.assertIn("export function refreshMethodGuide", modal_js)
+        self.assertIn('id="ruleAdvisorBox"', index_html)
+        for scenario in ("vless_tcp", "wireguard_udp", "openvpn_mixed", "direct_ipv6"):
+            self.assertIn(f'data-scenario="{scenario}"', index_html)
+            self.assertIn(f"{scenario}:", modal_js)
+
+        for key in (
+            "modal.optgroup_dsr_hybrid",
+            "modal.advisor_title",
+            "modal.adv_desc_vless_tcp_tun",
+            "modal.adv_desc_wg_udp_tun",
+            "modal.method_guide_nftables_for",
+            "modal.method_guide_dsr_synack_note_both",
+        ):
+            self.assertEqual(i18n_js.count(f'"{key}"'), 2, f"Expected EN+FA entries for {key}")
 
         self.assertIn("btn-cat-action is-toggle", rules_js)
         self.assertIn("btn-cat-action is-copy", rules_js)
@@ -3914,20 +3953,23 @@ function syncMockBoxesFromRule(rule) {
     priorityBoxes.length = 0;
     (rule.destinations || []).forEach(d => {
         const sub = {
-            ".dest-type": { value: d.type || "haproxy" },
+            ".dest-type": { value: d.type || "haproxy", innerHTML: "" },
             ".dest-target": { value: d.target || "" },
             ".dest-port": { value: d.port !== undefined && d.port !== null ? String(d.port) : "", dataset: {} },
             ".dest-enabled-check": { checked: d.enabled !== false },
             ".dest-proxy-proto": { checked: Boolean(d.proxy_protocol) },
             ".dest-is-relay": { checked: Boolean(d.is_relay) },
             ".dest-comment": { value: d.comment || "" },
-            ".dest-lb-enabled": { checked: Boolean(d.lb_enabled) }
+            ".dest-lb-enabled": { checked: Boolean(d.lb_enabled) },
+            ".dest-method-guide": { innerHTML: "" }
         };
-        priorityBoxes.push({
+        const box = {
             querySelector: (s) => sub[s] || null,
             querySelectorAll: () => [],
             _sub: sub
-        });
+        };
+        sub[".dest-type"].closest = (c) => (c === ".priority-box" ? box : null);
+        priorityBoxes.push(box);
     });
 }
 
@@ -4008,11 +4050,33 @@ makeEl("excludedTagEditor");
 makeEl("destinationsContainer");
 makeEl("btnSaveRule");
 makeEl("categoryDatalist");
-makeEl("toastContainer");
+makeEl("toastContainer", {
+    appendChild(node) {
+        if (node && (node._rawHtml || node.innerHTML || node.innerText)) {
+            toastCalls.push({ className: node.className || "", text: String(node._rawHtml || node.innerHTML || node.innerText) });
+        }
+    }
+});
+const advisorChips = ["vless_tcp", "wireguard_udp", "openvpn_mixed", "direct_ipv6"].map(k => makeEl("_chip_" + k, {
+    dataset: { scenario: k }
+}));
+const advisorRecEl = makeEl("ruleAdvisorRec", { style: { display: "none" } });
+const advisorChipsEl = makeEl("ruleAdvisorChips", {
+    querySelector(sel) {
+        return advisorChips.find(c => sel.includes('"' + c.dataset.scenario + '"')) || null;
+    }
+});
+const advisorBoxEl = makeEl("ruleAdvisorBox");
 
 function documentQueryAll(sel) {
     if (sel === "#destinationsContainer .dest-port") {
         return priorityBoxes.map(b => b.querySelector(".dest-port")).filter(Boolean);
+    }
+    if (sel === "#destinationsContainer .priority-box") {
+        return priorityBoxes;
+    }
+    if (sel === "#ruleAdvisorChips .advisor-chip") {
+        return advisorChips;
     }
     return [];
 }
@@ -4274,6 +4338,53 @@ await (async () => {
     }
 })();
 assert.equal(ruleSaves().length, 0, "UDP-only nftables_dsr_synack must still be rejected client-side");
+
+// E. Protocol-aware filtering, advisor presets, and dynamic method guide
+elements.get("formPort").value = "443";
+elements.get("formProto").value = "tcp";
+syncMockBoxesFromRule({
+    port: 443,
+    protocol: "tcp",
+    destinations: [{ priority: 1, type: "nftables_dsr_synack", target: "10.250.51.2", port: 443, enabled: true }]
+});
+modalMod.refreshMethodGuide(priorityBoxes[0]);
+assert.ok(priorityBoxes[0].querySelector(".dest-method-guide").innerHTML.includes("SYN-ACK"), "Method guide should show TCP SYN-ACK note");
+
+// Switch to UDP via formProto change event -> DSR Hybrid hidden & row falls back to nftables with toast
+toastCalls.length = 0;
+elements.get("formProto").value = "udp";
+elements.get("formProto").dispatchEvent({ type: "change" });
+assert.equal(elements.get("formProto").value, "udp", "Switching protocol to udp must preserve udp");
+assert.equal(priorityBoxes[0].querySelector(".dest-type").value, "nftables", "Incompatible DSR Hybrid must fall back to nftables");
+assert.ok(!priorityBoxes[0].querySelector(".dest-type").innerHTML.includes("nftables_dsr_synack"), "UDP dropdown must hide DSR Hybrid");
+assert.ok(toastCalls.some(tc => tc.text.includes("UDP")), "Switching away from DSR Hybrid on UDP should warn user");
+
+// Switching back to 'both' updates DSR Hybrid method guide note dynamically
+elements.get("formProto").value = "both";
+priorityBoxes[0].querySelector(".dest-type").value = "nftables_dsr_synack";
+modalMod.refreshMethodGuide(priorityBoxes[0]);
+assert.ok(priorityBoxes[0].querySelector(".dest-method-guide").innerHTML.includes("2-way tunnel DNAT"), "Method guide for both must note UDP fallback");
+
+// Advisor chip click -> toggles banner & applies preset (plus range-safe fallback on direct_ipv6)
+const wgChip = advisorChips.find(c => c.dataset.scenario === "wireguard_udp");
+advisorBoxEl.dispatchEvent({ type: "click", target: { closest: (s) => (s === ".advisor-chip" ? wgChip : null) } });
+assert.equal(advisorRecEl.style.display, "flex");
+assert.ok(advisorRecEl.innerHTML.includes("GRE-FOU"), "WireGuard advisor should recommend GRE-FOU/IPIP-FOU/ESP-Direct");
+const applyBtnMock = { dataset: { applyScenario: "wireguard_udp" } };
+advisorBoxEl.dispatchEvent({ type: "click", target: { closest: (s) => (s === ".btn-advisor-apply" ? applyBtnMock : null) } });
+assert.equal(elements.get("formProto").value, "udp");
+assert.equal(priorityBoxes[0].querySelector(".dest-type").value, "nftables");
+
+// Unknown scenario key safely hides banner without throwing
+advisorBoxEl.dispatchEvent({ type: "click", target: { closest: (s) => (s === ".advisor-chip" ? { dataset: { scenario: "nonexistent" } } : null) } });
+assert.equal(advisorRecEl.style.display, "none");
+
+// Port range + direct_ipv6 preset safely falls back to nftables instead of haproxy
+elements.get("formPort").value = "10000-20000";
+const ipv6ApplyMock = { dataset: { applyScenario: "direct_ipv6" } };
+advisorBoxEl.dispatchEvent({ type: "click", target: { closest: (s) => (s === ".btn-advisor-apply" ? ipv6ApplyMock : null) } });
+assert.equal(priorityBoxes[0].querySelector(".dest-type").value, "nftables", "Port range must prevent HAProxy assignment");
+
 console.log("NODE_RULE_CLONE_OK");
 process.exit(0);
 """

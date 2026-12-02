@@ -1071,3 +1071,17 @@
 [dir="rtl"] .n8n-node-top {
     text-align: right;
 }
+
+/* 20. Rule Advisor & Method Guide RTL Alignment */
+[dir="rtl"] .rule-advisor-box,
+[dir="rtl"] .advisor-rec-banner,
+[dir="rtl"] .dest-method-guide {
+    text-align: right !important;
+    font-family: var(--font-sans) !important;
+}
+
+[dir="rtl"] .advisor-chip,
+[dir="rtl"] .btn-advisor-apply,
+[dir="rtl"] .method-guide-pill {
+    font-family: var(--font-sans) !important;
+}

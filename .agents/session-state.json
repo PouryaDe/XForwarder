@@ -1,14 +1,14 @@
 {
-  "last_updated": "2026-12-02T20:15:00+03:30",
-  "active_task": "Complete XForwarder Uninstaller (Menu + CLI + Optional Tunnel Prompt, v1.15.0)",
+  "last_updated": "2026-12-02T23:40:00+03:30",
+  "active_task": "Standardize DSR Option B Naming, Protocol-Aware Type Filtering & Service/Tunnel Advisor (v1.15.1)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Added interactive menu option and CLI command (uninstall/remove/--uninstall with -y, --with-tunnels, --keep-tunnels) to xforwarder.sh",
-    "Implemented isolated removal of XForwarder services, table ip/ip6 xfwd_orchestrator, DSR Direct policy routes, per-rule conntrack entries, XForwarder-generated HAProxy/Nginx rules (preserving non-XForwarder configs), and sysctl/limits files",
-    "Added interactive prompt to optionally uninstall local tunnels (ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN) with DRY helper scanning and failsafe cleanup",
-    "Updated README.md, .agents/skills/xfwd-ops/SKILL.md, synchronized SemVer v1.15.0, and added static + live bash CLI edge-case tests in tests/test_ui_and_api_edge_cases.py"
+    "Unified Option B DSR labels across rule_modal.js, index.html, traffic.js, bulk_edit.js, and rules.js while preserving internal config keys",
+    "Added protocol-aware (<optgroup>) destination Type filtering (hiding DSR Hybrid on UDP-only) and live language-sync refresh via onLanguageChanged",
+    "Implemented interactive Service & Tunnel Advisor presets (VLESS TCP, WireGuard UDP, OpenVPN/Mixed, Direct IPv6) and per-destination dynamic method guide cards",
+    "Added full EN/FA i18n localization, Ovira Mint dark/light/RTL CSS styling (synced to web/style.css), Node.js behavioral tests, and bumped SemVer to v1.15.1"
   ],
   "next_steps": [],
-  "notes": "Verified full pipeline via .agents/scripts/verify-all.py, bash -n syntax check, and updated graphify-out."
+  "notes": "Verified full pipeline via .agents/scripts/verify-all.py, updated graphify-out, and committed/pushed clean workspace."
 }
