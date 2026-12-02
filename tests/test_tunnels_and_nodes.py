@@ -2029,6 +2029,14 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         self.assertIn("loadTunnelsWorkspace(false)", app_js)
         self.assertIn('"tunnels_count": get_fast_tunnels_count()', web_py)
 
+        # Verify ControlMaster/ControlPersist is not used (avoids subprocess.run pipe hang) and canvas deduplicates registered node IPs
+        with open(os.path.join(os.path.dirname(web_dir), "core", "ssh_nodes.py"), "r", encoding="utf-8") as f:
+            ssh_nodes_py = f.read()
+        with open(os.path.join(web_dir, "js", "modules", "tunnels_canvas.js"), "r", encoding="utf-8") as f:
+            canvas_js = f.read()
+        self.assertNotIn("ControlPersist", ssh_nodes_py)
+        self.assertIn("nodeByIp", canvas_js)
+
 
 if __name__ == "__main__":
     unittest.main()

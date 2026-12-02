@@ -416,16 +416,6 @@ def _execute_ssh_attempt(
         bridge_q = shlex.quote(BRIDGE_SCRIPT_PATH)
         base_args.extend(["-o", f"ProxyCommand={py_bin} {bridge_q} %h %p"])
 
-    if runner is None and os.name == "posix" and not password and (private_key_path or private_key_content):
-        cm_dir = ensure_ssh_dir(ssh_dir_override)
-        cm_prefix = "cm-p" if socks5_proxy else "cm-d"
-        cm_path = os.path.join(cm_dir, f"{cm_prefix}-%C")
-        base_args.extend([
-            "-o", "ControlMaster=auto",
-            "-o", f"ControlPath={cm_path}",
-            "-o", "ControlPersist=120",
-        ])
-
     exec_fn = runner or subprocess.run
     is_binary = isinstance(stdin_data, (bytes, bytearray))
 

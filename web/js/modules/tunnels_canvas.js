@@ -92,6 +92,17 @@ export function classifyWorkspaceTunnel(tun, nodeMap) {
  */
 export function buildCanvasTopology(nodes, tunnels) {
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
+    const nodeByIp = new Map();
+    nodes.forEach(n => {
+        if (n?.host) nodeByIp.set(String(n.host).trim(), n);
+        const wanIps = n?.profile?.wan_ips;
+        if (Array.isArray(wanIps)) {
+            wanIps.forEach(ip => {
+                const clean = String(ip || "").trim();
+                if (clean && !nodeByIp.has(clean)) nodeByIp.set(clean, n);
+            });
+        }
+    });
     const incomingIds = new Set();
     const outgoingIds = new Set();
     const unregSources = new Map();
@@ -112,15 +123,22 @@ export function buildCanvasTopology(nodes, tunnels) {
             outgoingIds.add(ir.node_id);
             srcDomId = `node:${ir.node_id}`;
         } else {
-            const peerIp = (kh?.remote_real || kh?.remote_tun || "").trim() || `peer-${idx}`;
-            srcDomId = `unreg:src:${peerIp}`;
-            if (!unregSources.has(srcDomId)) {
-                unregSources.set(srcDomId, {
-                    id: srcDomId,
-                    host: (kh?.remote_real || "").trim(),
-                    tunIp: (kh?.remote_tun || "").trim(),
-                    roleHint: "iran",
-                });
+            const rawHost = (kh?.remote_real || "").trim();
+            const matchedSrc = rawHost ? nodeByIp.get(rawHost) : null;
+            if (matchedSrc && matchedSrc.id !== kh?.node_id) {
+                outgoingIds.add(matchedSrc.id);
+                srcDomId = `node:${matchedSrc.id}`;
+            } else {
+                const peerIp = (rawHost || kh?.remote_tun || "").trim() || `peer-${idx}`;
+                srcDomId = `unreg:src:${peerIp}`;
+                if (!unregSources.has(srcDomId)) {
+                    unregSources.set(srcDomId, {
+                        id: srcDomId,
+                        host: rawHost,
+                        tunIp: (kh?.remote_tun || "").trim(),
+                        roleHint: "iran",
+                    });
+                }
             }
         }
 
@@ -129,15 +147,22 @@ export function buildCanvasTopology(nodes, tunnels) {
             incomingIds.add(kh.node_id);
             dstDomId = `node:${kh.node_id}`;
         } else {
-            const peerIp = (ir?.remote_real || ir?.remote_tun || "").trim() || `peer-${idx}`;
-            dstDomId = `unreg:dst:${peerIp}`;
-            if (!unregExits.has(dstDomId)) {
-                unregExits.set(dstDomId, {
-                    id: dstDomId,
-                    host: (ir?.remote_real || "").trim(),
-                    tunIp: (ir?.remote_tun || "").trim(),
-                    roleHint: "kharej",
-                });
+            const rawHost = (ir?.remote_real || "").trim();
+            const matchedDst = rawHost ? nodeByIp.get(rawHost) : null;
+            if (matchedDst && matchedDst.id !== ir?.node_id) {
+                incomingIds.add(matchedDst.id);
+                dstDomId = `node:${matchedDst.id}`;
+            } else {
+                const peerIp = (rawHost || ir?.remote_tun || "").trim() || `peer-${idx}`;
+                dstDomId = `unreg:dst:${peerIp}`;
+                if (!unregExits.has(dstDomId)) {
+                    unregExits.set(dstDomId, {
+                        id: dstDomId,
+                        host: rawHost,
+                        tunIp: (ir?.remote_tun || "").trim(),
+                        roleHint: "kharej",
+                    });
+                }
             }
         }
 
