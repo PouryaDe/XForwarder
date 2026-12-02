@@ -14,9 +14,32 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Set
 
 try:
-    from core.ssh_nodes import PRIMARY_NODE_ID, list_all_nodes, run_node_command
+    from core.ssh_nodes import PRIMARY_NODE_ID, get_primary_node_record, list_all_nodes, run_node_command
 except ImportError:
-    from ssh_nodes import PRIMARY_NODE_ID, list_all_nodes, run_node_command
+    from ssh_nodes import PRIMARY_NODE_ID, get_primary_node_record, list_all_nodes, run_node_command
+
+_DISCOVERY_CACHE_LOCK = threading.Lock()
+_DISCOVERY_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_DISCOVERY_CACHE_TTL = 20.0
+
+
+def invalidate_tunnel_discovery_cache() -> None:
+    """Clears cached tunnel discovery results after node or tunnel mutations."""
+    with _DISCOVERY_CACHE_LOCK:
+        _DISCOVERY_CACHE["ts"] = 0.0
+        _DISCOVERY_CACHE["data"] = None
+
+
+def get_cached_tunnel_count(managed_loader: Callable[[], List[Dict[str, Any]]]) -> int:
+    """Returns fast tunnel count from discovery cache or managed store without SSH overhead."""
+    with _DISCOVERY_CACHE_LOCK:
+        cached = _DISCOVERY_CACHE.get("data")
+        if isinstance(cached, dict) and isinstance(cached.get("tunnels"), list):
+            return len(cached["tunnels"])
+    try:
+        return len(managed_loader() or [])
+    except Exception:
+        return 0
 
 
 TUNNEL_PROTOCOLS: Dict[str, Dict[str, Any]] = {
@@ -597,11 +620,21 @@ def discover_all_tunnels(
     nodes_path_override: Optional[str] = None,
     ssh_dir_override: Optional[str] = None,
     runner: Optional[Callable] = None,
+    force_refresh: bool = False,
 ) -> Dict[str, Any]:
     """Discovers tunnels in parallel across Primary and all registered remote nodes."""
-    nodes = list_all_nodes(probe_primary=True, nodes_path_override=nodes_path_override, runner=runner)
+    is_default_scope = nodes_path_override is None and ssh_dir_override is None and runner is None
+    if is_default_scope and not force_refresh:
+        now = time.monotonic()
+        with _DISCOVERY_CACHE_LOCK:
+            cached = _DISCOVERY_CACHE.get("data")
+            if isinstance(cached, dict) and (now - float(_DISCOVERY_CACHE.get("ts", 0.0))) < _DISCOVERY_CACHE_TTL:
+                return dict(cached)
+
+    nodes = list_all_nodes(probe_primary=False, nodes_path_override=nodes_path_override, runner=runner)
     nodes_by_id = {n["id"]: n for n in nodes}
     node_results: Dict[str, Dict[str, Any]] = {}
+    primary_holder: Dict[str, Any] = {}
     lock = threading.Lock()
 
     def _worker(n: Dict[str, Any]) -> None:
@@ -612,7 +645,16 @@ def discover_all_tunnels(
         with lock:
             node_results[n["id"]] = res
 
+    def _probe_primary_worker() -> None:
+        rec = get_primary_node_record(probe_live=True, runner=runner, force_refresh=force_refresh)
+        with lock:
+            primary_holder["rec"] = rec
+
     threads = [threading.Thread(target=_worker, args=(n,), daemon=True) for n in nodes]
+    primary_node = nodes_by_id.get(PRIMARY_NODE_ID)
+    if primary_node is not None and not primary_node.get("profile"):
+        threads.append(threading.Thread(target=_probe_primary_worker, daemon=True))
+
     for th in threads:
         th.start()
     # Share a bounded parallel wait budget (covers 5s direct + 25s proxy fallback without N-sequential stalls)
@@ -620,10 +662,17 @@ def discover_all_tunnels(
     for th in threads:
         th.join(timeout=max(0.0, deadline - time.monotonic()))
 
+    with lock:
+        if "rec" in primary_holder:
+            for idx, n in enumerate(nodes):
+                if n.get("id") == PRIMARY_NODE_ID:
+                    nodes[idx] = primary_holder["rec"]
+                    nodes_by_id[PRIMARY_NODE_ID] = primary_holder["rec"]
+                    break
+        results_snapshot = dict(node_results)
+
     all_endpoints: List[Dict[str, Any]] = []
     node_errors: Dict[str, str] = {}
-    with lock:
-        results_snapshot = dict(node_results)
     for n in nodes:
         nid = n["id"]
         res = results_snapshot.get(nid)
@@ -635,7 +684,12 @@ def discover_all_tunnels(
             node_errors[nid] = res.get("error", "Discovery failed")
 
     paired = pair_discovered_tunnels(all_endpoints, managed_loader(), nodes_by_id)
-    return {"ok": True, "nodes": nodes, "tunnels": paired, "raw_endpoints": all_endpoints, "node_errors": node_errors}
+    result = {"ok": True, "nodes": nodes, "tunnels": paired, "raw_endpoints": all_endpoints, "node_errors": node_errors}
+    if is_default_scope and not node_errors:
+        with _DISCOVERY_CACHE_LOCK:
+            _DISCOVERY_CACHE["ts"] = time.monotonic()
+            _DISCOVERY_CACHE["data"] = dict(result)
+    return result
 
 
 def _find_next_free_tunnel_id(protocol: str, endpoints: List[Dict[str, Any]], iran_id: str, kharej_id: str) -> int:

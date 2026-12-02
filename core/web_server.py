@@ -176,6 +176,8 @@ try:
     from core.tunnel_manager import (
         TUNNEL_PROTOCOLS,
         discover_all_tunnels,
+        get_fast_tunnels_count,
+        invalidate_tunnel_discovery_cache,
         recommend_tunnel_params,
         start_create_tunnel_job,
         start_tunnel_action_job,
@@ -195,6 +197,8 @@ except ImportError:
     from tunnel_manager import (
         TUNNEL_PROTOCOLS,
         discover_all_tunnels,
+        get_fast_tunnels_count,
+        invalidate_tunnel_discovery_cache,
         recommend_tunnel_params,
         start_create_tunnel_job,
         start_tunnel_action_job,
@@ -969,6 +973,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                     "services": get_services_status(),
                     "network": get_network_interfaces_info(),
                     "traffic": traffic_data,
+                    "tunnels_count": get_fast_tunnels_count(),
                     "server_time": time.time()
                 })
                 return
@@ -986,7 +991,10 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True, "nodes": nodes})
                 return
             elif subpath == "/api/tunnels":
-                data = discover_all_tunnels()
+                parsed_url = urlparse(self.path)
+                params = parse_qs(parsed_url.query)
+                force_refresh = params.get("refresh", ["0"])[0] in ("1", "true", "yes")
+                data = discover_all_tunnels(force_refresh=True) if force_refresh else discover_all_tunnels()
                 data["protocols"] = TUNNEL_PROTOCOLS
                 self.send_json(data)
                 return
@@ -2444,6 +2452,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 return
             ok_add, err_add, res_add = connect_and_enroll_node(body)
             if ok_add:
+                invalidate_tunnel_discovery_cache()
                 self.send_json({"ok": True, **res_add}, 201)
             else:
                 self.send_json({"ok": False, "error": err_add, **res_add}, 400)
@@ -2458,6 +2467,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 return
             ok_ref, err_ref, node_obj = refresh_node_status(node_id)
             if ok_ref:
+                invalidate_tunnel_discovery_cache()
                 self.send_json({"ok": True, "node": node_obj})
             else:
                 status_code = 404 if err_ref == "Node not found" else 200
@@ -2509,6 +2519,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 return
             ok_act, err_act, act_res = execute_tunnel_action(body)
             if ok_act:
+                invalidate_tunnel_discovery_cache()
                 self.send_json({"ok": True, **act_res})
             else:
                 self.send_json({"ok": False, "error": err_act, **act_res}, 400)
@@ -2578,6 +2589,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 return
             ok_upd, err_upd, node_obj = update_node_record(node_id, body)
             if ok_upd:
+                invalidate_tunnel_discovery_cache()
                 self.send_json({"ok": True, "node": node_obj})
             else:
                 self.send_json({"ok": False, "error": err_upd}, 404 if err_upd == "Node not found" else 400)
@@ -2633,6 +2645,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 return
             ok_del, err_del = delete_node_record(node_id)
             if ok_del:
+                invalidate_tunnel_discovery_cache()
                 self.send_json({"ok": True})
             else:
                 self.send_json({"ok": False, "error": err_del}, 404 if err_del == "Node not found" else 400)

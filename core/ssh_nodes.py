@@ -40,6 +40,9 @@ HOSTNAME_REGEX = re.compile(
 _UNSAFE_CONTROL_CHARS = set("\r\n\x00")
 _NODES_LOCK = threading.RLock()
 _KEYGEN_LOCK = threading.Lock()
+_PRIMARY_PROFILE_LOCK = threading.Lock()
+_PRIMARY_PROFILE_CACHE: Dict[str, Any] = {"ts": 0.0, "profile": None, "status": "online"}
+_PRIMARY_PROFILE_TTL = 60.0
 
 
 def _get_storage_dir() -> str:
@@ -413,6 +416,16 @@ def _execute_ssh_attempt(
         bridge_q = shlex.quote(BRIDGE_SCRIPT_PATH)
         base_args.extend(["-o", f"ProxyCommand={py_bin} {bridge_q} %h %p"])
 
+    if runner is None and os.name == "posix" and not password and (private_key_path or private_key_content):
+        cm_dir = ensure_ssh_dir(ssh_dir_override)
+        cm_prefix = "cm-p" if socks5_proxy else "cm-d"
+        cm_path = os.path.join(cm_dir, f"{cm_prefix}-%C")
+        base_args.extend([
+            "-o", "ControlMaster=auto",
+            "-o", f"ControlPath={cm_path}",
+            "-o", "ControlPersist=120",
+        ])
+
     exec_fn = runner or subprocess.run
     is_binary = isinstance(stdin_data, (bytes, bytearray))
 
@@ -482,12 +495,14 @@ def _run_ssh_command(
     timeout: float = 20.0,
     socks5_proxy: Optional[str] = None,
     force_proxy: bool = False,
+    prefer_proxy: bool = False,
     ssh_dir_override: Optional[str] = None,
     runner: Optional[Callable] = None,
 ) -> Dict[str, Any]:
     """
     Executes an OpenSSH command directly first, automatically falling back to `socks5_proxy`
-    on network/reachability failures unless `force_proxy` skips the direct attempt.
+    on network/reachability failures unless `force_proxy` skips the direct attempt or
+    `prefer_proxy` tries the known-working proxy first.
     """
     common = dict(
         password=password,
@@ -501,6 +516,19 @@ def _run_ssh_command(
         res = _execute_ssh_attempt(host, port, username, remote_cmd, timeout=timeout, connect_timeout=10, socks5_proxy=socks5_proxy, **common)
         res["via_proxy"] = True
         return res
+
+    if socks5_proxy and prefer_proxy:
+        proxy_res = _execute_ssh_attempt(
+            host, port, username, remote_cmd, timeout=timeout, connect_timeout=10, socks5_proxy=socks5_proxy, **common
+        )
+        if proxy_res.get("ok") or not _should_fallback_to_proxy(proxy_res):
+            proxy_res["via_proxy"] = True
+            return proxy_res
+        direct_res = _execute_ssh_attempt(
+            host, port, username, remote_cmd, timeout=timeout, connect_timeout=5, socks5_proxy=None, **common
+        )
+        direct_res["via_proxy"] = False
+        return direct_res
 
     direct_connect_to = 5 if socks5_proxy else 10
     direct_res = _execute_ssh_attempt(
@@ -707,6 +735,7 @@ def run_node_command(
         _build_remote_wrapper(command, node.get("username", "root")),
         password=password, private_key_path=priv_path, stdin_data=stdin_text,
         timeout=timeout, socks5_proxy=_resolve_node_proxy(node) or None,
+        prefer_proxy=bool(node.get("last_via_proxy")) and runner is None,
         ssh_dir_override=ssh_dir_override, runner=runner,
     )
 
@@ -773,17 +802,38 @@ def probe_node_profile(
     return {"ok": True, "profile": profile, "via_proxy": bool(res.get("via_proxy", False))}
 
 
-def get_primary_node_record(*, probe_live: bool = True, runner: Optional[Callable] = None) -> Dict[str, Any]:
+def get_primary_node_record(
+    *,
+    probe_live: bool = True,
+    runner: Optional[Callable] = None,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
     """Synthesizes the built-in Primary (local panel server) node record."""
     profile: Dict[str, Any] = {}
     status = "online"
     if probe_live:
-        res = probe_node_profile(PRIMARY_NODE_ID, runner=runner)
-        if res.get("ok"):
-            profile = res.get("profile", {})
-        else:
-            status = "degraded"
-            profile = _probe_local_windows_fallback() if sys.platform == "win32" else {}
+        now = time.monotonic()
+        use_cache = runner is None and not force_refresh
+        if use_cache:
+            with _PRIMARY_PROFILE_LOCK:
+                if (
+                    _PRIMARY_PROFILE_CACHE["profile"] is not None
+                    and (now - _PRIMARY_PROFILE_CACHE["ts"]) < _PRIMARY_PROFILE_TTL
+                ):
+                    profile = dict(_PRIMARY_PROFILE_CACHE["profile"])
+                    status = str(_PRIMARY_PROFILE_CACHE["status"])
+        if not profile:
+            res = probe_node_profile(PRIMARY_NODE_ID, runner=runner)
+            if res.get("ok"):
+                profile = res.get("profile", {})
+            else:
+                status = "degraded"
+                profile = _probe_local_windows_fallback() if sys.platform == "win32" else {}
+            if runner is None:
+                with _PRIMARY_PROFILE_LOCK:
+                    _PRIMARY_PROFILE_CACHE["ts"] = time.monotonic()
+                    _PRIMARY_PROFILE_CACHE["profile"] = dict(profile)
+                    _PRIMARY_PROFILE_CACHE["status"] = status
 
     wan_ips = profile.get("wan_ips", [])
     return {

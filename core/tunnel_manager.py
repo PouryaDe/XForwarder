@@ -30,6 +30,8 @@ try:
         TUNNEL_PROTOCOLS,
         discover_all_tunnels as _discover_all_tunnels_impl,
         discover_node_tunnels,
+        get_cached_tunnel_count as _get_cached_tunnel_count_impl,
+        invalidate_tunnel_discovery_cache,
         pair_discovered_tunnels,
         parse_node_tunnels_output,
         recommend_tunnel_params,
@@ -49,6 +51,8 @@ except ImportError:
         TUNNEL_PROTOCOLS,
         discover_all_tunnels as _discover_all_tunnels_impl,
         discover_node_tunnels,
+        get_cached_tunnel_count as _get_cached_tunnel_count_impl,
+        invalidate_tunnel_discovery_cache,
         pair_discovered_tunnels,
         parse_node_tunnels_output,
         recommend_tunnel_params,
@@ -92,7 +96,15 @@ def save_managed_tunnels(tunnels: List[Dict[str, Any]], path_override: Optional[
     """Atomically persists managed tunnel pair metadata."""
     path = get_tunnels_file_path(path_override)
     with _TUNNELS_LOCK:
-        return _atomic_write_json(path, {"schema_version": 1, "tunnels": tunnels})
+        ok = _atomic_write_json(path, {"schema_version": 1, "tunnels": tunnels})
+    if ok and path_override is None:
+        invalidate_tunnel_discovery_cache()
+    return ok
+
+
+def get_fast_tunnels_count(path_override: Optional[str] = None) -> int:
+    """Returns fast tunnel count from discovery cache or managed store without SSH."""
+    return _get_cached_tunnel_count_impl(lambda: load_managed_tunnels(path_override))
 
 
 def discover_all_tunnels(
@@ -101,6 +113,7 @@ def discover_all_tunnels(
     tunnels_path_override: Optional[str] = None,
     ssh_dir_override: Optional[str] = None,
     runner: Optional[Callable] = None,
+    force_refresh: bool = False,
 ) -> Dict[str, Any]:
     """Discovers and pairs tunnels across Primary and all remote nodes."""
     return _discover_all_tunnels_impl(
@@ -108,6 +121,7 @@ def discover_all_tunnels(
         nodes_path_override=nodes_path_override,
         ssh_dir_override=ssh_dir_override,
         runner=runner,
+        force_refresh=force_refresh,
     )
 
 

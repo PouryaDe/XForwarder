@@ -1218,9 +1218,54 @@ export function renderRuleListRow(rule, rulesState) {
     `;
 }
 
+export function renderRulesSkeleton(count = 3) {
+    const rulesContainer = document.getElementById("rulesContainer");
+    if (!rulesContainer) return;
+    if (lastRenderedRulesFingerprint !== "" && lastRenderedRulesFingerprint !== "__skeleton__") return;
+    lastRenderedRulesFingerprint = "__skeleton__";
+    rulesContainer.className = "rules-container";
+    rulesContainer.setAttribute("aria-busy", "true");
+    const cards = Array.from({ length: count }, () => `
+        <div class="rule-card rule-card-skeleton" aria-hidden="true">
+            <div class="rule-skel-head">
+                <div class="rule-skel-head-left">
+                    <span class="n8n-skel-btn rule-skel-port"></span>
+                    <span class="n8n-skel-pill"></span>
+                </div>
+                <span class="n8n-skel-pill"></span>
+            </div>
+            <div class="rule-skel-paths">
+                <div class="rule-skel-path">
+                    <div class="rule-skel-path-left">
+                        <span class="n8n-skel-btn rule-skel-prio"></span>
+                        <span class="n8n-skel-line is-w65"></span>
+                    </div>
+                    <span class="n8n-skel-pill"></span>
+                </div>
+                <div class="rule-skel-path">
+                    <div class="rule-skel-path-left">
+                        <span class="n8n-skel-btn rule-skel-prio"></span>
+                        <span class="n8n-skel-line is-w45"></span>
+                    </div>
+                    <span class="n8n-skel-pill"></span>
+                </div>
+            </div>
+            <div class="rule-skel-foot">
+                <span class="n8n-skel-line is-w45 is-sm"></span>
+                <div class="rule-skel-actions">
+                    <span class="n8n-skel-btn is-sm"></span>
+                    <span class="n8n-skel-btn is-sm"></span>
+                </div>
+            </div>
+        </div>
+    `).join("");
+    rulesContainer.innerHTML = cards;
+}
+
 export function renderRules(rules, runtime) {
     const rulesContainer = document.getElementById("rulesContainer");
     if (!rulesContainer) return;
+    rulesContainer.removeAttribute("aria-busy");
 
     if (draggedPathInfo !== null || isFlipAnimating) {
         return;
@@ -1760,6 +1805,7 @@ export async function deleteRule(ruleId, fetchStatusCallback) {
 }
 
 export function initRulesViewControls(fetchStatusCallback) {
+    renderRulesSkeleton();
     const btnViewCards = document.getElementById("btnViewCards");
     const btnViewList = document.getElementById("btnViewList");
     const selectSort = document.getElementById("selectSortRules");

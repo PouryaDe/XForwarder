@@ -10572,6 +10572,83 @@ input:-webkit-autofill:active {
     pointer-events: none;
 }
 
+/* ── Ports / Rules Skeleton Loading Cards ── */
+.rule-card-skeleton {
+    pointer-events: none;
+    user-select: none;
+    min-height: 228px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.rule-skel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.rule-skel-head-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.rule-skel-port {
+    width: 82px;
+    height: 30px;
+    border-radius: 10px;
+}
+
+.rule-skel-paths {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex: 1;
+}
+
+.rule-skel-path {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--raise-2) 68%, transparent);
+    border: 1px solid var(--line);
+}
+
+.rule-skel-path-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1;
+    min-width: 0;
+}
+
+.rule-skel-prio {
+    width: 30px;
+    height: 22px;
+    border-radius: 7px;
+    flex-shrink: 0;
+}
+
+.rule-skel-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+}
+
+.rule-skel-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
 /* ==========================================================================
    XForwarder Modals, Forms & Notification Toast Styles
    ========================================================================== */

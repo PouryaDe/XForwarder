@@ -140,6 +140,8 @@ import {
 import {
     initTunnelsSection,
     loadTunnelsWorkspace,
+    syncSidebarTunnelsCount,
+    resetTunnelsWorkspaceState,
     openAddNodeModal,
     openEditNodeModal,
     refreshNodeItem,
@@ -303,6 +305,7 @@ export async function fetchStatus() {
         renderServicesStatus(data.services);
         renderNetworkTopology(data.network);
         renderRules(currentRules, lastRuntime);
+        syncSidebarTunnelsCount(data.tunnels_count);
         trackFailoverEvents(currentRules, lastRuntime);
     } catch (err) {
         console.warn("Polling error:", err);
@@ -415,7 +418,8 @@ async function startAuthenticatedSession(username) {
     if (activeSec === "overview" || activeSec === "traffic") {
         if (typeof window.loadNetworkQualityMetrics === "function") window.loadNetworkQualityMetrics();
         if (typeof window.loadOverviewTrafficChart === "function") window.loadOverviewTrafficChart();
-    } else if (activeSec === "tunnels" && typeof window.loadTunnelsWorkspace === "function") {
+    }
+    if (typeof window.loadTunnelsWorkspace === "function") {
         window.loadTunnelsWorkspace(false);
     }
     checkImportableRules();
@@ -433,6 +437,7 @@ function stopAuthenticatedSession() {
         clearInterval(statusPollInterval);
         statusPollInterval = null;
     }
+    resetTunnelsWorkspaceState();
 }
 
 // Master Initialization

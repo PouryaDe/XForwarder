@@ -1941,10 +1941,93 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
             with patch("core.tunnel_discovery.list_all_nodes", return_value=nodes_sample), \
                  patch("core.tunnel_discovery.discover_node_tunnels", side_effect=stalled_discover), \
                  patch("core.tunnel_discovery.time.monotonic", side_effect=lambda: next(mono_calls, 100.0)):
-                stalled_res = tunnel_discovery.discover_all_tunnels(managed_loader=lambda: [])
+                stalled_res = tunnel_discovery.discover_all_tunnels(managed_loader=lambda: [], force_refresh=True)
         finally:
             gate.set()
         self.assertEqual(stalled_res["node_errors"].get("kh-err"), "Tunnel discovery timed out after 32s")
+
+    def test_tunnel_discovery_cache_fast_count_and_ports_skeleton(self):
+        """Verifies tunnel discovery TTL caching, invalidation, fast count, and Ports page skeleton UI."""
+        import core.tunnel_discovery as tunnel_discovery
+        tunnel_discovery.invalidate_tunnel_discovery_cache()
+
+        calls = {"n": 0}
+        nodes_sample = [{"id": "primary", "label": "Primary", "is_primary": True, "profile": {"hostname": "ir"}}]
+
+        def count_discover(nid, label="", **kwargs):
+            calls["n"] += 1
+            return {
+                "ok": True,
+                "node_id": nid,
+                "tunnels": [{"node_id": nid, "id": 1, "protocol": "ipip_fou", "role": "iran", "subnet_prefix": "10.81.1", "status": "active", "link_up": True}],
+            }
+
+        with patch("core.tunnel_discovery.list_all_nodes", return_value=nodes_sample), \
+             patch("core.tunnel_discovery.discover_node_tunnels", side_effect=count_discover):
+            r1 = tunnel_discovery.discover_all_tunnels(managed_loader=lambda: [{"pair_id": "p1"}])
+            r2 = tunnel_discovery.discover_all_tunnels(managed_loader=lambda: [{"pair_id": "p1"}])
+            self.assertEqual(calls["n"], 1)
+            self.assertEqual(r1["tunnels"], r2["tunnels"])
+
+            tunnel_discovery.discover_all_tunnels(managed_loader=lambda: [{"pair_id": "p1"}], force_refresh=True)
+            self.assertEqual(calls["n"], 2)
+
+            self.assertEqual(tunnel_discovery.get_cached_tunnel_count(lambda: [{"pair_id": "p1"}]), 1)
+            tunnel_discovery.invalidate_tunnel_discovery_cache()
+            self.assertEqual(tunnel_discovery.get_cached_tunnel_count(lambda: [{"pair_id": "p1"}, {"pair_id": "p2"}]), 2)
+
+            # Partial/error discovery results must NOT be cached
+            err_calls = {"n": 0}
+            def err_discover(nid, label="", **kwargs):
+                err_calls["n"] += 1
+                return {"ok": False, "node_id": nid, "error": "SSH timeout", "tunnels": []}
+            with patch("core.tunnel_discovery.discover_node_tunnels", side_effect=err_discover):
+                tunnel_discovery.discover_all_tunnels(managed_loader=lambda: [])
+                tunnel_discovery.discover_all_tunnels(managed_loader=lambda: [])
+            self.assertEqual(err_calls["n"], 2)
+
+        # Verify prefer_proxy tries proxy first and falls back to direct on proxy network failure
+        proxy_calls = []
+        def prefer_proxy_runner(args, **kwargs):
+            has_proxy = any("ProxyCommand=" in str(a) for a in args)
+            proxy_calls.append(has_proxy)
+            if has_proxy:
+                return SimpleNamespace(returncode=255, stdout="", stderr="Connection timed out")
+            return SimpleNamespace(returncode=0, stdout="ok\n", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            key_p = os.path.join(tmpdir, "id_ed25519")
+            with open(key_p, "w", encoding="utf-8") as kf:
+                kf.write("KEY")
+            p_res = ssh_nodes._run_ssh_command(
+                "198.51.100.88", 22, "root", "echo ok",
+                private_key_path=key_p,
+                socks5_proxy="socks5://127.0.0.1:10808",
+                prefer_proxy=True,
+                ssh_dir_override=tmpdir,
+                runner=prefer_proxy_runner,
+            )
+            self.assertTrue(p_res["ok"])
+            self.assertFalse(p_res["via_proxy"])
+            self.assertEqual(proxy_calls, [True, False])
+
+        web_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+        with open(os.path.join(web_dir, "js", "modules", "rules.js"), "r", encoding="utf-8") as f:
+            rules_js = f.read()
+        with open(os.path.join(web_dir, "app.js"), "r", encoding="utf-8") as f:
+            app_js = f.read()
+        with open(os.path.join(web_dir, "style.css"), "r", encoding="utf-8") as f:
+            style_css = f.read()
+        with open(os.path.join(os.path.dirname(web_dir), "core", "web_server.py"), "r", encoding="utf-8") as f:
+            web_py = f.read()
+
+        self.assertIn("export function renderRulesSkeleton", rules_js)
+        self.assertIn("rule-card-skeleton", rules_js)
+        self.assertIn(".rule-card-skeleton", style_css)
+        self.assertIn("syncSidebarTunnelsCount", app_js)
+        self.assertIn("resetTunnelsWorkspaceState", app_js)
+        self.assertIn("loadTunnelsWorkspace(false)", app_js)
+        self.assertIn('"tunnels_count": get_fast_tunnels_count()', web_py)
 
 
 if __name__ == "__main__":

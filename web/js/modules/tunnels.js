@@ -18,6 +18,9 @@ import {
 let cachedNodes = [];
 let cachedTunnels = [];
 let cachedNodeErrors = {};
+let lastTunnelsFetchTs = 0;
+let inFlightTunnelsPromise = null;
+let hasCompletedTunnelsLoad = false;
 let wizardProto = "ipip_fou";
 let wizardJobPollTimer = null;
 let editingNodeId = null;
@@ -239,10 +242,51 @@ function getCapBadgeHtml(capStatus, label) {
     return `<span class="node-cap-chip ${cls}" title="${escapeHtml(title)}">${escapeHtml(label)}</span>`;
 }
 
+function isTunnelsSectionVisible() {
+    const sec = document.getElementById("sectionTunnels");
+    return Boolean(sec && sec.classList.contains("active"));
+}
+
+export function resetTunnelsWorkspaceState() {
+    cachedNodes = [];
+    cachedTunnels = [];
+    cachedNodeErrors = {};
+    lastTunnelsFetchTs = 0;
+    hasCompletedTunnelsLoad = false;
+    inFlightTunnelsPromise = null;
+}
+
+export function syncSidebarTunnelsCount(fallbackCount) {
+    const elNavBadge = document.getElementById("navTunnelsCount");
+    if (!elNavBadge) return;
+    if (hasCompletedTunnelsLoad) {
+        elNavBadge.textContent = String(getTunnelEntriesSorted().length);
+    } else if (typeof fallbackCount === "number" && Number.isFinite(fallbackCount)) {
+        elNavBadge.textContent = String(Math.max(0, Math.floor(fallbackCount)));
+    }
+}
+
 export async function loadTunnelsWorkspace(showFeedback = false, animOpts = {}) {
     const nodesGrid = document.getElementById("nodesGrid");
     const tunnelsGrid = document.getElementById("tunnelsGrid");
-    if (cachedNodes.length === 0) {
+    const forceRefresh = Boolean(showFeedback || animOpts?.force);
+    const cacheFresh = hasCompletedTunnelsLoad && (Date.now() - lastTunnelsFetchTs < 20000);
+
+    if (!forceRefresh && cacheFresh) {
+        const tunnelEntries = getTunnelEntriesSorted();
+        renderNodesGrid();
+        renderTunnelsGrid(tunnelEntries);
+        if (isTunnelsSectionVisible()) {
+            renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META, {
+                enteringNodeIds: recentlyAddedNodeIds,
+                enteringTunnelKeys: recentlyAddedTunnelKeys,
+            });
+        }
+        updateTunnelsSummaryBadges(tunnelEntries);
+        return;
+    }
+
+    if (cachedNodes.length === 0 && isTunnelsSectionVisible()) {
         renderTunnelsCanvasSkeleton();
         if (nodesGrid) {
             nodesGrid.innerHTML = `<div class="tunnels-loading-state">${escapeHtml(t("tunnels.loading", {}, "Scanning servers and tunnels..."))}</div>`;
@@ -251,51 +295,72 @@ export async function loadTunnelsWorkspace(showFeedback = false, animOpts = {}) 
             tunnelsGrid.innerHTML = `<div class="tunnels-loading-state">${escapeHtml(t("tunnels.loading", {}, "Scanning servers and tunnels..."))}</div>`;
         }
     }
-    try {
-        const res = await fetch(`${API_BASE}/tunnels`, { headers: { "Accept": "application/json" } });
-        const data = await res.json();
-        if (!res.ok || !data.ok) {
-            throw new Error(data.error || "Failed to load nodes and tunnels");
-        }
-        const nextNodes = Array.isArray(data.nodes) ? data.nodes : [];
-        const nextTunnels = Array.isArray(data.tunnels) ? data.tunnels : [];
-        if (animOpts?.prevNodeIds instanceof Set) {
-            nextNodes.forEach(n => {
-                if (n?.id && !animOpts.prevNodeIds.has(n.id)) recentlyAddedNodeIds.add(n.id);
-            });
-        }
-        if (animOpts?.prevTunnelKeys instanceof Set) {
-            nextTunnels.forEach((tun, idx) => {
-                const key = getTunnelPairKey(tun, idx);
-                if (!animOpts.prevTunnelKeys.has(key)) recentlyAddedTunnelKeys.add(key);
-            });
-        }
-        cachedNodes = nextNodes;
-        cachedTunnels = nextTunnels;
-        cachedNodeErrors = data.node_errors || {};
 
-        const tunnelEntries = getTunnelEntriesSorted();
-        renderNodesGrid();
-        renderTunnelsGrid(tunnelEntries);
-        renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META, {
-            enteringNodeIds: recentlyAddedNodeIds,
-            enteringTunnelKeys: recentlyAddedTunnelKeys,
-        });
-        recentlyAddedNodeIds.clear();
-        recentlyAddedTunnelKeys.clear();
-        updateTunnelsSummaryBadges(tunnelEntries);
-        if (showFeedback) {
-            showToast(t("tunnels.refreshed", { count: tunnelEntries.length }, `Synced ${cachedNodes.length} server(s) & ${tunnelEntries.length} tunnel(s)`), "success");
-        }
-    } catch (e) {
-        if (cachedNodes.length === 0) {
-            renderTunnelsCanvasError(e.message);
-        }
-        if (tunnelsGrid) {
-            tunnelsGrid.innerHTML = `<div class="empty-state"><p>${escapeHtml(e.message)}</p></div>`;
-        }
-        if (showFeedback) showToast(e.message, "error");
+    if (inFlightTunnelsPromise && !forceRefresh) {
+        return inFlightTunnelsPromise;
     }
+
+    let runPromise = null;
+    const runLoad = async () => {
+        try {
+            const url = forceRefresh ? `${API_BASE}/tunnels?refresh=1` : `${API_BASE}/tunnels`;
+            const res = await fetch(url, { headers: { "Accept": "application/json" } });
+            const data = await res.json();
+            if (!res.ok || !data.ok) {
+                throw new Error(data.error || "Failed to load nodes and tunnels");
+            }
+            const nextNodes = Array.isArray(data.nodes) ? data.nodes : [];
+            const nextTunnels = Array.isArray(data.tunnels) ? data.tunnels : [];
+            if (animOpts?.prevNodeIds instanceof Set) {
+                nextNodes.forEach(n => {
+                    if (n?.id && !animOpts.prevNodeIds.has(n.id)) recentlyAddedNodeIds.add(n.id);
+                });
+            }
+            if (animOpts?.prevTunnelKeys instanceof Set) {
+                nextTunnels.forEach((tun, idx) => {
+                    const key = getTunnelPairKey(tun, idx);
+                    if (!animOpts.prevTunnelKeys.has(key)) recentlyAddedTunnelKeys.add(key);
+                });
+            }
+            cachedNodes = nextNodes;
+            cachedTunnels = nextTunnels;
+            cachedNodeErrors = data.node_errors || {};
+            lastTunnelsFetchTs = Date.now();
+            hasCompletedTunnelsLoad = true;
+
+            const tunnelEntries = getTunnelEntriesSorted();
+            renderNodesGrid();
+            renderTunnelsGrid(tunnelEntries);
+            if (isTunnelsSectionVisible()) {
+                renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META, {
+                    enteringNodeIds: recentlyAddedNodeIds,
+                    enteringTunnelKeys: recentlyAddedTunnelKeys,
+                });
+            }
+            recentlyAddedNodeIds.clear();
+            recentlyAddedTunnelKeys.clear();
+            updateTunnelsSummaryBadges(tunnelEntries);
+            if (showFeedback) {
+                showToast(t("tunnels.refreshed", { count: tunnelEntries.length }, `Synced ${cachedNodes.length} server(s) & ${tunnelEntries.length} tunnel(s)`), "success");
+            }
+        } catch (e) {
+            if (cachedNodes.length === 0 && isTunnelsSectionVisible()) {
+                renderTunnelsCanvasError(e.message);
+            }
+            if (tunnelsGrid && isTunnelsSectionVisible()) {
+                tunnelsGrid.innerHTML = `<div class="empty-state"><p>${escapeHtml(e.message)}</p></div>`;
+            }
+            if (showFeedback) showToast(e.message, "error");
+        } finally {
+            if (inFlightTunnelsPromise === runPromise) {
+                inFlightTunnelsPromise = null;
+            }
+        }
+    };
+
+    runPromise = runLoad();
+    inFlightTunnelsPromise = runPromise;
+    return runPromise;
 }
 
 function updateTunnelsSummaryBadges(tunnelEntries = getTunnelEntriesSorted()) {
@@ -722,7 +787,7 @@ async function handleSaveNodeForm(e) {
             : t("nodes.saved", {}, "Server node connected and saved");
         showToast(savedMsg, "success");
         if (data.warning) showToast(data.warning, "warning");
-        await loadTunnelsWorkspace(false, { prevNodeIds });
+        await loadTunnelsWorkspace(false, { prevNodeIds, force: true });
     } catch (e) {
         if (errBox) {
             errBox.textContent = _formatNodeNetworkError(e, "SSH test failed");
@@ -763,7 +828,7 @@ export async function refreshNodeItem(nodeId) {
         }
         delete cachedNodeErrors[nodeId];
         showToast(t("nodes.refreshed", {}, "Node status updated"), "success");
-        await loadTunnelsWorkspace(false);
+        await loadTunnelsWorkspace(false, { force: true });
     } catch (e) {
         const errMsg = _formatNodeNetworkError(e, "Node refresh failed");
         cachedNodeErrors[nodeId] = errMsg;
@@ -803,7 +868,7 @@ export async function deleteNodeItem(nodeId) {
         const els = Array.from(document.querySelectorAll(`.node-card[data-node-id="${esc}"], .n8n-node-server[data-entity-id="${esc}"]`));
         await animateSmoothExit(els);
         showToast(t("nodes.deleted", {}, "Server node removed"), "success");
-        await loadTunnelsWorkspace(false);
+        await loadTunnelsWorkspace(false, { force: true });
     } catch (e) {
         setNodeVisualState(nodeId, "is-pending-delete", false);
         showToast(e.message, "error");
@@ -1067,7 +1132,7 @@ async function pollTunnelDeploymentJob(jobId, prevTunnelKeys = null) {
             wizardJobPollTimer = setTimeout(() => pollTunnelDeploymentJob(jobId, prevTunnelKeys), 900);
         } else {
             if (doneBtn) doneBtn.style.display = "inline-flex";
-            await loadTunnelsWorkspace(false, { prevTunnelKeys });
+            await loadTunnelsWorkspace(false, { prevTunnelKeys, force: true });
         }
     } catch (e) {
         if (stepEl) {
@@ -1161,7 +1226,7 @@ export async function triggerTunnelAction(idx, action) {
         pendingTunnelActions.delete(actionKey);
         setTunnelActionButtonsBusy(idx, action, false);
         if (succeeded || action === "delete") {
-            await loadTunnelsWorkspace(false);
+            await loadTunnelsWorkspace(false, { force: true });
         }
     }
 }
