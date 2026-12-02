@@ -32,3 +32,4 @@ Records of architectural decisions, critical invariants, and lessons learned dur
 | `026` | [Per-Path UDP-4500 Throttling vs Host Offload Drops & Self-Healing ESP Optimize](026-esp-udp4500-throttling-raw-esp-and-auto-remediation.md) | `Networking & Tunnel Automation` | 2026-11-29 |
 | `027` | [DSR Return-Path Saturation, Per-Interface RPS/Offloads, and Dual ESP Transport Throttling](027-dsr-return-path-saturation-per-interface-rpsoffloads-and-dual-esp-transport-throttling.md) | `Networking` | 2026-11-29 |
 | `028` | [ESP Sibling IKE Port Protection and Optimize Alignment](028-esp-sibling-ike-port-protection-and-optimize-alignment.md) | `Networking` | 2026-12-01 |
+| `029` | [DSR Exit Transparent Bind and HAProxy StartLimit Recovery](029-dsr-exit-transparent-bind-and-haproxy-startlimit-recovery.md) | `Networking & Reliability` | 2026-12-02 |

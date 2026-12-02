@@ -596,7 +596,7 @@ def ensure_dsr_direct_policy_routing(
             return False, f"Route table {tid} contains unrelated route entry"
         existing_routes_by_table[tid] = routes_list
 
-    undo_cmds: List[List[str]] = []
+    all_undo_cmds: List[List[str]] = []
     try:
         for tid, slot in desired_by_table.items():
             iface = slot["iface"]
@@ -617,26 +617,49 @@ def ensure_dsr_direct_policy_routing(
             for stale_ip in sorted((prev_throws | cur_throws) - desired_throws):
                 _run_ip_cmd(ip_bin, ["route", "del", "throw", f"{stale_ip}/32", "table", str(tid)])
 
-            for t_ip in slot["throw_ips"]:
-                if t_ip not in cur_throws:
-                    res = _run_ip_cmd(ip_bin, ["route", "replace", "throw", f"{t_ip}/32", "table", str(tid)])
-                    if res.returncode != 0:
-                        raise RuntimeError(res.stderr.strip() or f"Failed adding throw route for {t_ip}")
-                    undo_cmds.append(["route", "del", "throw", f"{t_ip}/32", "table", str(tid)])
+            slot_undo: List[List[str]] = []
+            missing_iface_err: Optional[str] = None
 
             if not cur_has_default:
                 res = _run_ip_cmd(ip_bin, ["route", "replace", "default", "dev", iface, "table", str(tid)])
                 if res.returncode != 0:
-                    raise RuntimeError(res.stderr.strip() or f"Failed adding default route on {iface}")
-                undo_cmds.append(["route", "del", "default", "dev", iface, "table", str(tid)])
+                    err_txt = res.stderr.strip() or f"Failed adding default route on {iface}"
+                    err_low = err_txt.lower()
+                    if "cannot find device" in err_low or "no such device" in err_low:
+                        missing_iface_err = err_txt
+                    else:
+                        raise RuntimeError(err_txt)
+                else:
+                    slot_undo.append(["route", "del", "default", "dev", iface, "table", str(tid)])
+
+            if missing_iface_err:
+                print(
+                    f"[WARN] DSR Direct interface '{iface}' not found ({missing_iface_err}); "
+                    f"deferring policy route for table {tid} until interface appears.",
+                    file=sys.stderr,
+                )
+                continue
+
+            for t_ip in slot["throw_ips"]:
+                if t_ip not in cur_throws:
+                    res = _run_ip_cmd(ip_bin, ["route", "replace", "throw", f"{t_ip}/32", "table", str(tid)])
+                    if res.returncode != 0:
+                        for cmd in reversed(slot_undo):
+                            _run_ip_cmd(ip_bin, cmd)
+                        raise RuntimeError(res.stderr.strip() or f"Failed adding throw route for {t_ip}")
+                    slot_undo.append(["route", "del", "throw", f"{t_ip}/32", "table", str(tid)])
 
             if tid not in existing_own_rule:
                 res = _run_ip_cmd(ip_bin, ["rule", "add", "priority", str(prio), "fwmark", f"{fwmark}/0xffffffff", "lookup", str(tid)])
                 if res.returncode != 0:
+                    for cmd in reversed(slot_undo):
+                        _run_ip_cmd(ip_bin, cmd)
                     raise RuntimeError(res.stderr.strip() or f"Failed adding ip rule at priority {prio}")
-                undo_cmds.append(["rule", "del", "priority", str(prio), "fwmark", f"{fwmark}/0xffffffff", "lookup", str(tid)])
+                slot_undo.append(["rule", "del", "priority", str(prio), "fwmark", f"{fwmark}/0xffffffff", "lookup", str(tid)])
+
+            all_undo_cmds.extend(slot_undo)
     except Exception as exc:
-        for cmd in reversed(undo_cmds):
+        for cmd in reversed(all_undo_cmds):
             _run_ip_cmd(ip_bin, cmd)
         return False, f"DSR Direct policy routing error: {exc}"
 
@@ -728,27 +751,35 @@ def reconcile_dsr_direct_kernel_routes(
             seen_prios.add(prio)
             seen_tables.add(tid)
 
-        rp_path = os.path.join(proc_net_conf_dir, iface, "rp_filter")
-        if os.path.isfile(rp_path):
+        _ensure_proc_sysctl_flag(proc_net_conf_dir, iface, "rp_filter", "0")
+        if iface.startswith(("esp", "xfrm")):
+            _ensure_proc_sysctl_flag(proc_net_conf_dir, iface, "disable_policy", "1")
+
+
+def _ensure_proc_sysctl_flag(proc_net_conf_dir: str, iface: str, param: str, desired: str) -> None:
+    """Ensures a per-interface IPv4 proc sysctl flag matches `desired`, falling back to sysctl -w."""
+    flag_path = os.path.join(proc_net_conf_dir, iface, param)
+    if not os.path.isfile(flag_path):
+        return
+    try:
+        with open(flag_path, "r", encoding="utf-8") as rf:
+            cur_val = rf.read().strip()
+        if cur_val != desired:
             try:
-                with open(rp_path, "r", encoding="utf-8") as rf:
-                    cur_rp = rf.read().strip()
-                if cur_rp != "0":
-                    try:
-                        with open(rp_path, "w", encoding="utf-8") as wf:
-                            wf.write("0\n")
-                    except OSError:
-                        sysctl_bin = _find_system_bin("sysctl", ("/sbin", "/usr/sbin", "/bin"))
-                        if sysctl_bin:
-                            subprocess.run(
-                                [sysctl_bin, "-w", f"net.ipv4.conf.{iface.replace('.', '/')}.rp_filter=0"],
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,
-                                timeout=2.0,
-                                check=False,
-                            )
+                with open(flag_path, "w", encoding="utf-8") as wf:
+                    wf.write(f"{desired}\n")
             except OSError:
-                pass
+                sysctl_bin = _find_system_bin("sysctl", ("/sbin", "/usr/sbin", "/bin"))
+                if sysctl_bin:
+                    subprocess.run(
+                        [sysctl_bin, "-w", f"net.ipv4.conf.{iface.replace('.', '/')}.{param}={desired}"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=2.0,
+                        check=False,
+                    )
+    except OSError:
+        pass
 
 
 DSR_SYSCTL_CONF_PATH = "/etc/sysctl.d/99-xforwarder-dsr.conf"

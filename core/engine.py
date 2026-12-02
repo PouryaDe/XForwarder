@@ -28,6 +28,32 @@ if BASE_DIR not in sys.path:
 if CORE_DIR not in sys.path:
     sys.path.insert(0, CORE_DIR)
 
+def _supports_ip_transparent() -> bool:
+    """Returns True when the process can set IP_TRANSPARENT on sockets (for non-local DSR binds)."""
+    if sys.platform == "win32":
+        return True
+    ip_transparent = getattr(socket, "IP_TRANSPARENT", 19)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setsockopt(socket.IPPROTO_IP, ip_transparent, 1)
+        return True
+    except OSError:
+        return False
+
+
+def _is_ip_locally_bindable(ip_str: str) -> bool:
+    """Returns True when `ip_str` is currently assigned locally and bindable by HAProxy."""
+    if sys.platform == "win32":
+        return True
+    try:
+        family = socket.AF_INET6 if ":" in ip_str else socket.AF_INET
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+            sock.bind((ip_str, 0))
+        return True
+    except OSError:
+        return False
+
+
 from core.config_manager import (
     get_config_path, get_state_file_path, migrate_and_normalize_config,
     load_config as cm_load_config, save_config as cm_save_config,
@@ -51,7 +77,7 @@ from core.firewall import (
     DSR_DIRECT_MARK_BASE, DSR_DIRECT_MAX_SLOTS
 )
 from core.proxy_gen import (
-    apply_haproxy, apply_nginx, build_nginx_lb_upstream,
+    apply_haproxy, apply_nginx, build_nginx_lb_upstream, ensure_proxy_service_active,
     HAPROXY_CONF_PATH, UDP_CONF_PATH, NGINX_CONF_PATH
 )
 from core.route_quality import (
@@ -106,6 +132,8 @@ class XForwarderEngine:
         }
         self._load_initial_runtime_state()
         self._last_applied_rules: Optional[str] = None
+        self._last_sync_error_fp: Optional[str] = None
+        self._last_sync_error_ts: float = 0.0
         self._wake_event = threading.Event()
         self._last_nft_content: Optional[str] = None
         self._last_dsr_direct_routes: List[Dict[str, Any]] = []
@@ -1738,6 +1766,7 @@ class XForwarderEngine:
         wan_ip_cache: Dict[Tuple[str, int], Optional[str]] = {}
         has_untracked = False
         dsr_ifaces: Set[str] = set()
+        use_transparent_bind: Optional[bool] = None
         protected_ports = get_protected_ports(self.config)
         web_port = int((self.config.get("web") or {}).get("port", 8090) or 8090)
 
@@ -2033,13 +2062,19 @@ class XForwarderEngine:
                                 or backend_p == web_port
                             )
                             if 1 <= exit_p <= 65535 and not is_self_loop and not bind_conflict:
+                                if use_transparent_bind is None:
+                                    use_transparent_bind = _supports_ip_transparent()
+                                if not use_transparent_bind and not _is_ip_locally_bindable(clean_target):
+                                    # Unprivileged container without IP_TRANSPARENT: skip missing tunnel IP to avoid crashing HAProxy
+                                    continue
                                 seen_haproxy_binds.add((clean_target, backend_p))
                                 exit_str = f"[{raw_exit}]:{exit_p}" if exit_ip_obj.version == 6 else f"{raw_exit}:{exit_p}"
                                 send_proxy = bool(dest.get("proxy_protocol", False) or dest.get("send_proxy", False))
                                 proxy_flag = " send-proxy-v2" if send_proxy else ""
+                                transparent_flag = " transparent" if use_transparent_bind else ""
                                 haproxy_entries.append(
                                     f"listen dsr_exit_{client_p}_{backend_p}\n"
-                                    f"    bind {clean_target}:{backend_p}\n"
+                                    f"    bind {clean_target}:{backend_p}{transparent_flag}\n"
                                     f"    server srv_exit_{client_p}_{backend_p} {exit_str}{proxy_flag} check inter 3s fall 2 rise 2\n"
                                 )
                         except (ValueError, TypeError):
@@ -2213,7 +2248,14 @@ class XForwarderEngine:
             errors.append(err_ngx)
 
         self._save_state_file()
-        self._last_applied_rules = self._get_rules_fingerprint()
+        cur_fp = self._get_rules_fingerprint()
+        if not errors:
+            self._last_applied_rules = cur_fp
+            self._last_sync_error_fp = None
+            self._last_sync_error_ts = 0.0
+        else:
+            self._last_sync_error_fp = cur_fp
+            self._last_sync_error_ts = time.time()
         return len(errors) == 0, errors
 
     def _apply_nftables(
@@ -2305,6 +2347,17 @@ class XForwarderEngine:
         if ok:
             self.runtime_state["active_services"]["nginx"] = bool(nginx_entries)
         return ok, err
+
+    def _reconcile_proxy_services_health(self) -> None:
+        """Restarts haproxy or nginx if active rules require them and systemd reports them inactive/failed."""
+        if sys.platform == "win32":
+            return
+        active_svcs = self.runtime_state.get("active_services") or {}
+        for svc in ("haproxy", "nginx"):
+            if active_svcs.get(svc):
+                ok, err = ensure_proxy_service_active(svc)
+                if not ok and err:
+                    print(f"[WARN] Failed self-healing {svc}: {err}", file=sys.stderr)
 
     def _save_state_file(self) -> None:
         try:
@@ -2467,22 +2520,33 @@ class XForwarderEngine:
                         except Exception:
                             pass
 
-                    config_changed = (self._get_rules_fingerprint() != self._last_applied_rules)
+                    cur_fp = self._get_rules_fingerprint()
+                    config_changed = (cur_fp != self._last_applied_rules)
+                    is_sync_retry = (cur_fp == getattr(self, "_last_sync_error_fp", None))
+                    should_retry_sync = (
+                        config_changed
+                        and (
+                            not is_sync_retry
+                            or (now_ts - getattr(self, "_last_sync_error_ts", 0.0)) >= 30.0
+                        )
+                    )
 
-                    if changed_priorities or config_changed:
+                    if changed_priorities or should_retry_sync:
                         print("[INFO] Routing state or configuration change detected. Synchronizing routing layer...")
                         if changed_priorities:
                             self._persist_active_priorities(changed_priorities)
                         self.sync_firewall_and_proxies()
                         self._flush_pending_conntrack()
                         self._save_state_file()
-                        if config_changed and self._loss_scheduler:
+                        if config_changed and not is_sync_retry and self._loss_scheduler:
                             self._loss_scheduler.trigger_now()
                     else:
                         if self._last_dsr_direct_routes and not os.path.isfile(DSR_DIRECT_STATE_PATH):
                             ensure_dsr_direct_policy_routing(self._last_dsr_direct_routes)
                         else:
                             reconcile_dsr_direct_kernel_routes()
+                        if not config_changed:
+                            self._reconcile_proxy_services_health()
                         self._save_state_file()
 
                     interval = int(self.config.get("check_interval_seconds", 8))

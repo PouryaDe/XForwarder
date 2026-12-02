@@ -25,7 +25,7 @@ from contextlib import contextmanager
 from typing import Dict, Any, Tuple, Optional, List, Set
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-APP_VERSION = "1.14.7"
+APP_VERSION = "1.14.8"
 
 _GITHUB_REPO_URL = "https://github.com/PouryaDe/XForwarder.git"
 _GITHUB_API_URL = "https://api.github.com/repos/PouryaDe/XForwarder/commits/main"
@@ -1639,6 +1639,12 @@ def import_nginx_rules_into_config(
         return 0, [], [f"Failed to save Nginx imported rules: {e}"]
 
 
+def _systemctl_reset_and_restart(unit: str) -> subprocess.CompletedProcess:
+    """Clears systemd StartLimitBurst failed state before restarting a proxy unit."""
+    subprocess.run(["systemctl", "reset-failed", unit], capture_output=True, text=True, timeout=5.0)
+    return subprocess.run(["systemctl", "restart", unit], capture_output=True, text=True, timeout=8.0)
+
+
 def restart_services_action(service: str, sync_rules_func=None, notify_func=None) -> Tuple[bool, str, bool]:
     """
     Executes controlled service restart or reload.
@@ -1698,7 +1704,7 @@ def restart_services_action(service: str, sync_rules_func=None, notify_func=None
     if svc == "haproxy":
         res = subprocess.run(["systemctl", "reload", "haproxy"], capture_output=True, text=True, timeout=8.0)
         if res.returncode != 0:
-            res = subprocess.run(["systemctl", "restart", "haproxy"], capture_output=True, text=True, timeout=8.0)
+            res = _systemctl_reset_and_restart("haproxy")
         if res.returncode == 0:
             return True, "HAProxy relay service reloaded successfully", False
         return False, f"HAProxy reload failed: {res.stderr.strip() or res.stdout.strip()}", False
@@ -1706,7 +1712,7 @@ def restart_services_action(service: str, sync_rules_func=None, notify_func=None
     if svc == "haproxy_restart":
         if sync_rules_func:
             sync_rules_func()
-        res = subprocess.run(["systemctl", "restart", "haproxy"], capture_output=True, text=True, timeout=8.0)
+        res = _systemctl_reset_and_restart("haproxy")
         if res.returncode == 0:
             return True, "HAProxy relay service restarted successfully", False
         return False, f"HAProxy restart failed: {res.stderr.strip() or res.stdout.strip()}", False
@@ -1722,7 +1728,7 @@ def restart_services_action(service: str, sync_rules_func=None, notify_func=None
     if svc == "nginx":
         res = subprocess.run(["systemctl", "reload", "nginx"], capture_output=True, text=True, timeout=8.0)
         if res.returncode != 0:
-            res = subprocess.run(["systemctl", "restart", "nginx"], capture_output=True, text=True, timeout=8.0)
+            res = _systemctl_reset_and_restart("nginx")
         if res.returncode == 0:
             return True, "Nginx stream proxy engine reloaded successfully", False
         return False, f"Nginx reload failed: {res.stderr.strip() or res.stdout.strip()}", False
@@ -1730,7 +1736,7 @@ def restart_services_action(service: str, sync_rules_func=None, notify_func=None
     if svc == "nginx_restart":
         if sync_rules_func:
             sync_rules_func()
-        res = subprocess.run(["systemctl", "restart", "nginx"], capture_output=True, text=True, timeout=8.0)
+        res = _systemctl_reset_and_restart("nginx")
         if res.returncode == 0:
             return True, "Nginx stream proxy engine restarted successfully", False
         return False, f"Nginx restart failed: {res.stderr.strip() or res.stdout.strip()}", False

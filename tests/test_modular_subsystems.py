@@ -432,6 +432,24 @@ class TestModularSubsystems(unittest.TestCase):
                 ok, err = apply_haproxy(entries, conf_path=cfg_path)
                 self.assertFalse(ok)
                 self.assertEqual(err, "HAProxy service start failed")
+
+            # Scenario 5: HAProxy locked in StartLimitBurst -> reset-failed + retry start recovers
+            if os.path.exists(cfg_path):
+                os.remove(cfg_path)
+            with patch("shutil.which", side_effect=which_systemctl_only), \
+                 patch("subprocess.run") as mock_run:
+                mock_run.side_effect = [
+                    subprocess.CompletedProcess(args=[], returncode=3),
+                    subprocess.CompletedProcess(args=[], returncode=1, stderr="Start request repeated too quickly"),
+                    subprocess.CompletedProcess(args=[], returncode=0),
+                    subprocess.CompletedProcess(args=[], returncode=0),
+                ]
+                ok, err = apply_haproxy(entries, conf_path=cfg_path)
+                self.assertTrue(ok, err)
+                self.assertIsNone(err)
+                calls = [c[0][0] for c in mock_run.call_args_list]
+                self.assertEqual(calls[2], ["systemctl", "reset-failed", "haproxy"])
+                self.assertEqual(calls[3], ["systemctl", "start", "haproxy"])
         finally:
             if os.path.exists(cfg_path):
                 os.remove(cfg_path)
@@ -480,6 +498,21 @@ class TestModularSubsystems(unittest.TestCase):
         ver = get_installed_version()
         self.assertIsInstance(ver, str)
         self.assertTrue(len(ver) > 0)
+
+    def test_restart_services_action_clears_failed_state(self):
+        """Verifies restart_services_action executes systemctl reset-failed before restarting HAProxy/Nginx."""
+        from core.service_manager import restart_services_action
+        import subprocess
+
+        with patch("core.service_manager.sys.platform", "linux"), \
+             patch("core.service_manager.shutil.which", return_value="/bin/systemctl"), \
+             patch("core.service_manager.subprocess.run") as mock_run:
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+            ok, msg, _ = restart_services_action("haproxy_restart")
+            self.assertTrue(ok, msg)
+            cmds = [c[0][0] for c in mock_run.call_args_list]
+            self.assertEqual(cmds[0], ["systemctl", "reset-failed", "haproxy"])
+            self.assertEqual(cmds[1], ["systemctl", "restart", "haproxy"])
 
 
 if __name__ == "__main__":

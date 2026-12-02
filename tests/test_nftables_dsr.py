@@ -1147,7 +1147,7 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertTrue(ok_sync, f"Sync failed: {errs}")
             joined_ha = "\n".join(ha_captured.get("haproxy", []))
             self.assertIn("listen dsr_exit_1036_24443", joined_ha)
-            self.assertIn("bind 10.250.51.2:24443", joined_ha)
+            self.assertIn("bind 10.250.51.2:24443 transparent", joined_ha)
             self.assertIn("server srv_exit_1036_24443 203.0.113.50:1036 check inter 3s fall 2 rise 2", joined_ha)
 
     def test_dsr_direct_third_hop_edge_cases_and_fib_error_guard(self):
@@ -1697,6 +1697,214 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             eng.run_loop()
             mock_ensure.assert_not_called()
             mock_reconcile.assert_called_once_with()
+
+    def test_deleted_tunnel_isolation_and_proxy_self_healing(self):
+        """Missing DSR Direct tunnel interface must not roll back healthy tunnels or lock out HAProxy."""
+        from core.firewall import ensure_dsr_direct_policy_routing, reconcile_dsr_direct_kernel_routes
+        from core.proxy_gen import ensure_proxy_service_active
+        import subprocess
+
+        # 1. Missing esp7 does not abort or roll back healthy esp8 policy route
+        with tempfile.TemporaryDirectory() as tmp:
+            st_file = os.path.join(tmp, "dsr_direct_routes.json")
+            cmds_seen = []
+
+            def fake_run_missing_esp7(cmd, **kwargs):
+                cmds_seen.append(cmd[1:])
+                res = MagicMock()
+                res.returncode = 0
+                res.stderr = ""
+                if cmd[1:4] == ["-4", "rule", "show"]:
+                    res.stdout = "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n"
+                elif cmd[1:5] == ["-j", "-4", "route", "show"]:
+                    res.returncode = 2
+                    res.stdout = ""
+                    res.stderr = "Error: ipv4: FIB table does not exist."
+                elif cmd[1:6] == ["route", "replace", "default", "dev", "esp7"]:
+                    res.returncode = 1
+                    res.stdout = ""
+                    res.stderr = 'Cannot find device "esp7"'
+                else:
+                    res.stdout = ""
+                return res
+
+            slots = [
+                {"iface": "esp7", "table_id": 42600, "priority": 12600, "fwmark": "0x42600001", "throw_ips": ["198.51.100.1"]},
+                {"iface": "esp8", "table_id": 42601, "priority": 12601, "fwmark": "0x42600002", "throw_ips": ["198.51.100.2"]},
+            ]
+            with patch("core.firewall.sys.platform", "linux"), \
+                 patch("core.firewall._find_system_bin", return_value="/sbin/ip"), \
+                 patch("core.firewall.subprocess.run", side_effect=fake_run_missing_esp7):
+                ok_pr, err_pr = ensure_dsr_direct_policy_routing(slots, state_path=st_file)
+
+            self.assertTrue(ok_pr, err_pr)
+            self.assertIsNone(err_pr)
+            self.assertIn(["route", "replace", "default", "dev", "esp8", "table", "42601"], cmds_seen)
+            self.assertIn(["rule", "add", "priority", "12601", "fwmark", "0x42600002/0xffffffff", "lookup", "42601"], cmds_seen)
+            # esp8 must NOT be rolled back and esp7 must not add orphan throw/rule
+            self.assertNotIn(["rule", "del", "priority", "12601", "fwmark", "0x42600002/0xffffffff", "lookup", "42601"], cmds_seen)
+            self.assertNotIn(["rule", "add", "priority", "12600", "fwmark", "0x42600001/0xffffffff", "lookup", "42600"], cmds_seen)
+
+            # 2. reconcile_dsr_direct_kernel_routes heals disable_policy=1 on esp* interfaces
+            sys_net = os.path.join(tmp, "sys_net")
+            proc_conf = os.path.join(tmp, "proc_conf")
+            os.makedirs(os.path.join(sys_net, "esp8"), exist_ok=True)
+            os.makedirs(os.path.join(proc_conf, "esp8"), exist_ok=True)
+            with open(os.path.join(proc_conf, "esp8", "rp_filter"), "w", encoding="utf-8") as f:
+                f.write("0\n")
+            dis_path = os.path.join(proc_conf, "esp8", "disable_policy")
+            with open(dis_path, "w", encoding="utf-8") as f:
+                f.write("0\n")
+
+            def fake_healthy_esp8(cmd, **kwargs):
+                res = MagicMock()
+                res.returncode = 0
+                res.stderr = ""
+                if cmd[1:4] == ["-4", "rule", "show"]:
+                    res.stdout = "0:\tfrom all lookup local\n12601:\tfrom all fwmark 0x42600002 lookup 42601\n"
+                elif cmd[1:5] == ["-4", "route", "show", "table"]:
+                    res.stdout = "default dev esp8 scope link \nthrow 198.51.100.2 \n"
+                else:
+                    res.stdout = ""
+                return res
+
+            with patch("core.firewall._find_system_bin", return_value="/sbin/ip"), \
+                 patch("core.firewall.subprocess.run", side_effect=fake_healthy_esp8):
+                reconcile_dsr_direct_kernel_routes(state_path=st_file, proc_net_conf_dir=proc_conf, sys_net_dir=sys_net)
+            with open(dis_path, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read().strip(), "1")
+
+        # 3. sync_firewall_and_proxies keeps _last_applied_rules dirty on sync failure so run_loop retries
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            state_path = os.path.join(tmp, "state.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({"schema_version": 3, "wan_interface": "eth0", "rules": []}, f)
+            eng = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            eng._last_applied_rules = "old_fp"
+            with patch.object(eng, "_detect_wan_interface", return_value="eth0"), \
+                 patch.object(eng, "_apply_nftables", return_value=(True, None)), \
+                 patch.object(eng, "_apply_haproxy", return_value=(False, "HAProxy service start failed")), \
+                 patch.object(eng, "_apply_nginx", return_value=(True, None)):
+                ok_s, errs_s = eng.sync_firewall_and_proxies()
+            self.assertFalse(ok_s)
+            self.assertIn("HAProxy service start failed", errs_s)
+            self.assertEqual(eng._last_applied_rules, "old_fp")
+
+        # 4. ensure_proxy_service_active recovers failed/StartLimitBurst haproxy service and handles TimeoutExpired
+        with patch("core.proxy_gen.sys.platform", "linux"), \
+             patch("core.proxy_gen.shutil.which", return_value="/bin/systemctl"), \
+             patch("core.proxy_gen.subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                subprocess.CompletedProcess(args=[], returncode=3),
+                subprocess.CompletedProcess(args=[], returncode=1, stderr="Start request repeated too quickly"),
+                subprocess.CompletedProcess(args=[], returncode=0),
+                subprocess.CompletedProcess(args=[], returncode=0),
+            ]
+            ok_act, err_act = ensure_proxy_service_active("haproxy")
+            self.assertTrue(ok_act, err_act)
+            self.assertIsNone(err_act)
+
+        with patch("core.proxy_gen.sys.platform", "linux"), \
+             patch("core.proxy_gen.shutil.which", return_value="/bin/systemctl"), \
+             patch("core.proxy_gen.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd=["systemctl"], timeout=5.0)):
+            ok_to, err_to = ensure_proxy_service_active("haproxy")
+            self.assertFalse(ok_to)
+            self.assertIn("timed out", err_to)
+
+        # 5. Unprivileged container without IP_TRANSPARENT skips unbindable tunnel IP and omits transparent flag
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            state_path = os.path.join(tmp, "state.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "schema_version": 3,
+                    "wan_interface": "eth0",
+                    "rules": [
+                        {
+                            "id": "rule-9107",
+                            "port": 9107,
+                            "protocol": "tcp",
+                            "active_priority": 1,
+                            "destinations": [{
+                                "priority": 1, "type": "nftables_dsr_direct",
+                                "target": "10.87.7.2", "port": 9107, "spoof_ip": "198.51.100.1",
+                                "ingress_iface": "esp7", "exit_target": "203.0.113.50", "exit_port": 9107, "enabled": True,
+                            }]
+                        },
+                        {
+                            "id": "rule-9108",
+                            "port": 9108,
+                            "protocol": "tcp",
+                            "active_priority": 1,
+                            "destinations": [{
+                                "priority": 1, "type": "nftables_dsr_direct",
+                                "target": "10.87.8.2", "port": 9108, "spoof_ip": "198.51.100.1",
+                                "ingress_iface": "esp8", "exit_target": "203.0.113.50", "exit_port": 9108, "enabled": True,
+                            }]
+                        }
+                    ]
+                }, f)
+            eng = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            ha_cap = {}
+            with patch("core.engine._supports_ip_transparent", return_value=False), \
+                 patch("core.engine._is_ip_locally_bindable", side_effect=lambda ip_s: ip_s == "10.87.8.2"), \
+                 patch.object(eng, "_detect_wan_interface", return_value="eth0"), \
+                 patch.object(eng, "_detect_dsr_mss", return_value=1340), \
+                 patch.object(eng, "_apply_nftables", return_value=(True, None)), \
+                 patch.object(eng, "_apply_haproxy", side_effect=lambda ha, udp: ha_cap.update({"ha": list(ha)}) or (True, None)), \
+                 patch.object(eng, "_apply_nginx", return_value=(True, None)):
+                ok_c, errs_c = eng.sync_firewall_and_proxies()
+            self.assertTrue(ok_c, errs_c)
+            joined_c = "\n".join(ha_cap.get("ha", []))
+            self.assertNotIn("10.87.7.2:9107", joined_c)
+            self.assertIn("bind 10.87.8.2:9108\n", joined_c)
+            self.assertNotIn("transparent", joined_c)
+
+        # 6. run_loop retry throttling prevents LossMonitorScheduler spam on persistent sync error
+        import time
+        eng_retry = XForwarderEngine.__new__(XForwarderEngine)
+        eng_retry.config = {"check_interval_seconds": 3, "rules": []}
+        eng_retry.runtime_state = {"rules_state": {}, "active_services": {}}
+        eng_retry.running = True
+        eng_retry._last_applied_rules = "old_fp"
+        eng_retry._last_sync_error_fp = "cur_fp"
+        eng_retry._last_sync_error_ts = time.time()
+        eng_retry._last_dsr_direct_routes = []
+        eng_retry._traffic_collector = None
+        loss_sched = MagicMock()
+        eng_retry._loss_scheduler = loss_sched
+        eng_retry._probe_executor = None
+        eng_retry._wake_event = MagicMock()
+        eng_retry._wake_event.wait.side_effect = lambda timeout=0: setattr(eng_retry, "running", False)
+        eng_retry.load_config = MagicMock(return_value=eng_retry.config)
+        eng_retry._detect_wan_interface = MagicMock(return_value="eth0")
+        eng_retry._probe_all_destinations = MagicMock(return_value={})
+        eng_retry.evaluate_rule = MagicMock(return_value=False)
+        eng_retry._get_rules_fingerprint = MagicMock(return_value="cur_fp")
+        eng_retry._save_state_file = MagicMock()
+        eng_retry._write_pid_file = MagicMock()
+        eng_retry._remove_pid_file = MagicMock()
+        eng_retry.sync_firewall_and_proxies = MagicMock(return_value=(False, ["err"]))
+        eng_retry._flush_pending_conntrack = MagicMock()
+        eng_retry._reconcile_proxy_services_health = MagicMock()
+
+        with patch("core.engine.LossMonitorScheduler", None), \
+             patch("core.engine.TrafficCollector", None), \
+             patch("core.engine.ensure_fq_qdisc"), \
+             patch("core.engine.reconcile_dsr_direct_kernel_routes"):
+            eng_retry.run_loop()
+            # Initial startup sync runs once; steady-state tick (<30s) skips retry and never calls trigger_now()
+            self.assertEqual(eng_retry.sync_firewall_and_proxies.call_count, 1)
+            loss_sched.trigger_now.assert_not_called()
+
+            # Once >= 30s elapsed, steady-state tick retries sync once without re-triggering loss scheduler
+            eng_retry.running = True
+            eng_retry._loss_scheduler = loss_sched
+            eng_retry._last_sync_error_ts = time.time() - 35.0
+            eng_retry.run_loop()
+            self.assertEqual(eng_retry.sync_firewall_and_proxies.call_count, 3)
+            loss_sched.trigger_now.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -82,8 +82,74 @@ global
     return base_haproxy, fallback_haproxy
 
 
-def apply_haproxy(haproxy_entries: List[str], conf_path: Optional[str] = None) -> Tuple[bool, Optional[str]]:
-    """Applies HAProxy configuration safely with syntax check and fallback."""
+def _systemctl_start_or_restart_with_reset(service: str, action: str = "start") -> Tuple[bool, str]:
+    """Runs `systemctl start|restart`, clearing StartLimitBurst failed state once on failure."""
+    try:
+        res = subprocess.run(
+            ["systemctl", action, service],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=15.0
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"systemctl {action} {service} timed out"
+    if res.returncode == 0:
+        return True, ""
+    err_detail = (res.stderr or "").strip()
+    # Only reset-failed and retry when systemd reports a unit/start-limit error (or on explicit restart fallback)
+    if err_detail or action == "restart":
+        try:
+            subprocess.run(
+                ["systemctl", "reset-failed", service],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5.0
+            )
+            retry = subprocess.run(
+                ["systemctl", action, service],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=15.0
+            )
+            if retry.returncode == 0:
+                return True, ""
+            err_detail = (retry.stderr or "").strip() or err_detail
+        except subprocess.TimeoutExpired:
+            return False, f"systemctl {action} {service} timed out"
+    return False, err_detail
+
+
+def ensure_proxy_service_active(service: str) -> Tuple[bool, Optional[str]]:
+    """Checks if a managed proxy service is active and recovers it from failed/stopped states."""
+    if service not in ("haproxy", "nginx") or sys.platform == "win32":
+        return True, None
+    if not shutil.which("systemctl"):
+        return True, None
+    try:
+        chk = subprocess.run(
+            ["systemctl", "is-active", "--quiet", service],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5.0
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"systemctl is-active {service} timed out"
+    if chk.returncode == 0:
+        return True, None
+    ok, err_detail = _systemctl_start_or_restart_with_reset(service, action="start")
+    if ok:
+        return True, None
+    return False, err_detail or f"{service} service start failed"
+
+
+def apply_haproxy(
+    haproxy_entries: List[str],
+    conf_path: Optional[str] = None,
+    ensure_running: bool = False
+) -> Tuple[bool, Optional[str]]:
+    """Applies HAProxy configuration safely with syntax check, fallback, and StartLimit recovery."""
     target_path = conf_path or HAPROXY_CONF_PATH
     haproxy_dir = os.path.dirname(target_path)
     if not os.path.exists(haproxy_dir) and not shutil.which("haproxy"):
@@ -100,6 +166,8 @@ def apply_haproxy(haproxy_entries: List[str], conf_path: Optional[str] = None) -
         try:
             with open(target_path, "r", encoding="utf-8") as f_curr:
                 if f_curr.read() == base_haproxy:
+                    if ensure_running and haproxy_entries:
+                        return ensure_proxy_service_active("haproxy")
                     return True, None
         except Exception:
             pass
@@ -132,14 +200,19 @@ def apply_haproxy(haproxy_entries: List[str], conf_path: Optional[str] = None) -
         if shutil.which("systemctl"):
             # Non-destructive service management: reload if already active; start if stopped.
             # Destructive 'restart' fallback is strictly prohibited to preserve active client sockets across all ports.
-            chk_active = subprocess.run(["systemctl", "is-active", "--quiet", "haproxy"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            chk_active = subprocess.run(["systemctl", "is-active", "--quiet", "haproxy"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0)
             if chk_active.returncode == 0:
-                res = subprocess.run(["systemctl", "reload", "haproxy"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                res = subprocess.run(["systemctl", "reload", "haproxy"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=15.0)
                 if res.returncode != 0:
+                    err_detail = (res.stderr or "").strip()
+                    if err_detail:
+                        print(f"[WARN] HAProxy reload failed: {err_detail}", file=sys.stderr)
                     return False, "HAProxy service reload failed"
             else:
-                res = subprocess.run(["systemctl", "start", "haproxy"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                if res.returncode != 0:
+                ok_start, err_detail = _systemctl_start_or_restart_with_reset("haproxy", action="start")
+                if not ok_start:
+                    if err_detail:
+                        print(f"[WARN] HAProxy start failed: {err_detail}", file=sys.stderr)
                     return False, "HAProxy service start failed"
 
         return True, None
@@ -346,14 +419,15 @@ def apply_nginx(nginx_entries: List[str], conf_path: Optional[str] = None) -> Tu
             if test_res.returncode == 0:
                 os.replace(tmp_nginx, target_path)
                 if shutil.which("systemctl"):
-                    chk_active = subprocess.run(["systemctl", "is-active", "--quiet", "nginx"])
+                    chk_active = subprocess.run(["systemctl", "is-active", "--quiet", "nginx"], timeout=5.0)
                     if chk_active.returncode == 0:
-                        res = subprocess.run(["systemctl", "reload", "nginx"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        res = subprocess.run(["systemctl", "reload", "nginx"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15.0)
+                        ok_svc = (res.returncode == 0)
                     else:
-                        res = subprocess.run(["systemctl", "start", "nginx"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    if res.returncode != 0:
-                        res = subprocess.run(["systemctl", "restart", "nginx"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        if res.returncode != 0:
+                        ok_svc, _ = _systemctl_start_or_restart_with_reset("nginx", action="start")
+                    if not ok_svc:
+                        ok_rst, _ = _systemctl_start_or_restart_with_reset("nginx", action="restart")
+                        if not ok_rst:
                             return False, "Nginx service reload/restart failed"
                 return True, None
             else:
