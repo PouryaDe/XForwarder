@@ -1014,11 +1014,17 @@ delete table ip \${PMAP_TABLE}
 table ip \${PMAP_TABLE} {
     chain prerouting {
         type filter hook prerouting priority -305; policy accept;
+        ip saddr \${REMOTE_REAL} udp sport \${REMOTE_PORT} udp dport \${LOCAL_PORT} udp checksum 0 notrack udp dport set \${CHARON_NAT_T} udp checksum set 0
         ip saddr \${REMOTE_REAL} udp sport \${REMOTE_PORT} udp dport \${LOCAL_PORT} notrack udp dport set \${CHARON_NAT_T}
+    }
+    chain output {
+        type filter hook output priority -305; policy accept;
+        ip daddr \${REMOTE_REAL} udp sport \${CHARON_NAT_T} udp dport \${REMOTE_PORT} notrack
     }
     chain postrouting {
         type filter hook postrouting priority -145; policy accept;
-        ip daddr \${REMOTE_REAL} udp sport \${CHARON_NAT_T} udp dport \${REMOTE_PORT} notrack udp sport set \${LOCAL_PORT}
+        ip daddr \${REMOTE_REAL} udp sport \${CHARON_NAT_T} udp dport \${REMOTE_PORT} udp checksum 0 udp sport set \${LOCAL_PORT} udp checksum set 0
+        ip daddr \${REMOTE_REAL} udp sport \${CHARON_NAT_T} udp dport \${REMOTE_PORT} udp sport set \${LOCAL_PORT}
     }
 }
 PMAP
