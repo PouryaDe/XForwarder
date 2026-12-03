@@ -602,29 +602,6 @@ class TrafficCollector:
             self._port_blackhole_streaks.pop(port, None)
             self._port_last_blackhole_seq.pop(port, None)
 
-    def has_active_return_traffic(self, port: int, min_tx_bytes: int = 64, max_sample_age: float = 180.0) -> bool:
-        """
-        Returns True when the latest traffic delta sample for `port` is fresh and shows active
-        bidirectional return traffic (`rx > 0` and `tx >= min_tx_bytes`).
-        """
-        try:
-            port_int = int(port)
-            min_tx = max(1, int(min_tx_bytes))
-        except (TypeError, ValueError):
-            return False
-        if port_int <= 0 or port_int > 65535:
-            return False
-
-        with self.lock:
-            if self._last_collect_time > 0 and (time.time() - self._last_collect_time) > max_sample_age:
-                return False
-            pdata = self._port_recent_deltas.get(port_int)
-            if not isinstance(pdata, dict):
-                return False
-            rx = int(pdata.get("rx", 0) or 0)
-            tx = int(pdata.get("tx", 0) or 0)
-            return rx > 0 and tx >= min_tx
-
     def check_traffic_blackhole(
         self,
         port: int,

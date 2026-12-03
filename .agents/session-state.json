@@ -1,14 +1,14 @@
 {
-  "last_updated": "2026-12-03T17:46:00+03:30",
-  "active_task": "DSR Direct 3-Hop Hybrid UDP Probe, Exit Target Metrics & L4 Reason Preservation (v1.17.1)",
+  "last_updated": "2026-12-03T22:30:00+03:30",
+  "active_task": "DSR Direct 3-Hop Hybrid UDP Probe, Exit Target Metrics & L4 Reason Preservation (v1.17.2)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Added TrafficCollector.has_active_return_traffic(port) with bounds and 180s staleness guard so active UDP-only services (e.g. WireGuard) on protocol='both' 3-hop nftables_dsr_direct rules are not falsely marked DOWN when TCP exit_port is closed and ICMP is healthy",
+    "Scoped 3-hop nftables_dsr_direct L4 TCP handshake checks strictly to protocol=='tcp' in core/engine.py so protocol=='both' rules carrying UDP-only services (e.g. WireGuard) evaluate ICMP + blackhole health cleanly whether idle or busy",
     "Preserved exact l4_fail_reason on stat['reason'] and dest_metrics[prio]['reason'] in core/engine.py instead of overwriting with generic classify_status() unreachable text",
     "Resolved exit_target (iface=None) in core/metrics.py (_resolve_dest_probe_target), core/web_server.py (/api/test-target with strict 400 validation), and web/js/modules/rules.js (DRY getDestExitTarget) to fix 100% probe loss mismatches",
     "Updated EN/FA method guides in web/js/modules/rule_modal.js and i18n.js recommending NFTables (Kernel DNAT) + UDP for UDP-only services like WireGuard",
-    "Bumped SemVer PATCH to v1.17.1 across all synchronized targets, logged Experience 031, updated AGENTS.md & rules, and verified via verify-all.py"
+    "Bumped SemVer PATCH to v1.17.2 across all synchronized targets, updated Experience 031, AGENTS.md & rules, and verified via verify-all.py"
   ],
   "next_steps": [],
   "notes": "Verified via .agents/scripts/verify-all.py and updated graphify-out."

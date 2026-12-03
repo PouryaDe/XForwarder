@@ -1315,27 +1315,19 @@ class XForwarderEngine:
                     if is_bh:
                         l4_fail_reason = bh_reason
 
-            # Verify remote TCP handshake on HAProxy TCP/both routes and DSR Direct 3rd-hop exit bridges
+            # Verify remote TCP handshake on HAProxy TCP/both routes and TCP-only DSR Direct 3rd-hop exit bridges.
+            # Hybrid TCP+UDP ('both') 3rd-hop DSR Direct rules may carry UDP-only services (e.g. WireGuard) whose
+            # exit_port has no TCP listener; probing TCP there causes false Conn Refused / Down when idle or active.
             l4_probe_host = raw_exit_tgt if (dest_type == "nftables_dsr_direct" and raw_exit_tgt) else target
             l4_probe_port = int(dest.get("exit_port") or rule_port or 0) if (dest_type == "nftables_dsr_direct" and raw_exit_tgt) else target_port
-            if not l4_fail_reason and (dest_type == "haproxy" or (dest_type == "nftables_dsr_direct" and raw_exit_tgt)) and dest_proto in ("tcp", "both") and l4_probe_port > 0 and is_valid:
+            run_l4_tcp = (
+                (dest_type == "haproxy" and dest_proto in ("tcp", "both"))
+                or (dest_type == "nftables_dsr_direct" and bool(raw_exit_tgt) and dest_proto == "tcp")
+            )
+            if not l4_fail_reason and run_l4_tcp and l4_probe_port > 0 and is_valid:
                 l4_check = self._check_l4_port_cached(l4_probe_host, l4_probe_port, iface=iface)
                 if not l4_check.get("healthy"):
-                    # Hybrid TCP+UDP 3rd-hop rules carrying UDP-only services (e.g. WireGuard) have no TCP listener
-                    # on exit_port; if ICMP is healthy and bidirectional traffic is flowing on rule_port, keep healthy.
-                    has_live_udp = (
-                        dest_type == "nftables_dsr_direct"
-                        and bool(raw_exit_tgt)
-                        and dest_proto == "both"
-                        and check_res.get("healthy", True)
-                        and float(check_res.get("packet_loss", 0.0)) < 100.0
-                        and is_active_dest
-                        and bool(self._traffic_collector)
-                        and rule_port > 0
-                        and getattr(self._traffic_collector, "has_active_return_traffic", lambda _p: False)(rule_port)
-                    )
-                    if not has_live_udp:
-                        l4_fail_reason = l4_check.get("reason") or f"TCP port {l4_probe_port} unreachable / connection refused"
+                    l4_fail_reason = l4_check.get("reason") or f"TCP port {l4_probe_port} unreachable / connection refused"
 
             if l4_fail_reason:
                 check_res = dict(check_res, healthy=False, packet_loss=100.0, packets_received=0, latency_ms=None, reason=l4_fail_reason)
