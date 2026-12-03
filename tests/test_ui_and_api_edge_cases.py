@@ -2699,6 +2699,12 @@ stream {
         expected_bundle = "\n\n".join(part_contents) + "\n"
         self.assertEqual(flat_css, expected_bundle, "web/style.css must stay strictly synchronized with web/css/*.css")
 
+        # 6. Priority box inputs preserve select chevron background-image and Exclude Ports matches .form-control
+        with open(os.path.join(web_dir, "css", "modals.css"), "r", encoding="utf-8") as mf:
+            modals_css = mf.read()
+        self.assertIn("background-color: var(--raise);", modals_css)
+        self.assertIn("background: var(--raise-2);\n    border: 1px solid var(--line-strong);", modals_css)
+
     def test_installer_nginx_ipv6_and_dpkg_recovery_guards(self):
         """Verifies xforwarder.sh safely installs Nginx on IPv6-disabled hosts and recovers half-configured dpkg."""
         sh_path = os.path.join(REPO_ROOT, "xforwarder.sh")
