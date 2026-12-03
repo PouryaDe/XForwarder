@@ -1321,7 +1321,21 @@ class XForwarderEngine:
             if not l4_fail_reason and (dest_type == "haproxy" or (dest_type == "nftables_dsr_direct" and raw_exit_tgt)) and dest_proto in ("tcp", "both") and l4_probe_port > 0 and is_valid:
                 l4_check = self._check_l4_port_cached(l4_probe_host, l4_probe_port, iface=iface)
                 if not l4_check.get("healthy"):
-                    l4_fail_reason = l4_check.get("reason") or f"TCP port {l4_probe_port} unreachable / connection refused"
+                    # Hybrid TCP+UDP 3rd-hop rules carrying UDP-only services (e.g. WireGuard) have no TCP listener
+                    # on exit_port; if ICMP is healthy and bidirectional traffic is flowing on rule_port, keep healthy.
+                    has_live_udp = (
+                        dest_type == "nftables_dsr_direct"
+                        and bool(raw_exit_tgt)
+                        and dest_proto == "both"
+                        and check_res.get("healthy", True)
+                        and float(check_res.get("packet_loss", 0.0)) < 100.0
+                        and is_active_dest
+                        and bool(self._traffic_collector)
+                        and rule_port > 0
+                        and getattr(self._traffic_collector, "has_active_return_traffic", lambda _p: False)(rule_port)
+                    )
+                    if not has_live_udp:
+                        l4_fail_reason = l4_check.get("reason") or f"TCP port {l4_probe_port} unreachable / connection refused"
 
             if l4_fail_reason:
                 check_res = dict(check_res, healthy=False, packet_loss=100.0, packets_received=0, latency_ms=None, reason=l4_fail_reason)
@@ -1406,8 +1420,9 @@ class XForwarderEngine:
                 priority_bias=bias
             )
 
+            effective_reason = l4_fail_reason or reason
             stat["status"] = status
-            stat["reason"] = reason
+            stat["reason"] = effective_reason
             stat["packet_loss"] = long_agg["packet_loss"]
             stat["short_loss"] = short_agg["packet_loss"]
             stat["latency_ms"] = long_agg["avg_latency_ms"] if long_agg["avg_latency_ms"] is not None else check_res.get("latency_ms")
@@ -1424,7 +1439,7 @@ class XForwarderEngine:
 
             dest_metrics[prio] = {
                 "status": status,
-                "reason": reason,
+                "reason": effective_reason,
                 "short_loss": short_agg["packet_loss"],
                 "long_loss": long_agg["packet_loss"],
                 "short_score": short_score,

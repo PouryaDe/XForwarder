@@ -450,6 +450,58 @@ rtt min/avg/max/mdev = 15.1/16.2/19.4/0.6 ms
             if os.path.exists(db2):
                 os.remove(db2)
 
+    def test_dsr_direct_third_hop_uses_exit_target_for_50_probe(self):
+        """Verifies 50-probe metrics target resolution uses exit_target (not local tunnel IP) for 3-hop DSR Direct."""
+        cfg = {
+            "rules": [
+                {
+                    "port": 1000,
+                    "protocol": "both",
+                    "destinations": [
+                        {
+                            "priority": 1,
+                            "type": "nftables_dsr_direct",
+                            "target": "10.250.51.2",
+                            "port": 1000,
+                            "spoof_ip": "198.51.100.99",
+                            "ingress_iface": "esp1",
+                            "exit_target": "203.0.113.50",
+                            "exit_port": 1000,
+                        }
+                    ],
+                }
+            ]
+        }
+        targets = get_unique_targets_from_config(cfg)
+        self.assertEqual(targets, ["203.0.113.50"])
+
+        with patch("core.metrics.measure_packet_loss_50") as mock_measure, \
+             patch("core.metrics.prune_old_metrics"):
+            mock_measure.return_value = {"target": "203.0.113.50", "packet_loss": 0.0}
+            run_scheduled_ping_round(cfg, db_path=self.db_path)
+            mock_measure.assert_called_once()
+            self.assertEqual(mock_measure.call_args.args[0], "203.0.113.50")
+            self.assertIsNone(mock_measure.call_args.kwargs.get("iface"))
+
+        # Edge cases: non-dict destination, empty exit_target fallback, and non-shadowing tunnel_iface
+        from core.metrics import _resolve_dest_probe_target
+        self.assertEqual(_resolve_dest_probe_target(None), (None, None))
+        self.assertEqual(
+            _resolve_dest_probe_target({"type": "nftables_dsr_direct", "target": "10.250.51.2", "exit_target": ""}),
+            ("10.250.51.2", None),
+        )
+        cfg_shadow = {
+            "rules": [
+                {"port": 443, "destinations": [{"priority": 1, "type": "nftables", "target": "10.88.1.2"}]},
+                {"port": 8443, "destinations": [{"priority": 1, "type": "nftables", "target": "10.88.1.2", "tunnel_iface": "gre2"}]},
+            ]
+        }
+        with patch("core.metrics.measure_packet_loss_50") as mock_m2, \
+             patch("core.metrics.prune_old_metrics"):
+            mock_m2.return_value = {"target": "10.88.1.2", "packet_loss": 0.0}
+            run_scheduled_ping_round(cfg_shadow, db_path=self.db_path)
+            self.assertEqual(mock_m2.call_args.kwargs.get("iface"), "gre2")
+
 
 if __name__ == "__main__":
     unittest.main()

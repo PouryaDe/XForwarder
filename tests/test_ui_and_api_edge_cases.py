@@ -360,6 +360,49 @@ class TestUIAndAPIEdgeCases(unittest.TestCase):
                 self.assertTrue(body.get("ok"))
                 self.assertTrue(body.get("healthy"))
                 self.assertIsNotNone(body.get("latency_ms"))
+
+            # 4. Malformed exit_target or out-of-range exit_port on nftables_dsr_direct must return 400
+            for bad_dsr_payload in (
+                {"target": "10.250.51.2", "port": 1000, "type": "nftables_dsr_direct", "exit_target": "bad;cmd"},
+                {"target": "10.250.51.2", "port": 1000, "type": "nftables_dsr_direct", "exit_target": "127.0.0.1", "exit_port": 99999},
+            ):
+                req_bad_exit = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/test-target",
+                    data=json.dumps(bad_dsr_payload).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Cookie": f"xfwd_session={token}",
+                        "Origin": f"http://127.0.0.1:{port}"
+                    }
+                )
+                try:
+                    urllib.request.urlopen(req_bad_exit, timeout=3.0)
+                    self.fail("Expected 400 HTTPError for invalid exit_target/exit_port")
+                except urllib.error.HTTPError as err:
+                    self.assertEqual(err.code, 400)
+
+            # 5. Valid 3-hop nftables_dsr_direct payload probes exit_target/exit_port cleanly
+            req_dsr_ok = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/test-target",
+                data=json.dumps({
+                    "target": "10.250.51.2", "port": 1000, "type": "nftables_dsr_direct",
+                    "exit_target": "127.0.0.1", "exit_port": port, "protocol": "both", "packets": 1
+                }).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Cookie": f"xfwd_session={token}",
+                    "Origin": f"http://127.0.0.1:{port}"
+                }
+            )
+            with patch("core.prober.check_destination", return_value={"healthy": True, "latency_ms": 1.2, "packet_loss": 0.0, "packets_sent": 1, "packets_received": 1, "reason": ""}) as mock_cd:
+                with urllib.request.urlopen(req_dsr_ok, timeout=3.0) as resp:
+                    self.assertEqual(resp.status, 200)
+                    body = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(body.get("ok"))
+                    self.assertTrue(body.get("healthy"))
+                mock_cd.assert_called_once()
+                self.assertEqual(mock_cd.call_args.args[0]["target"], "127.0.0.1")
+                self.assertEqual(mock_cd.call_args.args[0]["port"], port)
         finally:
             server.shutdown()
             server.server_close()
@@ -2244,11 +2287,11 @@ stream {
         with open(sh_path, "r", encoding="utf-8") as f:
             sh_code = f.read()
 
-        # 1. Version 1.17.0 alignment across stack
-        self.assertIn('APP_VERSION = "1.17.0"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.17.0"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.17.0</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.17.0</span>', html)
+        # 1. Version 1.17.1 alignment across stack
+        self.assertIn('APP_VERSION = "1.17.1"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.17.1"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.17.1</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.17.1</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
 

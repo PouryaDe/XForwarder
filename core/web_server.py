@@ -2121,6 +2121,24 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                     self.send_json({"ok": False, "healthy": False, "error": f"HAProxy destination target must be a valid IPv6 address (got '{target}')"}, 400)
                     return
 
+            probe_target = target
+            probe_port = port
+            raw_exit_target = str(body.get("exit_target") or "").strip().strip("[]")
+            if dest_type == "nftables_dsr_direct" and raw_exit_target:
+                if not is_valid_target(raw_exit_target):
+                    self.send_json({"ok": False, "healthy": False, "error": "Invalid exit_target IP/host"}, 400)
+                    return
+                probe_target = raw_exit_target
+                if body.get("exit_port") not in (None, ""):
+                    try:
+                        ep = int(body.get("exit_port"))
+                    except (ValueError, TypeError):
+                        ep = 0
+                    if ep <= 0 or ep > 65535:
+                        self.send_json({"ok": False, "healthy": False, "error": "Invalid exit_port"}, 400)
+                        return
+                    probe_port = ep
+
             is_loss_test = (body.get("mode") == "loss_50" or body.get("test_loss") is True or str(body.get("packets", "")) == "50")
             if is_loss_test:
                 try:
@@ -2133,7 +2151,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
 
                 if measure_packet_loss_50:
                     try:
-                        res = measure_packet_loss_50(target, count=50, interval=0.2, save_to_db=True)
+                        res = measure_packet_loss_50(probe_target, count=50, interval=0.2, save_to_db=True)
                         self.send_json({
                             "ok": True,
                             "healthy": res.get("healthy", False),
@@ -2161,7 +2179,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
             try:
                 from core.prober import check_destination
                 from core.config_manager import IFACE_NAME_REGEX
-                test_dest = {"target": target, "port": port, "type": dest_type}
+                test_dest = {"target": probe_target, "port": probe_port, "type": dest_type}
                 tunnel_iface = str(body.get("tunnel_iface") or "").strip()
                 if tunnel_iface and dest_type in ("nftables", "nftables_dsr", "nftables_dsr_synack") and IFACE_NAME_REGEX.match(tunnel_iface):
                     test_dest["tunnel_iface"] = tunnel_iface
@@ -2170,7 +2188,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                     test_dest["ingress_iface"] = ingress_iface
                 probe_res = check_destination(
                     test_dest,
-                    rule_port=port,
+                    rule_port=probe_port,
                     protocol=protocol,
                     count=packets
                 )

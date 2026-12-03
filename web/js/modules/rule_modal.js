@@ -1583,7 +1583,7 @@ function getMethodGuideData(type, proto) {
             tunFb: "ESP-Direct, GRE-FOU, IPIP-FOU (paired with DSR Hybrid · Outside)",
             noteKey: p === "both" ? "modal.method_guide_dsr_synack_note_both" : "modal.method_guide_dsr_synack_note_tcp",
             noteFb: p === "both"
-                ? "TCP uses SYN-ACK DSR; UDP automatically falls back to 2-way tunnel DNAT."
+                ? "TCP uses SYN-ACK DSR; UDP falls back to 2-way tunnel DNAT. For UDP-only services (e.g. WireGuard), use NFTables (Kernel DNAT) + UDP."
                 : "Only SYN-ACK returns through tunnel; bulk download comes direct from Outside WAN."
         },
         nftables_dsr_direct: {
@@ -1593,7 +1593,7 @@ function getMethodGuideData(type, proto) {
             tunFb: "Receives from DSR Hybrid · Iran (single IPv4 port)",
             noteKey: p === "both" ? "modal.method_guide_dsr_direct_note_both" : "modal.method_guide_dsr_direct_note_tcp",
             noteFb: p === "both"
-                ? "TCP returns direct via WAN; UDP falls back to 2-way tunnel forwarding."
+                ? "TCP returns direct via WAN (3-Hop probes Exit TCP port); UDP uses 2-way DNAT. For UDP-only services (WireGuard), use NFTables (Kernel DNAT) + UDP."
                 : "Zero conntrack TCP, drops non-tunnel access, optional 3rd-hop Exit with PROXY v2."
         }
     };

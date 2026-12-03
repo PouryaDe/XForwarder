@@ -71,6 +71,18 @@ export function toggleRuleSelection(ruleId, event = null) {
     }
 }
 
+/**
+ * Returns normalized 3rd-hop exit_target IP/host when destination uses `nftables_dsr_direct`, else "".
+ * @param {Object} dest - Rule destination object
+ * @returns {string} Trimmed exit_target or empty string
+ */
+function getDestExitTarget(dest) {
+    if (!dest || String(dest.type || '').toLowerCase() !== 'nftables_dsr_direct' || !dest.exit_target) {
+        return '';
+    }
+    return String(dest.exit_target).trim().replace(/^\[|\]$/g, '');
+}
+
 function getTargetIpRuleCountMap(rulesList) {
     const counts = new Map();
     (Array.isArray(rulesList) ? rulesList : []).forEach(r => {
@@ -791,7 +803,9 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
 
         const rawTarget = String(dest.target || '');
         const cleanTarget = rawTarget.toLowerCase().replace(/^\[|\]$/g, "");
-        const lossInfo = (stat && stat.loss_50) || (lastLatestLoss && lastLatestLoss[cleanTarget]) || null;
+        const rawExitTarget = getDestExitTarget(dest);
+        const lossLookupTarget = (rawExitTarget || rawTarget).toLowerCase().replace(/^\[|\]$/g, "");
+        const lossInfo = (stat && stat.loss_50) || (lastLatestLoss && lastLatestLoss[lossLookupTarget]) || null;
         const loss50Badge = formatLoss50Badge(lossInfo, stat.packet_loss);
         const targetDisplay = rawTarget.includes(':') ? `[${escapeHtml(rawTarget)}]` : escapeHtml(rawTarget);
         const latencyBadge = formatLatencyBadge(stat);
@@ -843,7 +857,6 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
                 : `#${prio}`);
 
         const destPortText = escapeHtml(dest.port_range ? `${dest.port_range} (1:1)` : (dest.port || rule.port));
-        const rawExitTarget = (String(dest.type || '').toLowerCase() === 'nftables_dsr_direct' && dest.exit_target) ? String(dest.exit_target).trim() : '';
         const exitTargetDisplay = rawExitTarget ? (rawExitTarget.includes(':') ? `[${escapeHtml(rawExitTarget)}]` : escapeHtml(rawExitTarget)) : '';
         const exitPortText = rawExitTarget ? escapeHtml(dest.exit_port || rule.port) : '';
         const metaKvItems = [
@@ -1122,7 +1135,9 @@ export function renderRuleListRow(rule, rulesState) {
 
         const rawTarget = String(dest.target || '');
         const cleanTarget = rawTarget.toLowerCase().replace(/^\[|\]$/g, "");
-        const lossInfo = (stat && stat.loss_50) || (lastLatestLoss && lastLatestLoss[cleanTarget]) || null;
+        const rawExitTarget = getDestExitTarget(dest);
+        const lossLookupTarget = (rawExitTarget || rawTarget).toLowerCase().replace(/^\[|\]$/g, "");
+        const lossInfo = (stat && stat.loss_50) || (lastLatestLoss && lastLatestLoss[lossLookupTarget]) || null;
         const loss50Inline = formatLoss50Inline(lossInfo, stat.packet_loss);
         const targetDisplay = rawTarget.includes(':') ? `[${escapeHtml(rawTarget)}]` : escapeHtml(rawTarget);
 
@@ -1134,8 +1149,7 @@ export function renderRuleListRow(rule, rulesState) {
         const statusDetail = stat.reason ? ` · ${stat.reason}` : (stat.status ? ` · ${String(stat.status).toUpperCase()}` : '');
 
         const destPortLabel = dest.port_range ? `${dest.port_range} (1:1)` : (dest.port || rule.port);
-        const rawExitT = (String(dest.type || '').toLowerCase() === 'nftables_dsr_direct' && dest.exit_target) ? String(dest.exit_target).trim() : '';
-        const exitSuffix = rawExitT ? ` → ${rawExitT.includes(':') ? `[${escapeHtml(rawExitT)}]` : escapeHtml(rawExitT)}:${escapeHtml(dest.exit_port || rule.port)}` : '';
+        const exitSuffix = rawExitTarget ? ` → ${rawExitTarget.includes(':') ? `[${escapeHtml(rawExitTarget)}]` : escapeHtml(rawExitTarget)}:${escapeHtml(dest.exit_port || rule.port)}` : '';
         const destExtraNote = [
             dest.tunnel_iface || "",
             dest.ingress_iface ? `in:${dest.ingress_iface}` : "",

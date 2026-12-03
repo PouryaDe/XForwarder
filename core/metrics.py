@@ -541,6 +541,24 @@ def prune_old_metrics(retention_days: int = RETENTION_DAYS, db_path: Optional[st
     return pruned
 
 
+def _resolve_dest_probe_target(dest: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Resolves the remote host and tunnel interface to probe for a destination.
+    For 3-hop `nftables_dsr_direct`, probes the remote `exit_target` over WAN (`iface=None`)
+    rather than the local tunnel bind IP (`target`).
+    """
+    if not isinstance(dest, dict):
+        return None, None
+    d_type = str(dest.get("type") or "").lower().strip()
+    if d_type == "nftables_dsr_direct":
+        raw_exit = sanitize_target_host(dest.get("exit_target"))
+        if raw_exit:
+            return raw_exit, None
+    clean = sanitize_target_host(dest.get("target"))
+    raw_iface = str(dest.get("tunnel_iface") or "").strip() or None
+    return clean, raw_iface
+
+
 def get_unique_targets_from_config(cfg: Dict[str, Any]) -> List[str]:
     """
     Extracts all unique destination targets across all forwarding rules (including LB pools).
@@ -560,8 +578,7 @@ def get_unique_targets_from_config(cfg: Dict[str, Any]) -> List[str]:
         for dest in destinations:
             if not isinstance(dest, dict):
                 continue
-            raw_target = dest.get("target")
-            clean = sanitize_target_host(raw_target)
+            clean, _ = _resolve_dest_probe_target(dest)
             if clean:
                 unique_targets.add(clean)
             if dest.get("lb_enabled") and isinstance(dest.get("lb_targets"), list):
@@ -592,10 +609,10 @@ def run_scheduled_ping_round(cfg: Dict[str, Any], db_path: Optional[str] = None)
             if not isinstance(dest, dict):
                 continue
             dest_iface = dest.get("tunnel_iface")
-            clean = sanitize_target_host(dest.get("target"))
+            clean, resolved_iface = _resolve_dest_probe_target(dest)
             if clean:
-                if dest_iface and clean not in target_ifaces:
-                    target_ifaces[clean] = str(dest_iface).strip()
+                if resolved_iface and not target_ifaces.get(clean):
+                    target_ifaces[clean] = resolved_iface
                 elif clean not in target_ifaces:
                     target_ifaces[clean] = None
             if dest.get("lb_enabled") and isinstance(dest.get("lb_targets"), list):

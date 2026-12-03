@@ -2079,6 +2079,127 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertIn("listen dsr_exit_1002_24444", "\n".join(ha_out))
             self.assertIn("listen dsr_exit_1003_24445", "\n".join(ha_out))
 
+    def test_dsr_direct_third_hop_both_udp_and_l4_reason_preservation(self):
+        """
+        1. Hybrid TCP+UDP 3rd-hop DSR Direct carrying live UDP (e.g. WireGuard) stays healthy when
+           ICMP is clean and bidirectional return traffic is active, even if TCP exit_port is closed.
+        2. When L4 TCP failure triggers (e.g. idle or TCP-only), exact l4_fail_reason is preserved on stat['reason'].
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            state_path = os.path.join(tmp, "state.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "schema_version": 3,
+                    "wan_interface": "eth0",
+                    "rules": [{
+                        "id": "rule-1000",
+                        "port": 1000,
+                        "protocol": "both",
+                        "active_priority": 1,
+                        "destinations": [{
+                            "priority": 1,
+                            "type": "nftables_dsr_direct",
+                            "target": "10.250.51.2",
+                            "port": 1000,
+                            "spoof_ip": "198.51.100.99",
+                            "ingress_iface": "esp1",
+                            "exit_target": "203.0.113.50",
+                            "exit_port": 1000,
+                            "enabled": True,
+                        }],
+                    }],
+                }, f)
+
+            eng = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            mock_tc = MagicMock()
+            mock_tc.check_traffic_blackhole.return_value = (False, "")
+            mock_tc.has_active_return_traffic.return_value = True
+            eng._traffic_collector = mock_tc
+
+            probe_cache = {
+                "203.0.113.50": {
+                    "healthy": True, "packets_sent": 10, "packets_received": 10,
+                    "packet_loss": 0.0, "latency_ms": 18.5, "jitter_ms": 0.4,
+                }
+            }
+            with patch.object(eng, "_validate_probe_route", return_value=(True, None, "")), \
+                 patch.object(eng, "_check_l4_port_cached", return_value={"healthy": False, "reason": "TCP port 1000 connection failed: Connection refused"}):
+                eng.evaluate_rule(eng.config["rules"][0], probe_cache=probe_cache)
+
+            stat_ok = eng.runtime_state["rules_state"]["rule-1000"]["dest_stats"]["prio_1"]
+            self.assertEqual(stat_ok["status"], "healthy")
+            self.assertEqual(stat_ok["packet_loss"], 0.0)
+
+            # Without active return traffic, L4 TCP refusal marks failed AND preserves exact reason
+            mock_tc.has_active_return_traffic.return_value = False
+            with patch.object(eng, "_validate_probe_route", return_value=(True, None, "")), \
+                 patch.object(eng, "_check_l4_port_cached", return_value={"healthy": False, "reason": "TCP port 1000 connection failed: Connection refused"}):
+                eng.evaluate_rule(eng.config["rules"][0], probe_cache=probe_cache)
+
+            stat_fail = eng.runtime_state["rules_state"]["rule-1000"]["dest_stats"]["prio_1"]
+            self.assertEqual(stat_fail["status"], "failed")
+            self.assertGreaterEqual(stat_fail["packet_loss"], 50.0)
+            self.assertEqual(stat_fail["reason"], "TCP port 1000 connection failed: Connection refused")
+
+            # On a fresh rule without prior healthy samples, packet_loss is immediately 100.0
+            eng2 = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            eng2._traffic_collector = mock_tc
+            with patch.object(eng2, "_validate_probe_route", return_value=(True, None, "")), \
+                 patch.object(eng2, "_check_l4_port_cached", return_value={"healthy": False, "reason": "TCP port 1000 connection failed: Connection refused"}):
+                eng2.evaluate_rule(eng2.config["rules"][0], probe_cache=probe_cache)
+            stat_fresh_fail = eng2.runtime_state["rules_state"]["rule-1000"]["dest_stats"]["prio_1"]
+            self.assertEqual(stat_fresh_fail["status"], "failed")
+            self.assertEqual(stat_fresh_fail["packet_loss"], 100.0)
+            self.assertEqual(stat_fresh_fail["reason"], "TCP port 1000 connection failed: Connection refused")
+
+            # Edge case 1: If ICMP itself is dead (100% loss), active traffic hint must NOT mask outage
+            mock_tc.has_active_return_traffic.return_value = True
+            dead_cache = {
+                "203.0.113.50": {
+                    "healthy": False, "packets_sent": 10, "packets_received": 0,
+                    "packet_loss": 100.0, "latency_ms": None, "jitter_ms": 0.0,
+                }
+            }
+            eng3 = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            eng3._traffic_collector = mock_tc
+            with patch.object(eng3, "_validate_probe_route", return_value=(True, None, "")), \
+                 patch.object(eng3, "_check_l4_port_cached", return_value={"healthy": False, "reason": "Connection refused"}), \
+                 patch.object(eng3, "_fast_confirm_burst", return_value={"all_failed": True, "successes": 0, "packet_loss": 100}):
+                eng3.evaluate_rule(eng3.config["rules"][0], probe_cache=dead_cache)
+            self.assertEqual(eng3.runtime_state["rules_state"]["rule-1000"]["dest_stats"]["prio_1"]["status"], "failed")
+
+            # Edge case 2: TCP-only rule must ALWAYS fail on L4 TCP refusal even if traffic counter > 0
+            tcp_rule = json.loads(json.dumps(eng.config["rules"][0]))
+            tcp_rule["protocol"] = "tcp"
+            eng4 = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            eng4._traffic_collector = mock_tc
+            with patch.object(eng4, "_validate_probe_route", return_value=(True, None, "")), \
+                 patch.object(eng4, "_check_l4_port_cached", return_value={"healthy": False, "reason": "TCP port 1000 connection failed: Connection refused"}):
+                eng4.evaluate_rule(tcp_rule, probe_cache=probe_cache)
+            stat_tcp = eng4.runtime_state["rules_state"]["rule-1000"]["dest_stats"]["prio_1"]
+            self.assertEqual(stat_tcp["status"], "failed")
+            self.assertEqual(stat_tcp["reason"], "TCP port 1000 connection failed: Connection refused")
+
+    def test_traffic_collector_has_active_return_traffic_edge_cases(self):
+        """Verifies TrafficCollector.has_active_return_traffic validates port bounds, thresholds, and stale samples."""
+        import time
+        from core.traffic import TrafficCollector
+        with tempfile.TemporaryDirectory() as tmp:
+            tc = TrafficCollector(db_path=os.path.join(tmp, "traffic.db"))
+            tc._port_recent_deltas[1000] = {"rx": 128, "tx": 256, "seq": 1}
+            tc._last_collect_time = time.time()
+            self.assertTrue(tc.has_active_return_traffic(1000))
+            self.assertFalse(tc.has_active_return_traffic(1000, min_tx_bytes=512))
+            self.assertFalse(tc.has_active_return_traffic(0))
+            self.assertFalse(tc.has_active_return_traffic(70000))
+            self.assertFalse(tc.has_active_return_traffic("not-a-port"))
+            tc._port_recent_deltas[1001] = {"rx": 0, "tx": 500, "seq": 1}
+            self.assertFalse(tc.has_active_return_traffic(1001))
+            # Stale collection sample (> 180s) must return False
+            tc._last_collect_time = time.time() - 300.0
+            self.assertFalse(tc.has_active_return_traffic(1000))
+
 
 if __name__ == "__main__":
     unittest.main()
