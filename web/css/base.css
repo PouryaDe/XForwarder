@@ -188,6 +188,9 @@ html.pre-auth #loginScreen {
 html.pre-auth #dashboardScreen {
     display: flex !important;
 }
+html:not(.pre-auth) .modal-backdrop {
+    display: none !important;
+}
 
 /* ── Ovira Split-Screen Login Shell & Bore Tunnel Artwork ── */
 .login-wrapper,

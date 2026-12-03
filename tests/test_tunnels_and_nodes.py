@@ -2084,19 +2084,22 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         kh_cmd = tunnel_manager.build_install_command("/opt/x/esp-tunnel.sh", "kharej", clean_cfg)
         self.assertIn("--encap yes --ike-port 4501", ir_cmd)
         self.assertIn("--local-port 4502 --remote-port 45140", ir_cmd)
-        self.assertIn("--encap yes --ike-port 45139", kh_cmd)
+        self.assertIn("--encap yes --ike-port 4501", kh_cmd)
         self.assertIn("--local-port 45140 --remote-port 4502", kh_cmd)
 
-        # 4. Active Kharej sibling with encap=yes preserves global charon.port_nat_t on probe
+        # 4. Active Kharej sibling excludes used ports via used_ports without hijacking charon.port_nat_t
         with patch(
             "core.tunnel_manager.discover_node_tunnels",
             return_value={
                 "ok": True,
-                "tunnels": [{"id": 14, "protocol": "esp_direct", "status": "active", "encap": "yes", "local_port": 4502, "port": 4501}],
+                "tunnels": [{"id": 14, "protocol": "esp_direct", "status": "active", "encap": "yes", "local_port": 45240, "port": 4501}],
             },
         ):
-            picked_sib, _ = tunnel_manager._probe_clean_esp_remote_port("primary", "kh-1", 15, clean_cfg)
-            self.assertEqual(picked_sib, 4502)
+            picked_sib, _ = tunnel_manager._probe_clean_esp_remote_port(
+                "primary", "kh-1", 15, clean_cfg, runner=lambda *a, **kw: None
+            )
+            self.assertNotEqual(picked_sib, 45240)
+            self.assertEqual(picked_sib, 45141)
 
         # 5. Deployment with port_prober persists asymmetric ports & rebuild toggles encap cleanly
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -2245,11 +2248,23 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         self.assertEqual(paired[0]["local_port"], 4502)
         self.assertEqual(paired[0]["remote_port"], 45140)
 
-        # Socket safety: probe snippet closes all raw/UDP sockets in finally blocks
+        # Socket safety & 20-round 1.1KB probe + stateless nftables portmap + UI auth modal cleanup
         tm_src = (repo / "core" / "tunnel_manager.py").read_text(encoding="utf-8")
+        esp_sh = (repo / "tunnels" / "ESP-Direct" / "esp-tunnel.sh").read_text(encoding="utf-8")
+        base_css = (repo / "web" / "css" / "base.css").read_text(encoding="utf-8")
+        auth_js = (repo / "web" / "js" / "modules" / "auth.js").read_text(encoding="utf-8")
+        api_js = (repo / "web" / "js" / "modules" / "api.js").read_text(encoding="utf-8")
         self.assertIn("if tx: tx.close()", tm_src)
         self.assertIn("if rx: rx.close()", tm_src)
         self.assertIn("for s in socks: s.close()", tm_src)
+        self.assertIn("b'p'*1100", tm_src)
+        self.assertIn("for rnd in range(20):", tm_src)
+        self.assertIn("xfwd_esp_pmap_", esp_sh)
+        self.assertIn("RESOLVED_SWAN_LOCAL_PORT", esp_sh)
+        self.assertIn("html:not(.pre-auth) .modal-backdrop", base_css)
+        self.assertIn('.modal-backdrop.show', auth_js)
+        self.assertIn('.modal-backdrop.show', api_js)
+        self.assertIn('loginScreen.style.display = "grid"', api_js)
 
         # Overview topology Test prioritizes fresh manual 50-probe result over stale rolling probe_loss
         stats_js = (repo / "web" / "js" / "modules" / "stats.js").read_text(encoding="utf-8")

@@ -490,12 +490,6 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
         encap_mode = cfg.get("encap", "no")
         role_lp = local_port if role == "iran" else remote_port
         role_rp = remote_port if role == "iran" else local_port
-        if encap_mode == "yes" and role == "kharej" and role_lp:
-            base_nat_t = 4500 if ike_port == 500 else (ike_port + 1 if ike_port < 65535 else 4502)
-            if int(role_lp) == 4500:
-                ike_port = 500
-            elif int(role_lp) != base_nat_t:
-                ike_port = max(1, int(role_lp) - 1)
         args.extend([
             "--mode", cfg.get("mode", "xforwarder"),
             "--encap", encap_mode,
@@ -798,18 +792,6 @@ def _probe_clean_esp_remote_port(
                         used_ports.add(int(pv))
                     except (TypeError, ValueError):
                         pass
-            if (
-                ep.get("protocol") == "esp_direct"
-                and ep.get("status") == "active"
-                and str(ep.get("encap", "")).lower() == "yes"
-            ):
-                sib_port = ep.get("local_port") or ep.get("port")
-                try:
-                    sib_p = int(sib_port)
-                except (TypeError, ValueError):
-                    sib_p = 0
-                if 1 <= sib_p <= 65535:
-                    return sib_p, f"Aligned Kharej ESP-in-UDP port to active sibling esp{ep_id} port {sib_p}."
 
     if port_prober is not None:
         picked = port_prober(iran_id, kharej_id, tid, cfg, set(used_ports))
@@ -817,8 +799,8 @@ def _probe_clean_esp_remote_port(
             return picked, f"Selected probed clean Kharej ESP-in-UDP port {picked}."
 
     raw_candidates = [
-        45141, 45142, 45240, 45150, 45160, 45170, 45180,
-        45190, 45220, 45300, 45140, 45260, 45280, default_port,
+        45240, 45141, 45142, 45220, 45150, 45160, 45180,
+        45190, 45300, 45140, 45260, 45280, default_port,
     ]
     blocked = used_ports | {iran_lp, ike_base}
     candidates: List[int] = []
@@ -853,7 +835,7 @@ def _probe_clean_esp_remote_port(
         "  r,_,_=select.select(list(socks),[],[],0.25)\n"
         "  for s in r:\n"
         "   try:\n"
-        "    data,addr=s.recvfrom(512)\n"
+        "    data,addr=s.recvfrom(2048)\n"
         "    if nonce.encode() in data:\n"
         "     s.sendto(data[:4]+f'XFWD_PONG:{nonce}:{socks[s]}'.encode(),addr)\n"
         "   except Exception: pass\n"
@@ -881,8 +863,8 @@ def _probe_clean_esp_remote_port(
         " tx=socket.socket(socket.AF_INET,socket.SOCK_RAW,socket.IPPROTO_UDP)\n"
         " rx=socket.socket(socket.AF_INET,socket.SOCK_RAW,socket.IPPROTO_UDP); rx.setblocking(False)\n"
         " sent={}; stats={p:[0,0.0] for p in ports}\n"
-        " sip=socket.inet_aton(src); dip=socket.inet_aton(dst); pad=b'p'*256\n"
-        " for rnd in range(16):\n"
+        " sip=socket.inet_aton(src); dip=socket.inet_aton(dst); pad=b'p'*1100\n"
+        " for rnd in range(20):\n"
         "  for dp in ports:\n"
         "   tok=f'{nonce}:{dp}:{rnd}'.encode(); pay=b'\\xde\\xad\\xbe\\xefXFWD_ECMP:'+tok+b':'+pad\n"
         "   ulen=8+len(pay); uh=struct.pack('!HHHH',sport,dp,ulen,0)\n"
@@ -895,7 +877,7 @@ def _probe_clean_esp_remote_port(
         "    r,_,_=select.select([rx],[],[],0.002)\n"
         "    if not r: break\n"
         "    try:\n"
-        "     raw,addr=rx.recvfrom(1024)\n"
+        "     raw,addr=rx.recvfrom(2048)\n"
         "     if addr[0]!=dst or len(raw)<28: continue\n"
         "     ihl=(raw[0]&0x0f)*4\n"
         "     if len(raw)<ihl+8: continue\n"
@@ -903,24 +885,24 @@ def _probe_clean_esp_remote_port(
         "     if rd==sport and rs in stats and f'XFWD_PONG:{nonce}:{rs}'.encode() in body:\n"
         "      t0=sent.pop((rs,rnd),None)\n"
         "      if t0 is None:\n"
-        "       for kr in range(16):\n"
+        "       for kr in range(20):\n"
         "        if (rs,kr) in sent: t0=sent.pop((rs,kr)); break\n"
         "      if t0 is not None:\n"
         "       stats[rs][0]+=1; stats[rs][1]+=(time.monotonic()-t0)*1000.0\n"
         "    except Exception: break\n"
-        "  time.sleep(0.025)\n"
+        "  time.sleep(0.02)\n"
         " dl=time.monotonic()+0.45\n"
         " while time.monotonic()<dl:\n"
         "  r,_,_=select.select([rx],[],[],0.04)\n"
         "  if not r: continue\n"
         "  try:\n"
-        "   raw,addr=rx.recvfrom(1024)\n"
+        "   raw,addr=rx.recvfrom(2048)\n"
         "   if addr[0]!=dst or len(raw)<28: continue\n"
         "   ihl=(raw[0]&0x0f)*4\n"
         "   if len(raw)<ihl+8: continue\n"
         "   rs,rd=struct.unpack('!HH',raw[ihl:ihl+4]); body=raw[ihl+8:]\n"
         "   if rd==sport and rs in stats and f'XFWD_PONG:{nonce}:{rs}'.encode() in body:\n"
-        "    for kr in range(16):\n"
+        "    for kr in range(20):\n"
         "     if (rs,kr) in sent:\n"
         "      t0=sent.pop((rs,kr)); stats[rs][0]+=1; stats[rs][1]+=(time.monotonic()-t0)*1000.0; break\n"
         "  except Exception: pass\n"
@@ -935,7 +917,7 @@ def _probe_clean_esp_remote_port(
     pr_res = run_node_command(
         iran_id,
         f"python3 -c {shlex.quote(ir_code)}",
-        timeout=10.0,
+        timeout=12.0,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
     )
     if pr_res.get("ok") and pr_res.get("stdout"):
@@ -955,7 +937,7 @@ def _probe_clean_esp_remote_port(
                     best_avg = ranked[0][1]
                     best_port = ranked[0][2]
                     return best_port, (
-                        f"ECMP probe selected Kharej UDP port {best_port} ({best_rx}/16 replies, {best_avg:.1f} ms avg)."
+                        f"ECMP probe selected Kharej UDP port {best_port} ({best_rx}/20 1.1KB replies, {best_avg:.1f} ms avg)."
                     )
         except Exception:
             pass

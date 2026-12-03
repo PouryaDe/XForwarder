@@ -108,6 +108,12 @@ export function showLogin() {
         localStorage.removeItem("xfwd_token");
     } catch (e) {}
 
+    // Ensure no orphaned modal backdrop (wizard, rebuild, confirm) stays floating over loginScreen
+    document.querySelectorAll(".modal-backdrop.show").forEach(el => el.classList.remove("show"));
+    try {
+        window.dispatchEvent(new CustomEvent("xfwd:auth-expired"));
+    } catch (e) {}
+
     const loginScreen = document.getElementById("loginScreen");
     const dashboardScreen = document.getElementById("dashboardScreen");
     if (dashboardScreen) dashboardScreen.style.display = "none";
@@ -115,24 +121,36 @@ export function showLogin() {
 }
 
 export async function checkSession() {
-    try {
-        const token = localStorage.getItem("xfwd_token") || "";
-        const headers = {};
-        if (token) {
-            headers["X-Session-Token"] = token;
-        }
-        const res = await fetch(`${API_BASE}/me`, {
-            credentials: "same-origin",
-            headers
-        });
-        if (res.ok) {
-            const data = await res.json();
-            if (data && data.authenticated) {
-                showDashboard(data.username || "admin", token);
-                return true;
+    const token = localStorage.getItem("xfwd_token") || "";
+    const hadSession = localStorage.getItem("xfwd_authenticated") === "1" || Boolean(token);
+    const headers = {};
+    if (token) {
+        headers["X-Session-Token"] = token;
+    }
+    for (let attempt = 0; attempt < (hadSession ? 2 : 1); attempt++) {
+        try {
+            const res = await fetch(`${API_BASE}/me`, {
+                credentials: "same-origin",
+                headers
+            });
+            if (res.ok) {
+                const data = await res.json();
+                if (data && data.authenticated) {
+                    showDashboard(data.username || "admin", token);
+                    return true;
+                }
+                break;
+            }
+            if (res.status === 401 || res.status === 403) {
+                break;
+            }
+        } catch (err) {
+            if (attempt === 0 && hadSession) {
+                await new Promise(r => setTimeout(r, 600));
+                continue;
             }
         }
-    } catch (err) {}
+    }
     showLogin();
     return false;
 }

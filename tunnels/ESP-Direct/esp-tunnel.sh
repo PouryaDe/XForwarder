@@ -648,28 +648,27 @@ resolve_esp_ports() {
                 RESOLVED_REMOTE_PORT="$def_kh_port"
                 [ "$RESOLVED_REMOTE_PORT" = "$RESOLVED_LOCAL_PORT" ] && RESOLVED_REMOTE_PORT=$((def_kh_port + 100))
             fi
-            if [ "$RESOLVED_LOCAL_PORT" -eq 4500 ] 2>/dev/null; then
-                RESOLVED_IKE_PORT="500"
-            elif [ "$RESOLVED_LOCAL_PORT" -eq "$base_nat_t" ] 2>/dev/null; then
-                RESOLVED_IKE_PORT="$ike_port"
-            elif [ "$RESOLVED_LOCAL_PORT" -gt 1 ] 2>/dev/null; then
-                RESOLVED_IKE_PORT=$((RESOLVED_LOCAL_PORT - 1))
-            else
-                RESOLVED_IKE_PORT="$ike_port"
-            fi
-            RESOLVED_NAT_T_PORT="$RESOLVED_LOCAL_PORT"
         else
             if [ -n "$req_local" ] && [[ "$req_local" =~ ^[0-9]+$ ]] && [ "$req_local" -ge 1 ] && [ "$req_local" -le 65535 ]; then
                 RESOLVED_LOCAL_PORT="$req_local"
             else
                 RESOLVED_LOCAL_PORT="$def_kh_port"
-                [ "$RESOLVED_LOCAL_PORT" = "4502" ] && RESOLVED_LOCAL_PORT=$((def_kh_port + 100))
+                [ "$RESOLVED_LOCAL_PORT" = "$base_nat_t" ] && RESOLVED_LOCAL_PORT=$((def_kh_port + 100))
             fi
             if [ -n "$req_remote" ] && [[ "$req_remote" =~ ^[0-9]+$ ]] && [ "$req_remote" -ge 1 ] && [ "$req_remote" -le 65535 ]; then
                 RESOLVED_REMOTE_PORT="$req_remote"
             else
-                RESOLVED_REMOTE_PORT="4502"
+                RESOLVED_REMOTE_PORT="$base_nat_t"
             fi
+        fi
+
+        if command -v nft >/dev/null 2>&1; then
+            # Keep global charon.port/port_nat_t unified across siblings; xfwd_esp_pmap_<tid> handles wire port rewrite
+            RESOLVED_IKE_PORT="$ike_port"
+            RESOLVED_NAT_T_PORT="$base_nat_t"
+            RESOLVED_SWAN_LOCAL_PORT="$base_nat_t"
+            RESOLVED_SWAN_REMOTE_PORT="$RESOLVED_REMOTE_PORT"
+        else
             if [ "$RESOLVED_LOCAL_PORT" -eq 4500 ] 2>/dev/null; then
                 RESOLVED_IKE_PORT="500"
             elif [ "$RESOLVED_LOCAL_PORT" -eq "$base_nat_t" ] 2>/dev/null; then
@@ -680,12 +679,16 @@ resolve_esp_ports() {
                 RESOLVED_IKE_PORT="$ike_port"
             fi
             RESOLVED_NAT_T_PORT="$RESOLVED_LOCAL_PORT"
+            RESOLVED_SWAN_LOCAL_PORT="$RESOLVED_LOCAL_PORT"
+            RESOLVED_SWAN_REMOTE_PORT="$RESOLVED_REMOTE_PORT"
         fi
     else
         RESOLVED_IKE_PORT="$ike_port"
         RESOLVED_NAT_T_PORT="$base_nat_t"
         RESOLVED_LOCAL_PORT="${req_local:-$ike_port}"
         RESOLVED_REMOTE_PORT="${req_remote:-$ike_port}"
+        RESOLVED_SWAN_LOCAL_PORT="$RESOLVED_LOCAL_PORT"
+        RESOLVED_SWAN_REMOTE_PORT="$RESOLVED_REMOTE_PORT"
     fi
 }
 
@@ -923,6 +926,7 @@ REQ_ID="${REQ_ID}"
 DSR_MODE="${DSR_MODE}"
 ENCAP_MODE="${ENCAP_MODE:-no}"
 IKE_PORT="${IKE_PORT:-${DEFAULT_IKE_PORT}}"
+CHARON_NAT_T="${CHARON_NAT_T:-$(calc_nat_t_port "${IKE_PORT:-${DEFAULT_IKE_PORT}}")}"
 LOCAL_PORT="${LOCAL_PORT:-${IKE_PORT:-${DEFAULT_IKE_PORT}}}"
 REMOTE_PORT="${REMOTE_PORT:-${IKE_PORT:-${DEFAULT_IKE_PORT}}}"
 CLIENT_PORT="${CLIENT_PORT}"
@@ -998,6 +1002,29 @@ fi
 if command -v tc &>/dev/null; then
     tc qdisc replace dev "\${IF_WAN}" root fq flow_limit 1000 2>/dev/null || tc qdisc replace dev "\${IF_WAN}" root fq 2>/dev/null || true
     tc qdisc replace dev "\${TUN_IF}" root noqueue 2>/dev/null || true
+fi
+
+# Stateless nftables UDP wire port rewrite so asymmetric ECMP ports share charon's global port_nat_t
+PMAP_TABLE="xfwd_esp_pmap_\${TUNNEL_ID}"
+if command -v nft &>/dev/null; then
+    if [ "\${ENCAP_MODE}" = "yes" ] && [ -n "\${CHARON_NAT_T:-}" ] && [ "\${LOCAL_PORT}" != "\${CHARON_NAT_T}" ]; then
+        nft -f - <<PMAP
+table ip \${PMAP_TABLE}
+delete table ip \${PMAP_TABLE}
+table ip \${PMAP_TABLE} {
+    chain prerouting {
+        type filter hook prerouting priority -305; policy accept;
+        ip saddr \${REMOTE_REAL} udp sport \${REMOTE_PORT} udp dport \${LOCAL_PORT} notrack udp dport set \${CHARON_NAT_T}
+    }
+    chain postrouting {
+        type filter hook postrouting priority -145; policy accept;
+        ip daddr \${REMOTE_REAL} udp sport \${CHARON_NAT_T} udp dport \${REMOTE_PORT} notrack udp sport set \${LOCAL_PORT}
+    }
+}
+PMAP
+    else
+        nft delete table ip "\${PMAP_TABLE}" 2>/dev/null || true
+    fi
 fi
 
 # Ensure strongSwan is running and load this tunnel's connection without interrupting others
@@ -1132,6 +1159,7 @@ mkdir -p -m 700 "\${STATE_DIR}"
 touch "\${STATE_DIR}/\${TUN_IF}.stopped"
 
 nft delete table ip "\${NFT_TABLE}" 2>/dev/null || true
+nft delete table ip "xfwd_esp_pmap_\${TUNNEL_ID}" 2>/dev/null || true
 
 if [ "\${DSR_MODE}" = "standalone" ] && [ "\${ROLE}" = "kharej" ]; then
     ip rule del priority "\${RULE_PRIORITY}" fwmark "\${ROUTE_MARK}/0xffffffff" lookup "\${ROUTE_TABLE}" 2>/dev/null || true
@@ -1417,6 +1445,8 @@ setup_role() {
     local_port_val="$RESOLVED_LOCAL_PORT"
     remote_port_val="$RESOLVED_REMOTE_PORT"
     local nat_t_port_val="$RESOLVED_NAT_T_PORT"
+    local swan_local_port_val="$RESOLVED_SWAN_LOCAL_PORT"
+    local swan_remote_port_val="$RESOLVED_SWAN_REMOTE_PORT"
 
     echo ""
     msg_info "Forwarding integration mode:"
@@ -1489,6 +1519,7 @@ setup_role() {
     DSR_MODE="$dsr_mode"
     ENCAP_MODE="$encap_mode"
     IKE_PORT="$ike_port"
+    CHARON_NAT_T="$nat_t_port_val"
     LOCAL_PORT="$local_port_val"
     REMOTE_PORT="$remote_port_val"
     CLIENT_PORT="$client_port"
@@ -1505,7 +1536,7 @@ setup_role() {
     local force_ike_port=0
     [ -n "${CLI_UPGRADE_IKE_PORT:-}" ] && force_ike_port=1
     ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port" "$nat_t_port_val"
-    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port" "$local_port_val" "$remote_port_val"
+    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port" "$swan_local_port_val" "$swan_remote_port_val"
     generate_esp_up "$up_script"
     generate_esp_down "$down_script"
     generate_watchdog "$wd_script"
@@ -1993,11 +2024,20 @@ upgrade_single_tunnel() {
         ike_port=$(read_charon_configured_port)
     fi
     [[ "$ike_port" =~ ^[0-9]+$ ]] && [ "$ike_port" -ge 1 ] && [ "$ike_port" -le 65535 ] || ike_port="500"
+    if [ -z "${CLI_UPGRADE_IKE_PORT:-}" ] && [ "$encap_mode" = "yes" ] && command -v nft >/dev/null 2>&1; then
+        local c_port
+        c_port=$(read_charon_configured_port)
+        if [ -n "$local_port" ] && [ "$local_port" != "$(calc_nat_t_port "$c_port")" ] && [ "$ike_port" -eq $((local_port - 1)) ] 2>/dev/null; then
+            ike_port="${DEFAULT_IKE_PORT}"
+        fi
+    fi
     resolve_esp_ports "$tid" "$role" "$encap_mode" "$ike_port" "$local_port" "$remote_port"
     ike_port="$RESOLVED_IKE_PORT"
     local_port="$RESOLVED_LOCAL_PORT"
     remote_port="$RESOLVED_REMOTE_PORT"
     nat_t_port="$RESOLVED_NAT_T_PORT"
+    local swan_local_port="$RESOLVED_SWAN_LOCAL_PORT"
+    local swan_remote_port="$RESOLVED_SWAN_REMOTE_PORT"
     [ -z "$client_port" ] && client_port="1036"
     [ -z "$backend_port" ] && backend_port="24443"
     [ -z "$route_table" ] && route_table=$((42500 + tid))
@@ -2051,6 +2091,7 @@ upgrade_single_tunnel() {
     DSR_MODE="$dsr_mode"
     ENCAP_MODE="$encap_mode"
     IKE_PORT="$ike_port"
+    CHARON_NAT_T="$nat_t_port"
     LOCAL_PORT="$local_port"
     REMOTE_PORT="$remote_port"
     CLIENT_PORT="$client_port"
@@ -2062,7 +2103,7 @@ upgrade_single_tunnel() {
     local force_ike_port=0
     [ -n "${CLI_UPGRADE_IKE_PORT:-}" ] && force_ike_port=1
     ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port" "$nat_t_port"
-    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port" "$local_port" "$remote_port"
+    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port" "$swan_local_port" "$swan_remote_port"
     generate_esp_up "$up_f"
     generate_esp_down "$down_f"
     generate_watchdog "$wd_f"
@@ -2407,12 +2448,14 @@ cli_esp_install() {
     local nat_t_port_val="$RESOLVED_NAT_T_PORT"
     local local_port_val="$RESOLVED_LOCAL_PORT"
     local remote_port_val="$RESOLVED_REMOTE_PORT"
+    local swan_local_port_val="$RESOLVED_SWAN_LOCAL_PORT"
+    local swan_remote_port_val="$RESOLVED_SWAN_REMOTE_PORT"
 
     TUNNEL_ID="$tid"; ROLE="$role"; TUN_IF="$tun_if"; IF_WAN="$if_wan"
     LOCAL_REAL="$local_real"; REMOTE_REAL="$remote_real"
     LOCAL_TUN="$local_tun"; REMOTE_TUN="$remote_tun"; TUN_MTU="$tun_mtu"
     IF_ID="$if_id"; REQ_ID="$reqid"; DSR_MODE="$dsr_mode"; ENCAP_MODE="$encap_mode"
-    IKE_PORT="$ike_port"; LOCAL_PORT="$local_port_val"; REMOTE_PORT="$remote_port_val"
+    IKE_PORT="$ike_port"; CHARON_NAT_T="$nat_t_port_val"; LOCAL_PORT="$local_port_val"; REMOTE_PORT="$remote_port_val"
     CLIENT_PORT="$client_port"; BACKEND_PORT="$backend_port"
     ROUTE_TABLE="$route_table"; RULE_PRIORITY="$rule_prio"; ROUTE_MARK="$route_mark"
 
@@ -2424,7 +2467,7 @@ cli_esp_install() {
     local force_ike_port=0
     [ -n "${CLI_UPGRADE_IKE_PORT:-}" ] && force_ike_port=1
     ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port" "$nat_t_port_val"
-    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port" "$local_port_val" "$remote_port_val"
+    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port" "$swan_local_port_val" "$swan_remote_port_val"
     generate_esp_up "$up_script"
     generate_esp_down "$down_script"
     generate_watchdog "$wd_script"
@@ -2458,6 +2501,7 @@ cli_esp_uninstall() {
         swanctl --unload-conn --name "esp-tun-${id}" &>/dev/null || true
     fi
     nft delete table ip "esp_dsr_${id}" &>/dev/null || true
+    nft delete table ip "xfwd_esp_pmap_${id}" &>/dev/null || true
     ip link set dev "esp${id}" down &>/dev/null || true
     ip link del dev "esp${id}" &>/dev/null || true
     rm -f "${SYSTEMD_DIR}/esp-tunnel-${id}.service" \

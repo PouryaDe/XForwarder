@@ -250,12 +250,26 @@ function isTunnelsSectionVisible() {
 }
 
 export function resetTunnelsWorkspaceState() {
+    if (wizardJobPollTimer) {
+        clearTimeout(wizardJobPollTimer);
+        wizardJobPollTimer = null;
+    }
+    if (rebuildJobPollTimer) {
+        clearTimeout(rebuildJobPollTimer);
+        rebuildJobPollTimer = null;
+    }
     cachedNodes = [];
     cachedTunnels = [];
     cachedNodeErrors = {};
     lastTunnelsFetchTs = 0;
     hasCompletedTunnelsLoad = false;
     inFlightTunnelsPromise = null;
+}
+
+if (typeof window !== "undefined") {
+    window.addEventListener("xfwd:auth-expired", () => {
+        resetTunnelsWorkspaceState();
+    });
 }
 
 export function syncSidebarTunnelsCount(fallbackCount) {
@@ -1139,6 +1153,7 @@ async function handleDeployTunnelSubmit(e) {
 
 async function pollModalJobProgress(opts) {
     const { jobId, modalId, stepElId, logElId, doneBtnId, timerSetter, prevTunnelKeys = null, runningLabel = null } = opts;
+    if (!document.documentElement.classList.contains("pre-auth")) return;
     const modal = document.getElementById(modalId);
     if (modal && !modal.classList.contains("show")) return;
     const stepEl = document.getElementById(stepElId);
@@ -1147,6 +1162,7 @@ async function pollModalJobProgress(opts) {
 
     try {
         const res = await fetch(`${API_BASE}/tunnels/jobs/${encodeURIComponent(jobId)}`);
+        if (res.status === 401 || !document.documentElement.classList.contains("pre-auth")) return;
         if (modal && !modal.classList.contains("show")) return;
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || "Job lookup failed");

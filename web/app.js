@@ -444,6 +444,10 @@ function stopAuthenticatedSession() {
     resetTunnelsWorkspaceState();
 }
 
+if (typeof window !== "undefined") {
+    window.addEventListener("xfwd:auth-expired", stopAuthenticatedSession);
+}
+
 // Master Initialization
 async function initApp() {
     initTheme();

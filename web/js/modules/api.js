@@ -107,10 +107,14 @@ export async function fetchApi(endpoint, options = {}) {
                     localStorage.removeItem("xfwd_username");
                 } catch (e) {}
                 document.documentElement.classList.remove("pre-auth");
+                document.querySelectorAll(".modal-backdrop.show").forEach(el => el.classList.remove("show"));
+                try {
+                    window.dispatchEvent(new CustomEvent("xfwd:auth-expired"));
+                } catch (e) {}
                 const loginScreen = document.getElementById("loginScreen");
                 const dashboardScreen = document.getElementById("dashboardScreen");
                 if (dashboardScreen) dashboardScreen.style.display = "none";
-                if (loginScreen) loginScreen.style.display = "flex";
+                if (loginScreen) loginScreen.style.display = "grid";
                 showToast("Session expired. Please sign in again.", "warning");
             }
         }
