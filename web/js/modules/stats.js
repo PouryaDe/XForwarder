@@ -815,7 +815,7 @@ export function renderNetworkTopology(network) {
                 let pingText = "Interface Down";
                 if (isUp) {
                     if (effTun.reachable && effTun.latency_ms !== null && effTun.latency_ms !== undefined && effTun.latency_ms > 0) {
-                        pingClass = effTun.latency_ms < 60 ? "lat-good" : (effTun.latency_ms < 150 ? "lat-mid" : "lat-high");
+                        pingClass = effTun.latency_ms < 100 ? "lat-good" : (effTun.latency_ms <= 200 ? "lat-mid" : "lat-high");
                         pingText = `${effTun.latency_ms} ms`;
                     } else if (effTun.target_to_ping) {
                         pingClass = "lat-unreachable";
@@ -835,20 +835,22 @@ export function renderNetworkTopology(network) {
                 const tTraffic = (lastTrafficData && lastTrafficData.tunnels) ? lastTrafficData.tunnels[tName] : null;
                 const tTrafficHtml = tTraffic ? `
                     <div class="tunnel-traffic-bar">
-                        <div class="tunnel-traffic-info">
-                            <span class="tunnel-traffic-label">Cycle:</span>
-                            <span class="tunnel-traffic-val font-mono">${formatBytes(tTraffic.cycle_total)}</span>
-                            <span class="tunnel-traffic-sub font-mono">↑ ${formatBytes(tTraffic.cycle_rx)} · ↓ ${formatBytes(tTraffic.cycle_tx)}</span>
+                        <div class="tunnel-traffic-head">
+                            <div class="tunnel-traffic-total">
+                                <span class="tunnel-traffic-label">Cycle:</span>
+                                <span class="tunnel-traffic-val font-mono">${formatBytes(tTraffic.cycle_total)}</span>
+                            </div>
+                            <div class="tunnel-traffic-actions">
+                                <button type="button" class="btn-tunnel-traffic" onclick="openTrafficModal('tunnel', decodeURIComponent('${encodedTName}'))" title="View Tunnel Bandwidth Analytics">
+                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                                    <span>Stats</span>
+                                </button>
+                                <button type="button" class="btn-tunnel-traffic btn-reset" onclick="promptResetTraffic('tunnel', decodeURIComponent('${encodedTName}'))" title="Reset Billing Cycle">
+                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                                </button>
+                            </div>
                         </div>
-                        <div class="tunnel-traffic-actions">
-                            <button type="button" class="btn-tunnel-traffic" onclick="openTrafficModal('tunnel', decodeURIComponent('${encodedTName}'))" title="View Tunnel Bandwidth Analytics">
-                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-                                <span>Stats</span>
-                            </button>
-                            <button type="button" class="btn-tunnel-traffic btn-reset" onclick="promptResetTraffic('tunnel', decodeURIComponent('${encodedTName}'))" title="Reset Billing Cycle">
-                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                            </button>
-                        </div>
+                        <div class="tunnel-traffic-sub font-mono">↑ ${formatBytes(tTraffic.cycle_rx)} · ↓ ${formatBytes(tTraffic.cycle_tx)}</div>
                     </div>
                 ` : '';
 

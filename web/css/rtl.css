@@ -193,6 +193,10 @@
     display: inline-flex !important;
 }
 
+[dir="rtl"] .tunnel-traffic-sub {
+    text-align: right;
+}
+
 /* 5. Sidebar in RTL */
 [dir="rtl"] .sidebar {
     animation-name: dock-in-rtl;

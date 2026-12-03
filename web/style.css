@@ -2745,6 +2745,8 @@ input:-webkit-autofill:active {
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
 }
 
 .net-header-title h3 {
@@ -2926,17 +2928,19 @@ input:-webkit-autofill:active {
 .tunnel-grid {
     margin-top: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 305px), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
     gap: 12px;
+    align-items: stretch;
 }
 
 .tunnel-grid.is-single {
-    grid-template-columns: minmax(min(100%, 310px), 410px);
+    grid-template-columns: minmax(min(100%, 310px), 440px);
 }
 
 .tunnel-card {
     display: flex;
     flex-direction: column;
+    gap: 8px;
     min-width: 0;
     background: var(--raise-2);
     border: 1px solid var(--line);
@@ -2955,7 +2959,7 @@ input:-webkit-autofill:active {
     justify-content: space-between;
     align-items: center;
     gap: 8px;
-    margin-bottom: 8px;
+    margin-bottom: 0;
 }
 
 .tunnel-title-row {
@@ -3037,6 +3041,7 @@ input:-webkit-autofill:active {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
     box-sizing: border-box;
     gap: 6px;
     font-size: 0.7rem;
@@ -3076,8 +3081,8 @@ input:-webkit-autofill:active {
 .tunnel-body {
     display: flex;
     flex-direction: column;
-    gap: 3px;
-    margin-bottom: 8px;
+    gap: 4px;
+    margin-bottom: 0;
 }
 
 .tunnel-ip-row {
@@ -3086,22 +3091,27 @@ input:-webkit-autofill:active {
     justify-content: space-between;
     font-size: 0.79rem;
     gap: 8px;
+    min-width: 0;
 }
 
 .tunnel-label {
     color: var(--text-muted);
     font-size: 0.73rem;
+    flex-shrink: 0;
 }
 
 .tunnel-val {
     font-family: var(--font-mono);
     font-weight: 600;
     color: var(--text-primary);
+    overflow-wrap: anywhere;
 }
 
 .tunnel-val-wrap {
     display: inline-flex;
     align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 6px;
     direction: ltr;
     min-width: 0;
@@ -7716,20 +7726,7 @@ input:-webkit-autofill:active {
     opacity: 0.85;
 }
 
-/* Tunnel Card Traffic Bar */
-.tunnel-traffic-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-top: 10px;
-    padding: 6px 10px;
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 8px;
-    font-size: 0.76rem;
-    font-family: 'JetBrains Mono', monospace;
-}
+/* Legacy Tunnel Card Traffic Bar rules consolidated below */
 
 .t-traffic-label {
     color: var(--text-muted);
@@ -8467,20 +8464,42 @@ input:-webkit-autofill:active {
 /* ── Tunnel Traffic Bar & Buttons ── */
 .tunnel-traffic-bar {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 10px;
-    padding: 7px 10px;
-    background: var(--raise-2);
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 8px 10px;
+    background: var(--raise);
     border: 1px solid var(--line);
     border-radius: 9px;
     font-size: 0.74rem;
+    min-width: 0;
+}
+.tunnel-traffic-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+}
+.tunnel-traffic-total {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    flex-wrap: wrap;
 }
 .tunnel-traffic-info { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .tunnel-traffic-label { color: var(--ink-3); font-weight: 600; }
 .tunnel-traffic-val { color: var(--accent-text); font-weight: 700; }
-.tunnel-traffic-sub { color: var(--ink-2); font-size: 0.7rem; }
+.tunnel-traffic-sub {
+    color: var(--ink-2);
+    font-size: 0.7rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    direction: ltr;
+    text-align: left;
+}
 .tunnel-traffic-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .btn-tunnel-traffic {
     display: inline-flex;
@@ -8530,6 +8549,52 @@ input:-webkit-autofill:active {
     align-items: center;
     gap: 8px;
     margin-inline-start: auto;
+    flex-shrink: 0;
+}
+
+@media (max-width: 1024px) {
+    .tunnel-grid {
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+    }
+}
+
+@media (max-width: 640px) {
+    .tunnel-grid,
+    .tunnel-grid.is-single {
+        grid-template-columns: 1fr;
+    }
+    .network-card-header {
+        align-items: flex-start;
+    }
+    .server-wan-box {
+        width: 100%;
+    }
+    .server-ip-pill {
+        max-width: 100%;
+        font-size: 0.76rem;
+    }
+    .ip-address-text {
+        overflow-wrap: anywhere;
+    }
+}
+
+@media (max-width: 480px) {
+    .tunnel-card {
+        padding: 10px 12px;
+    }
+    .tunnel-card-footer {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .tunnel-telemetry-pills {
+        width: 100%;
+    }
+    .tunnel-footer-actions {
+        width: 100%;
+        margin-inline-start: 0;
+        justify-content: space-between;
+        flex-direction: row-reverse;
+    }
 }
 .btn-tunnel-traffic:disabled {
     opacity: 0.5;
@@ -14610,6 +14675,10 @@ input#formCategory::-webkit-list-button {
 [dir="rtl"] .tunnel-telemetry-pills .tunnel-ping-pill,
 [dir="rtl"] .tunnel-telemetry-pills .loss50-pill {
     display: inline-flex !important;
+}
+
+[dir="rtl"] .tunnel-traffic-sub {
+    text-align: right;
 }
 
 /* 5. Sidebar in RTL */

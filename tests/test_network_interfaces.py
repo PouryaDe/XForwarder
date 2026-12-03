@@ -339,7 +339,7 @@ class TestNetworkInterfaces(unittest.TestCase):
         stats_js = (repo_root / "web" / "js" / "modules" / "stats.js").read_text(encoding="utf-8")
 
         for css in (comp_css, style_css):
-            self.assertIn("repeat(auto-fill, minmax(min(100%, 305px), 1fr))", css)
+            self.assertIn("repeat(auto-fill, minmax(min(100%, 340px), 1fr))", css)
             self.assertIn(".tunnel-grid.is-single", css)
             self.assertIn(".tunnel-remote-name", css)
         self.assertIn('tunnelGrid.classList.toggle("is-single", tunnels.length === 1)', stats_js)

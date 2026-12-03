@@ -696,9 +696,48 @@ class TestUIAndAPIEdgeCases(unittest.TestCase):
         # CSS has compact stack, 3-column engines strip, and adaptive tunnel grid
         self.assertIn(".topology-engines-grid", css)
         self.assertIn("grid-template-columns: repeat(3, minmax(0, 1fr))", css)
-        self.assertIn("grid-template-columns: repeat(auto-fill, minmax(min(100%, 305px), 1fr))", css)
+        self.assertIn("grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr))", css)
         self.assertIn(".tunnel-grid.is-single", css)
         self.assertIn(".engine-item", css)
+
+    def test_topology_tunnel_card_ping_thresholds_and_responsive_layout(self):
+        """Verifies tunnel card ping color thresholds (<100 green, 100-200 amber, >200 red) and responsive layout."""
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "stats.js"), "r", encoding="utf-8") as f:
+            stats_js = f.read()
+        with open(os.path.join(REPO_ROOT, "web", "css", "components.css"), "r", encoding="utf-8") as f:
+            comp_css = f.read()
+        with open(os.path.join(REPO_ROOT, "web", "css", "rtl.css"), "r", encoding="utf-8") as f:
+            rtl_css = f.read()
+        with open(os.path.join(REPO_ROOT, "web", "style.css"), "r", encoding="utf-8") as f:
+            style_css = f.read()
+
+        # 1. Ping threshold logic in stats.js
+        self.assertIn('effTun.latency_ms < 100 ? "lat-good" : (effTun.latency_ms <= 200 ? "lat-mid" : "lat-high")', stats_js)
+
+        def classify_tunnel_ping(is_up, reachable, latency_ms, target_to_ping="10.0.0.2"):
+            if not is_up:
+                return "lat-down"
+            if reachable and latency_ms is not None and latency_ms > 0:
+                return "lat-good" if latency_ms < 100 else ("lat-mid" if latency_ms <= 200 else "lat-high")
+            return "lat-unreachable" if target_to_ping else "lat-down"
+
+        self.assertEqual(classify_tunnel_ping(True, True, 86.3), "lat-good")
+        self.assertEqual(classify_tunnel_ping(True, True, 99.9), "lat-good")
+        self.assertEqual(classify_tunnel_ping(True, True, 100.0), "lat-mid")
+        self.assertEqual(classify_tunnel_ping(True, True, 200.0), "lat-mid")
+        self.assertEqual(classify_tunnel_ping(True, True, 200.1), "lat-high")
+        self.assertEqual(classify_tunnel_ping(True, False, None, "10.0.0.2"), "lat-unreachable")
+        self.assertEqual(classify_tunnel_ping(True, False, None, ""), "lat-down")
+        self.assertEqual(classify_tunnel_ping(False, True, 45.0), "lat-down")
+
+        # 2. Traffic bar & responsive CSS safeguards
+        self.assertIn("tunnel-traffic-head", stats_js)
+        self.assertIn("tunnel-traffic-total", stats_js)
+        for css in (comp_css, style_css):
+            self.assertIn(".tunnel-traffic-head", css)
+            self.assertIn("@media (max-width: 640px)", css)
+            self.assertIn("@media (max-width: 480px)", css)
+        self.assertIn("[dir=\"rtl\"] .tunnel-traffic-sub", rtl_css)
 
     def test_validate_rule_haproxy_requires_ipv6(self):
         """Verifies that validate_rule strictly enforces that HAProxy destinations must be IPv6."""
