@@ -45,6 +45,12 @@ export function getSanitizedRuleForExport(rule) {
     if (rule.max_primary_latency_ms !== undefined && rule.max_primary_latency_ms !== null) {
         clean.max_primary_latency_ms = rule.max_primary_latency_ms;
     }
+    if (rule.failover_policy && rule.failover_policy !== "inherit") {
+        clean.failover_policy = rule.failover_policy;
+    }
+    if (rule.failover_params && typeof rule.failover_params === "object" && Object.keys(rule.failover_params).length > 0) {
+        clean.failover_params = { ...rule.failover_params };
+    }
 
     if (Array.isArray(rule.destinations)) {
         clean.destinations = rule.destinations.map(d => {

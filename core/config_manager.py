@@ -17,6 +17,21 @@ import threading
 from urllib.parse import urlparse, unquote
 from typing import Dict, Any, Tuple, Optional, List, Set
 
+try:
+    from core.route_quality import (
+        VALID_FAILOVER_POLICIES,
+        DEFAULT_FAILOVER_PARAMS,
+        validate_failover_policy_config,
+        normalize_failover_policy_and_params,
+    )
+except ImportError:
+    from route_quality import (
+        VALID_FAILOVER_POLICIES,
+        DEFAULT_FAILOVER_PARAMS,
+        validate_failover_policy_config,
+        normalize_failover_policy_and_params,
+    )
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = "/etc/xforwarder/config.json"
 LEGACY_CONFIG_PATH = "/etc/forward-manager/config.json"
@@ -416,7 +431,9 @@ def migrate_and_normalize_config(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], b
         "fast_probe_burst": 5,
         "target_probe_interval_seconds": 60,
         "fast_liveness_interval_seconds": 15,
-        "max_primary_latency_ms": 150
+        "max_primary_latency_ms": 150,
+        "default_failover_policy": "balanced",
+        "default_failover_params": dict(DEFAULT_FAILOVER_PARAMS)
     }
     for k, v in defaults.items():
         if k not in cfg:
@@ -597,6 +614,20 @@ def migrate_and_normalize_config(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], b
 
     if not isinstance(cfg.get("fast_failover_enabled"), bool):
         cfg["fast_failover_enabled"] = bool(cfg.get("fast_failover_enabled", True))
+        modified = True
+
+    g_pol, g_params_norm = normalize_failover_policy_and_params(
+        cfg.get("default_failover_policy"),
+        cfg.get("default_failover_params"),
+        allow_inherit=False,
+    )
+    g_params_full = dict(DEFAULT_FAILOVER_PARAMS)
+    g_params_full.update(g_params_norm)
+    if cfg.get("default_failover_policy") != g_pol:
+        cfg["default_failover_policy"] = g_pol
+        modified = True
+    if cfg.get("default_failover_params") != g_params_full:
+        cfg["default_failover_params"] = g_params_full
         modified = True
 
     if "web" not in cfg or not isinstance(cfg["web"], dict):
@@ -783,6 +814,23 @@ def migrate_and_normalize_config(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], b
         if rule.get("force_override") != force_ovr:
             rule["force_override"] = force_ovr
             modified = True
+
+        if "failover_policy" in rule or "failover_params" in rule:
+            r_pol, r_params = normalize_failover_policy_and_params(
+                rule.get("failover_policy"),
+                rule.get("failover_params"),
+                allow_inherit=True,
+            )
+            if "failover_policy" in rule and rule.get("failover_policy") != r_pol:
+                rule["failover_policy"] = r_pol
+                modified = True
+            if r_params:
+                if rule.get("failover_params") != r_params:
+                    rule["failover_params"] = r_params
+                    modified = True
+            elif "failover_params" in rule:
+                rule.pop("failover_params", None)
+                modified = True
 
         # Normalize category (default empty string, max 48 chars, sanitize control/dangerous chars)
         raw_category = str(rule.get("category", "") or "").strip()[:48]
@@ -1510,6 +1558,23 @@ def validate_rule(body: dict) -> Tuple[bool, str]:
             except (ValueError, TypeError):
                 return False, "max_primary_latency_ms must be an integer between 50 and 1000"
 
+    if "failover_policy" in body or "failover_params" in body:
+        ok_fp, err_fp, clean_fp, clean_fparams = validate_failover_policy_config(
+            body.get("failover_policy"),
+            body.get("failover_params"),
+            allow_inherit=True,
+        )
+        if not ok_fp:
+            return False, err_fp
+        if clean_fp == "inherit" and "failover_policy" not in body:
+            body.pop("failover_policy", None)
+        else:
+            body["failover_policy"] = clean_fp
+        if clean_fparams:
+            body["failover_params"] = clean_fparams
+        else:
+            body.pop("failover_params", None)
+
     dests = body.get("destinations", [])
     if not isinstance(dests, list) or len(dests) == 0:
         return False, "At least one destination is required"
@@ -1907,6 +1972,8 @@ def export_config_data(cfg: Optional[dict] = None) -> dict:
         "target_probe_interval_seconds": cfg.get("target_probe_interval_seconds", 60),
         "fast_liveness_interval_seconds": cfg.get("fast_liveness_interval_seconds", 15),
         "max_primary_latency_ms": cfg.get("max_primary_latency_ms", 150),
+        "default_failover_policy": cfg.get("default_failover_policy", "balanced"),
+        "default_failover_params": cfg.get("default_failover_params", dict(DEFAULT_FAILOVER_PARAMS)),
         "rules": cfg.get("rules", [])
     }
 
@@ -2450,6 +2517,38 @@ def apply_bulk_rules_patch(cfg: Dict[str, Any], payload: Any, dry_run: bool = Fa
                     cand["max_primary_latency_ms"] = raw_mpl
                     mutated = True
                     notes.append(f"max_primary_latency_ms={raw_mpl}")
+
+        if "failover_policy" in rule_patch or "failover_params" in rule_patch:
+            eff_pol_arg = rule_patch.get("failover_policy") if "failover_policy" in rule_patch else cand.get("failover_policy", "inherit")
+            eff_params_arg = rule_patch.get("failover_params") if "failover_params" in rule_patch else cand.get("failover_params")
+            ok_fp, err_fp, clean_fp, clean_fparams = validate_failover_policy_config(
+                eff_pol_arg,
+                eff_params_arg,
+                allow_inherit=True,
+            )
+            if not ok_fp:
+                rule_err = err_fp
+            else:
+                if clean_fp == "inherit" and not clean_fparams:
+                    if "failover_policy" in cand or "failover_params" in cand:
+                        cand.pop("failover_policy", None)
+                        cand.pop("failover_params", None)
+                        mutated = True
+                        notes.append("policy=inherit")
+                else:
+                    if cand.get("failover_policy", "inherit") != clean_fp:
+                        cand["failover_policy"] = clean_fp
+                        mutated = True
+                        notes.append(f"policy={clean_fp}")
+                    if clean_fparams:
+                        if cand.get("failover_params") != clean_fparams:
+                            cand["failover_params"] = clean_fparams
+                            mutated = True
+                            if f"policy={clean_fp}" not in notes:
+                                notes.append("policy params updated")
+                    elif "failover_params" in cand:
+                        cand.pop("failover_params", None)
+                        mutated = True
 
         # 2. Apply destination mutations
         dests = cand.get("destinations")

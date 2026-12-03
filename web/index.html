@@ -287,7 +287,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.16.1</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.17.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -1740,6 +1740,74 @@
                     </div>
                 </div>
                 <div class="overview-grid settings-grid">
+                    <!-- Default Failover Policy & Engine Settings Card -->
+                    <div class="overview-card full-width-card" id="cardGlobalFailover">
+                        <div class="overview-card-header" style="flex-wrap:wrap; gap:12px;">
+                            <div class="overview-card-title">
+                                <div class="stat-icon icon-emerald" style="width:36px;height:36px;">
+                                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+                                    </svg>
+                                </div>
+                                <div>
+                                    <h3 data-i18n="policy.global_title">Default Failover Policy &amp; Engine</h3>
+                                    <span class="overview-card-sub" data-i18n="policy.global_sub">Choose how ports switch between Priority #1 and backup paths by default (can be customized per-port or in Bulk Edit)</span>
+                                </div>
+                            </div>
+                            <button type="button" class="btn btn-secondary btn-sm" id="btnResetAllRulesPolicy">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+                                </svg>
+                                <span data-i18n="policy.apply_global_to_all">Apply Global Policy to All Ports</span>
+                            </button>
+                        </div>
+                        <div class="overview-card-body">
+                            <form id="globalFailoverForm">
+                                <div class="form-group">
+                                    <label for="globalFailoverPolicy" data-i18n="policy.select_mode_label">Default Decision Mode</label>
+                                    <select id="globalFailoverPolicy" class="form-control"></select>
+                                </div>
+                                <div id="globalPolicyDescBox" class="policy-desc-box"></div>
+                                <div id="globalPolicyParamsBox" class="policy-params-box" style="display:none;"></div>
+
+                                <details class="policy-guide-details" style="margin-top:14px;">
+                                    <summary data-i18n="policy.compare_all_modes">Guide: Compare All Failover Modes &amp; Descriptions</summary>
+                                    <div id="globalPoliciesGuideGrid" class="policy-guide-grid"></div>
+                                </details>
+
+                                <details class="policy-guide-details" style="margin-top:10px;">
+                                    <summary data-i18n="policy.advanced_engine_params">Advanced Global Engine Thresholds (Balanced Mode &amp; Probe Timers)</summary>
+                                    <div class="policy-params-grid" style="margin-top:12px;">
+                                        <div class="form-group">
+                                            <label for="globalMaxPrimaryLatency" data-i18n="policy.eng_max_p1_lat">Balanced Max P1 Latency (ms)</label>
+                                            <input type="number" id="globalMaxPrimaryLatency" class="form-control font-mono ltr-mono" min="50" max="1000" value="150">
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="globalCriticalLossPct" data-i18n="policy.eng_crit_loss">Critical Packet Loss (%)</label>
+                                            <input type="number" id="globalCriticalLossPct" class="form-control font-mono ltr-mono" min="10" max="90" value="30">
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="globalMinHoldSec" data-i18n="policy.eng_min_hold">Min Hold Duration (sec)</label>
+                                            <input type="number" id="globalMinHoldSec" class="form-control font-mono ltr-mono" min="60" max="3600" value="600">
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="globalSwitchConfirmSec" data-i18n="policy.eng_confirm_sec">Streak Confirmation (sec)</label>
+                                            <input type="number" id="globalSwitchConfirmSec" class="form-control font-mono ltr-mono" min="30" max="900" value="120">
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="globalHysteresisPct" data-i18n="policy.eng_hysteresis">Hysteresis Margin (%)</label>
+                                            <input type="number" id="globalHysteresisPct" class="form-control font-mono ltr-mono" min="0" max="50" step="1" value="20">
+                                        </div>
+                                    </div>
+                                </details>
+
+                                <div style="margin-top:16px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+                                    <button type="submit" class="btn btn-primary" id="btnSaveGlobalFailover" data-i18n="policy.save_global_btn">Save Failover Settings</button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+
                     <!-- Administrator Credentials Card -->
                     <div class="overview-card">
                         <div class="overview-card-header">
@@ -2014,7 +2082,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.16.1</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.17.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -2335,6 +2403,20 @@
                         <button type="button" class="advisor-chip" data-scenario="direct_ipv6" data-i18n="modal.adv_direct_ipv6">Direct IPv6 (No Tunnel)</button>
                     </div>
                     <div class="advisor-rec-banner" id="ruleAdvisorRec" style="display:none;"></div>
+                </div>
+
+                <div class="rule-policy-card" id="rulePolicyCard">
+                    <div class="form-group" style="margin-bottom:8px;">
+                        <label for="formFailoverPolicy" class="label-with-tip">
+                            <span data-i18n="policy.rule_field_label">Failover Decision Mode</span>
+                            <span class="xfwd-info-tip" tabindex="0" data-tip="Choose how this port decides when to switch priorities or inherit the global default." data-i18n-tip="policy.rule_field_tip" aria-label="Info">
+                                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+                            </span>
+                        </label>
+                        <select id="formFailoverPolicy" class="form-control"></select>
+                    </div>
+                    <div id="rulePolicyDescBox" class="policy-desc-box"></div>
+                    <div id="rulePolicyParamsBox" class="policy-params-box" style="display:none;"></div>
                 </div>
 
                 <div class="destinations-section">
@@ -3235,6 +3317,15 @@
                             </label>
                             <input type="number" id="bulkRuleMaxLat" class="form-control font-mono ltr-mono bulk-opt-input" min="50" max="1000" placeholder="150 (empty resets)" disabled>
                         </div>
+                    </div>
+
+                    <div class="rule-policy-card" style="margin-top:12px;">
+                        <div class="form-group" style="margin-bottom:8px;">
+                            <label for="bulkRulePolicy" data-i18n="policy.bulk_field_label">Failover Decision Mode (Apply to Selected Ports)</label>
+                            <select id="bulkRulePolicy" class="form-control"></select>
+                        </div>
+                        <div id="bulkPolicyDescBox" class="policy-desc-box" style="display:none;"></div>
+                        <div id="bulkPolicyParamsBox" class="policy-params-box" style="display:none;"></div>
                     </div>
                 </div>
 

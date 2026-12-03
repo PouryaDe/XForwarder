@@ -154,6 +154,12 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
                         "active_priority": {"type": "integer", "minimum": 1, "default": 1},
                         "force_override": {"type": "integer", "minimum": 0, "default": 0},
                         "max_primary_latency_ms": {"type": "integer", "minimum": 50, "maximum": 1000, "example": 150},
+                        "failover_policy": {
+                            "type": "string",
+                            "enum": ["inherit", "balanced", "outage_only", "threshold", "sticky_primary", "best_quality", "zero_loss"],
+                            "default": "inherit",
+                        },
+                        "failover_params": {"$ref": "#/components/schemas/FailoverPolicyParams"},
                         "created_at": {"type": "number", "example": 1760000000.0},
                         "destinations": {
                             "type": "array",
@@ -209,6 +215,24 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
                         "target_probe_interval_seconds": {"type": "integer", "minimum": 5, "maximum": 3600},
                         "fast_liveness_interval_seconds": {"type": "integer", "minimum": 5, "maximum": 300},
                         "max_primary_latency_ms": {"type": "integer", "minimum": 50, "maximum": 1000},
+                        "default_failover_policy": {
+                            "type": "string",
+                            "enum": ["balanced", "outage_only", "threshold", "sticky_primary", "best_quality", "zero_loss"],
+                        },
+                        "default_failover_params": {"$ref": "#/components/schemas/FailoverPolicyParams"},
+                    },
+                },
+                "FailoverPolicyParams": {
+                    "type": "object",
+                    "properties": {
+                        "max_loss_pct": {"type": "number", "minimum": 0, "maximum": 99, "example": 20},
+                        "max_latency_ms": {"type": "integer", "minimum": 0, "maximum": 5000, "example": 200},
+                        "condition_mode": {"type": "string", "enum": ["or", "and"], "default": "or"},
+                        "breach_confirm_seconds": {"type": "integer", "minimum": 0, "maximum": 600, "example": 30},
+                        "recovery_confirm_seconds": {"type": "integer", "minimum": 0, "maximum": 600, "example": 30},
+                        "outage_confirm_seconds": {"type": "integer", "minimum": 0, "maximum": 300, "example": 0},
+                        "require_better_backup": {"type": "boolean", "default": True},
+                        "flush_on_threshold_breach": {"type": "boolean", "default": False},
                     },
                 },
             },

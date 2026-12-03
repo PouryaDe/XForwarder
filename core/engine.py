@@ -81,7 +81,8 @@ from core.proxy_gen import (
     HAPROXY_CONF_PATH, UDP_CONF_PATH, NGINX_CONF_PATH
 )
 from core.route_quality import (
-    summarize_cycle, aggregate_window, compute_score, classify_status, decide_route, pick_best_now
+    summarize_cycle, aggregate_window, compute_score, classify_status,
+    decide_route, pick_best_now, resolve_rule_policy
 )
 
 try:
@@ -650,6 +651,9 @@ class XForwarderEngine:
                                     self._target_probe_cache[tgt]["healthy"] = True
                                     if res.get("latency_ms") is not None:
                                         self._target_probe_cache[tgt]["latency_ms"] = res["latency_ms"]
+                                # If fast liveness check sees partial packet drops, schedule full 10-ping burst on next cycle
+                                if int(res.get("packets_received", 0)) < int(res.get("packets_sent", 2)):
+                                    self._target_last_probe_time[tgt] = 0.0
                                 if tgt in self._target_history:
                                     thist = self._target_history[tgt]
                                     thist["consecutive_fails"] = 0
@@ -1153,6 +1157,15 @@ class XForwarderEngine:
 
         current_active = rule_state.get("active_priority", rule.get("active_priority", 1))
         rule_state["max_primary_latency_ms"] = rule.get("max_primary_latency_ms")
+        rule_state["failover_policy"] = rule.get("failover_policy", "inherit")
+        rule_state["failover_params"] = rule.get("failover_params") if isinstance(rule.get("failover_params"), dict) else {}
+        resolved_pol = resolve_rule_policy(rule, self.config)
+        eff_policy = resolved_pol["policy"]
+        pol_source = resolved_pol["source"]
+        pol_params = resolved_pol["params"]
+        rule_state["effective_policy"] = eff_policy
+        rule_state["policy_source"] = pol_source
+        rule_state["effective_failover_params"] = pol_params
 
         # Reset hold/streak if admin changed the override mode
         prev_force_override = rule_state.get("last_force_override", force_override)
@@ -1168,11 +1181,22 @@ class XForwarderEngine:
         fast_failover = bool(self.config.get("fast_failover_enabled", True))
         max_loss = float(self.config.get("max_acceptable_loss", 25))
         crit_loss = float(self.config.get("critical_loss_percent", 30))
+        if eff_policy == "zero_loss":
+            crit_loss = min(crit_loss, 10.0)
+            max_loss = min(max_loss, 8.0)
+        elif eff_policy == "threshold" and float(pol_params.get("max_loss_pct") or 0.0) > 0:
+            max_loss = min(max_loss, float(pol_params["max_loss_pct"]))
         fail_thresh = int(self.config.get("failure_threshold", 3))
         loss_weight = float(self.config.get("loss_penalty_weight", 20))
         jitter_weight = float(self.config.get("jitter_penalty_weight", 2))
+        if eff_policy == "best_quality":
+            jitter_weight = max(jitter_weight, 4.0)
         window_sec = float(self.config.get("quality_window_seconds", 300))
         min_hold = float(self.config.get("min_hold_seconds", 600))
+        if eff_policy == "best_quality":
+            min_hold = min(min_hold, 120.0)
+        elif eff_policy in ("outage_only", "threshold", "sticky_primary", "zero_loss"):
+            min_hold = 0.0
         cooldown = float(self.config.get("cooldown_seconds", 60))
         priority_bias = float(self.config.get("priority_bias_ms", 0))
 
@@ -1349,35 +1373,19 @@ class XForwarderEngine:
                 long_agg = aggregate_window(stat["samples"], window_seconds=window_sec, now=now)
                 lossy_cycles = sum(1 for s in short_samples if isinstance(s, (list, tuple)) and len(s) >= 3 and int(s[2]) < int(s[1]))
 
-            # Classify status
+            # Classify status per-rule so rules sharing an IP never collide on policy thresholds
             is_route_invalid = (not is_valid and not check_res.get("healthy", False))
-            if burst_confirmed_dead or is_route_invalid:
-                status, reason = classify_status(
-                    short_loss=short_agg["packet_loss"],
-                    long_loss=long_agg["packet_loss"],
-                    last_cycle_loss=last_cycle_loss,
-                    burst_confirmed_dead=burst_confirmed_dead,
-                    route_invalid=is_route_invalid,
-                    max_acceptable_loss=max_loss,
-                    critical_loss=crit_loss,
-                    lossy_cycles=lossy_cycles,
-                    return_reason=True
-                )
-            elif has_target_history and shared_status:
-                status = shared_status
-                reason = self._target_history.get(clean_tgt, {}).get("reason", "")
-            else:
-                status, reason = classify_status(
-                    short_loss=short_agg["packet_loss"],
-                    long_loss=long_agg["packet_loss"],
-                    last_cycle_loss=last_cycle_loss,
-                    burst_confirmed_dead=burst_confirmed_dead,
-                    route_invalid=is_route_invalid,
-                    max_acceptable_loss=max_loss,
-                    critical_loss=crit_loss,
-                    lossy_cycles=lossy_cycles,
-                    return_reason=True
-                )
+            status, reason = classify_status(
+                short_loss=short_agg["packet_loss"],
+                long_loss=long_agg["packet_loss"],
+                last_cycle_loss=last_cycle_loss,
+                burst_confirmed_dead=burst_confirmed_dead,
+                route_invalid=is_route_invalid,
+                max_acceptable_loss=max_loss,
+                critical_loss=crit_loss,
+                lossy_cycles=lossy_cycles,
+                return_reason=True
+            )
 
             # Compute short and long composite scores
             bias = priority_bias if prio == 1 else 0.0
@@ -1422,6 +1430,7 @@ class XForwarderEngine:
                 "short_score": short_score,
                 "long_score": long_score,
                 "fill_ratio": long_agg["fill_ratio"],
+                "short_latency_ms": short_agg["avg_latency_ms"] if short_agg["avg_latency_ms"] is not None else check_res.get("latency_ms"),
                 "avg_latency_ms": long_agg["avg_latency_ms"] if long_agg["avg_latency_ms"] is not None else check_res.get("latency_ms"),
                 "latency_ms": stat.get("latency_ms"),
                 "is_relay": bool(dest.get("is_relay", False))
@@ -1515,8 +1524,29 @@ class XForwarderEngine:
             rule_state["is_flapping"] = (len(recent_switches) >= 3)
             rule_state["active_priority"] = target_active
             rule["active_priority"] = target_active
-            # Conntrack is flushed on hard outages ('critical', 'disabled_active_fallback') and administrative overrides ('override') to purge stale sockets.
-            is_crit = (decision_reason in ("critical", "disabled_active_fallback", "override"))
+            curr_info = dest_metrics.get(current_active, {})
+            tgt_info = dest_metrics.get(target_active, {})
+            curr_stat_str = curr_info.get("status", "unknown")
+            tgt_stat_str = tgt_info.get("status", "unknown")
+            curr_loss_val = curr_info.get("short_loss", 0.0)
+            if decision_reason == "critical" and curr_stat_str == "failed":
+                curr_loss_val = 100.0
+            tgt_loss_val = tgt_info.get("short_loss", 0.0)
+            curr_lat_val = curr_info.get("short_latency_ms") if curr_info.get("short_latency_ms") is not None else curr_info.get("avg_latency_ms")
+            if curr_lat_val is None:
+                curr_lat_val = curr_info.get("latency_ms")
+            tgt_lat_val = tgt_info.get("short_latency_ms") if tgt_info.get("short_latency_ms") is not None else tgt_info.get("avg_latency_ms")
+            if tgt_lat_val is None:
+                tgt_lat_val = tgt_info.get("latency_ms")
+
+            # Conntrack is flushed on hard outages, overrides, or explicit/lossy SLA breaches
+            is_crit = (
+                decision_reason in ("critical", "disabled_active_fallback", "override")
+                or (
+                    decision_reason == "sla_breach"
+                    and (bool(pol_params.get("flush_on_threshold_breach", False)) or curr_loss_val >= 15.0 or curr_stat_str in ("failed", "critical"))
+                )
+            )
             self._hot_toggle_rule_priority(rule, old_prio=current_active, new_prio=target_active, is_critical=is_crit)
 
             # Clear old priority's traffic blackhole state and stale HAProxy cache after route transition
@@ -1526,27 +1556,20 @@ class XForwarderEngine:
             with self._target_lock:
                 self._haproxy_backend_cache_time = 0.0
 
-            # Build detailed decision explanation and log switch event
-            curr_info = dest_metrics.get(current_active, {})
-            tgt_info = dest_metrics.get(target_active, {})
-            curr_stat_str = curr_info.get("status", "unknown")
-            tgt_stat_str = tgt_info.get("status", "unknown")
-            curr_loss_val = curr_info.get("short_loss", 0.0)
-            if decision_reason == "critical" and curr_stat_str == "failed":
-                curr_loss_val = 100.0
-            tgt_loss_val = tgt_info.get("short_loss", 0.0)
-            curr_lat_val = curr_info.get("avg_latency_ms") if curr_info.get("avg_latency_ms") is not None else curr_info.get("latency_ms")
-            tgt_lat_val = tgt_info.get("avg_latency_ms") if tgt_info.get("avg_latency_ms") is not None else tgt_info.get("latency_ms")
             curr_lat_str = f"{curr_lat_val:.1f}ms" if isinstance(curr_lat_val, (int, float)) else "N/A"
             tgt_lat_str = f"{tgt_lat_val:.1f}ms" if isinstance(tgt_lat_val, (int, float)) else "N/A"
 
             port_num = rule.get("port", "unknown")
             if decision_reason == "critical":
-                explanation = f"Emergency Outage on Priority #{current_active} (Status: {curr_stat_str}, Loss: {curr_loss_val:.1f}%) -> Switched to Priority #{target_active} (Status: {tgt_stat_str}, Latency: {tgt_lat_str}, Loss: {tgt_loss_val:.1f}%)"
+                explanation = f"[{eff_policy}] Emergency Outage on Priority #{current_active} (Status: {curr_stat_str}, Loss: {curr_loss_val:.1f}%) -> Switched to Priority #{target_active} (Status: {tgt_stat_str}, Latency: {tgt_lat_str}, Loss: {tgt_loss_val:.1f}%)"
+            elif decision_reason == "sla_breach":
+                explanation = f"[{eff_policy}] SLA Threshold breached on Priority #{current_active} (Latency: {curr_lat_str}, Loss: {curr_loss_val:.1f}%) -> Switched to Priority #{target_active} (Latency: {tgt_lat_str}, Loss: {tgt_loss_val:.1f}%)"
+            elif decision_reason == "failback_recovery":
+                explanation = f"[{eff_policy}] Primary Priority #{target_active} recovered cleanly (Latency: {tgt_lat_str}, Loss: {tgt_loss_val:.1f}%) -> Restored from Priority #{current_active}"
             elif decision_reason == "planned":
-                explanation = f"Quality-confirmed switch: Priority #{target_active} (Latency: {tgt_lat_str}, Loss: {tgt_loss_val:.1f}%) sustained superiority over Priority #{current_active} (Latency: {curr_lat_str}, Loss: {curr_loss_val:.1f}%)"
+                explanation = f"[{eff_policy}] Quality-confirmed switch: Priority #{target_active} (Latency: {tgt_lat_str}, Loss: {tgt_loss_val:.1f}%) sustained superiority over Priority #{current_active} (Latency: {curr_lat_str}, Loss: {curr_loss_val:.1f}%)"
             elif decision_reason == "failback_degraded":
-                explanation = f"Immediate failback to Primary Route: Backup Priority #{current_active} degraded (Loss: {curr_loss_val:.1f}%) while Priority #1 is viable (Latency: {tgt_lat_str}, Loss: {tgt_loss_val:.1f}%)"
+                explanation = f"[{eff_policy}] Immediate failback to Primary Route: Backup Priority #{current_active} degraded (Loss: {curr_loss_val:.1f}%) while Priority #1 is viable (Latency: {tgt_lat_str}, Loss: {tgt_loss_val:.1f}%)"
             elif decision_reason == "disabled_active_fallback":
                 explanation = f"Active destination Priority #{current_active} was disabled by user -> Switched to next enabled Priority #{target_active}"
             elif decision_reason == "disabled_override_fallback":
@@ -1596,16 +1619,20 @@ class XForwarderEngine:
 
         # Calculate remaining hold and cooldown for UI display
         time_since_switch = max(0.0, now - float(rule_state.get("last_switch_time", 0.0)))
-        min_hold = float(self.config.get("min_hold_seconds", 600))
+        min_hold_ui = float(self.config.get("min_hold_seconds", 600))
+        if eff_policy == "best_quality":
+            min_hold_ui = min(min_hold_ui, 120.0)
+        elif eff_policy in ("outage_only", "threshold", "sticky_primary", "zero_loss"):
+            min_hold_ui = 0.0
         cooldown = float(self.config.get("cooldown_seconds", 60))
         if rule_state.get("is_flapping"):
-            min_hold = min(3600.0, min_hold * 2.0)
+            min_hold_ui = min(3600.0, min_hold_ui * 2.0) if min_hold_ui > 0 else 0.0
             cooldown = min(600.0, cooldown * 2.0)
 
         # Hold badge is only active when the engine actively held the route this cycle
         if rule_state.get("last_switch_time", 0.0) > 0:
-            if decision_reason == "hold":
-                rule_state["hold_remaining"] = max(0, round(min_hold - time_since_switch))
+            if decision_reason == "hold" and min_hold_ui > 0:
+                rule_state["hold_remaining"] = max(0, round(min_hold_ui - time_since_switch))
             else:
                 rule_state["hold_remaining"] = 0
             rule_state["cooldown_remaining"] = max(0, round(cooldown - time_since_switch))

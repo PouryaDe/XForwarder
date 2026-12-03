@@ -6,6 +6,7 @@ import { API_BASE } from "./api.js";
 import { escapeHtml, safeInlineArg, encodeInlineParam, getRuleId, formatLatencyBadge, formatLoss50Badge, formatLoss50Inline, formatConciseReason, formatProtoBadge, formatBytes, showToast, askConfirm, compareNatural, compareCategoryKeys, formatPanelTime, formatPanelDateTime } from "./utils.js";
 import { currentRules, lastRuntime, lastTrafficData, lastLatestLoss } from "./state.js";
 import { t } from "./i18n.js";
+import { formatRulePolicyBadgeHtml } from "./failover_policies.js";
 
 let currentViewMode = localStorage.getItem("xfwd_rules_view") || "cards";
 let currentSort = localStorage.getItem("xfwd_rules_sort") || "port_asc";
@@ -551,7 +552,8 @@ export function computeRulesFingerprint(filteredRules, rulesState) {
                 : '';
             return `${d.priority}:${d.type || ''}:${d.target}:${d.port}:${d.spoof_ip || ''}:${d.ingress_iface || ''}:${d.tunnel_iface || ''}:${d.snat_ip || ''}:${d.enabled !== false}:${Boolean(d.lb_enabled)}:${d.lb_mode || ''}:${lbList}:${mStats}`;
         }).join('|');
-        parts.push(`${id}:${r.port}:${activePrio}:${r.force_override || 0}:${r.category || ''}:${ds.status || ''}:${ds.latency_ms || ''}:${destSummary}`);
+        const polSig = `${r.failover_policy || 'inherit'}:${JSON.stringify(r.failover_params || {})}:${r.max_primary_latency_ms || ''}:${st.effective_policy || ''}`;
+        parts.push(`${id}:${r.port}:${activePrio}:${r.force_override || 0}:${r.category || ''}:${polSig}:${ds.status || ''}:${ds.latency_ms || ''}:${destSummary}`);
     });
     return parts.join(';');
 }
@@ -1031,6 +1033,7 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
             ? `<button type="button" class="mode-chip is-forced" onclick="handleOverrideChange(decodeURIComponent('${encodedId}'), 0)" title="${escapeHtml(t("rules.auto_failover", {}, "Click to restore Auto"))}">Forced #${forceOverride} ×</button>`
             : `<span class="mode-chip is-auto" title="${escapeHtml(t("rules.auto_failover", {}, "Auto Failover"))}">Auto</span>`)
         : '';
+    const policyBadgeHtml = sortedDests.length > 1 ? formatRulePolicyBadgeHtml(rule, rState) : '';
 
     const bulkCheckHtml = bulkModeActive
         ? `<label class="rule-select-check" onclick="event.stopPropagation()" title="${escapeHtml(t("bulk.select_port", {}, "Select port for bulk edit"))}"><input type="checkbox" ${isBulkSelected ? "checked" : ""} onchange="toggleRuleSelection(decodeURIComponent('${encodedId}'), event)"><span class="rule-select-box"></span></label>`
@@ -1048,6 +1051,7 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
                     </div>
                     <span class="proto-pill">${protoText}</span>
                     ${modeChipHtml}
+                    ${policyBadgeHtml}
                     ${rState.switch_pending_seconds > 0 ? `<span class="badge-pending-switch" title="${escapeHtml(t("rules.switch_pending_tooltip", { prio: rState.candidate_priority || '' }, `Candidate P${rState.candidate_priority || ''} sustained quality advantage. Switching after streak confirmation.`))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>${escapeHtml(t("rules.switch_in", { sec: rState.switch_pending_seconds }, `Switch in ${rState.switch_pending_seconds}s`))}</span>` : ''}
                     ${rState.hold_remaining > 0 ? `<span class="badge-cooldown" title="${escapeHtml(t("rules.min_hold_tooltip", {}, "Route held stable to prevent disruption (Min Hold: 10m)"))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 14 14"/></svg>${escapeHtml(t("rules.hold", { sec: rState.hold_remaining }, `Hold ${rState.hold_remaining}s`))}</span>` : (rState.cooldown_remaining > 0 ? `<span class="badge-cooldown" title="${escapeHtml(t("rules.cooldown_tooltip", {}, "Post-Critical Cooldown active"))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 14 14"/></svg>${escapeHtml(t("rules.cooldown", { sec: rState.cooldown_remaining }, `Cooldown ${rState.cooldown_remaining}s`))}</span>` : '')}
                     ${rState.is_flapping ? `<span class="badge-flapping" title="${escapeHtml(t("rules.flapping_tooltip", {}, "Repeated route flapping detected. Cooldown extended."))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>${escapeHtml(t("rules.flap_guard", {}, "Flap Guard"))}</span>` : ''}
@@ -1989,7 +1993,10 @@ export function renderSwitchLogsContent(filterRuleId = "all") {
         if (reason === 'critical') {
             reasonClass = 'switch-reason-critical';
             reasonLabel = 'Emergency Outage';
-        } else if (reason === 'failback_degraded' || reason === 'auto_reset') {
+        } else if (reason === 'sla_breach') {
+            reasonClass = 'switch-reason-critical';
+            reasonLabel = 'SLA Threshold';
+        } else if (reason === 'failback_degraded' || reason === 'failback_recovery' || reason === 'auto_reset') {
             reasonClass = 'switch-reason-recovery';
             reasonLabel = 'Priority Recovery';
         } else if (reason === 'override') {

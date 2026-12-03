@@ -7,6 +7,12 @@ import { escapeHtml, showToast, getRuleId } from "./utils.js";
 import { currentRules, lastNetwork, setLastNetwork } from "./state.js";
 import { updateCategoryDatalist } from "./rules.js";
 import { t, onLanguageChanged } from "./i18n.js";
+import {
+    populatePolicySelect,
+    renderPolicyDescriptionBox,
+    renderPolicyParamsFields,
+    readPolicyParamsFromContainer
+} from "./failover_policies.js";
 
 let currentModalDestinations = [];
 let draggedModalPrioIndex = null;
@@ -485,6 +491,16 @@ export function openAddRuleModal() {
     const ruleCreatedAtInput = document.getElementById("ruleCreatedAt");
     if (ruleCreatedAtInput) ruleCreatedAtInput.value = "";
 
+    const policySel = document.getElementById("formFailoverPolicy");
+    const policyDescBox = document.getElementById("rulePolicyDescBox");
+    const policyParamsBox = document.getElementById("rulePolicyParamsBox");
+    if (policySel) {
+        populatePolicySelect(policySel, { includeInherit: true, includeKeep: false });
+        policySel.value = "inherit";
+        renderPolicyDescriptionBox(policyDescBox, "inherit");
+        renderPolicyParamsFields(policyParamsBox, "inherit", {}, "rfp", { maxPrimaryLatencyMs: null });
+    }
+
     setExcludedTags([]);
     lastAutoInboundPort = "";
     lastAutoRuleName = "";
@@ -773,6 +789,20 @@ function _populateRuleModalFromRule(rule, { isClone = false } = {}) {
 
     const ruleCreatedAtInput = document.getElementById("ruleCreatedAt");
     if (ruleCreatedAtInput) ruleCreatedAtInput.value = isClone ? "" : (rule.created_at !== undefined ? String(rule.created_at) : "");
+
+    const policySel = document.getElementById("formFailoverPolicy");
+    const policyDescBox = document.getElementById("rulePolicyDescBox");
+    const policyParamsBox = document.getElementById("rulePolicyParamsBox");
+    const rulePol = rule.failover_policy || "inherit";
+    const rulePolParams = (rule.failover_params && typeof rule.failover_params === "object") ? rule.failover_params : {};
+    if (policySel) {
+        populatePolicySelect(policySel, { includeInherit: true, includeKeep: false });
+        policySel.value = rulePol;
+        renderPolicyDescriptionBox(policyDescBox, rulePol);
+        renderPolicyParamsFields(policyParamsBox, rulePol, rulePolParams, "rfp", {
+            maxPrimaryLatencyMs: rule.max_primary_latency_ms
+        });
+    }
 
     currentModalDestinations = cloneRuleDestinationsForModal(rule);
     renderDestinationsList();
@@ -2968,6 +2998,27 @@ export function initRuleModal(fetchStatusCallback) {
         catInput.addEventListener("click", triggerPicker);
     }
 
+    const rulePolicySel = document.getElementById("formFailoverPolicy");
+    if (rulePolicySel) {
+        populatePolicySelect(rulePolicySel, { includeInherit: true, includeKeep: false });
+        rulePolicySel.addEventListener("change", () => {
+            const val = rulePolicySel.value || "inherit";
+            const descBox = document.getElementById("rulePolicyDescBox");
+            const paramsBox = document.getElementById("rulePolicyParamsBox");
+            const existingRule = currentEditingRuleId
+                ? (currentRules || []).find(r => getRuleId(r) === String(currentEditingRuleId))
+                : null;
+            renderPolicyDescriptionBox(descBox, val);
+            renderPolicyParamsFields(
+                paramsBox,
+                val,
+                existingRule && existingRule.failover_params ? existingRule.failover_params : {},
+                "rfp",
+                { maxPrimaryLatencyMs: existingRule ? existingRule.max_primary_latency_ms : null }
+            );
+        });
+    }
+
     if (ruleForm) {
         ruleForm.addEventListener("submit", async (e) => {
             e.preventDefault();
@@ -3216,6 +3267,25 @@ export function initRuleModal(fetchStatusCallback) {
                 force_override: parseInt((forceOverrideInput && forceOverrideInput.value) || "0", 10),
                 destinations: sanitizedDests
             };
+
+            const rulePolicySel = document.getElementById("formFailoverPolicy");
+            const rulePolicyParamsBox = document.getElementById("rulePolicyParamsBox");
+            if (rulePolicySel) {
+                const chosenPol = rulePolicySel.value || "inherit";
+                rulePayload.failover_policy = chosenPol;
+                const { params, maxPrimaryLatency } = readPolicyParamsFromContainer(rulePolicyParamsBox, chosenPol, "rfp");
+                if (Object.keys(params).length > 0) {
+                    rulePayload.failover_params = params;
+                }
+                if (maxPrimaryLatency !== undefined && maxPrimaryLatency !== null && !isNaN(maxPrimaryLatency)) {
+                    rulePayload.max_primary_latency_ms = maxPrimaryLatency;
+                } else if (chosenPol === "inherit" && isEditing) {
+                    const existingRule = (currentRules || []).find(r => getRuleId(r) === String(currentEditingRuleId));
+                    if (existingRule && existingRule.max_primary_latency_ms !== undefined && existingRule.max_primary_latency_ms !== null) {
+                        rulePayload.max_primary_latency_ms = existingRule.max_primary_latency_ms;
+                    }
+                }
+            }
             if (inbound.rangeStr) {
                 rulePayload.port_range = inbound.rangeStr;
             }

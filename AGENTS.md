@@ -34,7 +34,7 @@ XForwarder/
 │   ├── style.css          # Ovira Mint glassmorphism aesthetic, cursor spotlight & dual-theme responsive layout
 │   ├── app.js             # Vanilla JS state manager & orchestrator (Native ES module entry point)
 │   ├── css/               # Modular CSS stylesheets (tokens, base, layout, components, modals, rtl, style)
-│   └── js/modules/        # Clean Vanilla ES modules (api, api_keys, bulk_edit, tunnels, state, theme, navigation, etc.)
+│   └── js/modules/        # Clean Vanilla ES modules (api, api_keys, bulk_edit, failover_policies, tunnels, state, theme, navigation, etc.)
 ├── docs/
 │   ├── API.md             # Complete Persian REST API documentation (fictional RFC IPs & curl/Python examples)
 │   └── API.en.md          # Complete English REST API documentation (fictional RFC IPs)
@@ -61,7 +61,8 @@ XForwarder/
 │   ├── test_bulk_edit.py              # Smart multi-port bulk edit (heterogeneous models, DSR conflicts, LB sync & scopes)
 │   ├── test_tunnels_and_nodes.py      # Multi-node SSH auth, hardware profiling, CLI tunnel discovery, rollback & REST API v1
 │   ├── test_system_update_transports.py # Tunnel/proxy/mirror update transport discovery, validation & fallback
-│   └── test_auto_updater.py           # Unattended auto-updater scheduler, anti-loop, backoff & REST API tests
+│   ├── test_auto_updater.py           # Unattended auto-updater scheduler, anti-loop, backoff & REST API tests
+│   └── test_failover_policies.py      # Multi-mode failover policies (outage_only, threshold, etc.) & per-rule IP isolation
 ├── .agents/               # Antigravity agent configuration (constitution, rules, workflows, skills, scripts)
 │   ├── AGENTS.md          # Master architecture constitution
 │   ├── hooks.json         # Antigravity lifecycle hooks (pre-invocation and stop syntax checks)
@@ -130,6 +131,7 @@ XForwarder/
     - Tier 2 Conservative Planned Switching: Prevents disruptive route flapping on live client sessions via 10-minute hold guard (`min_hold_seconds = 600s`) with packet loss exemption (waived whenever active route experiences packet loss >=5%/degraded while a cleaner candidate exists), 60% window warm-up, packet loss protection (never switch to higher loss), 20% & 15-point score margin, and 120s sustained streak confirmation. Planned switches reload HAProxy seamlessly without flushing conntrack, preserving existing client connections. Hard outages ('critical'), disabling the active priority ('disabled_active_fallback'), and administrative overrides ('override') execute targeted per-port conntrack flushes (`flush_conntrack(port)`) to purge stale socket states without impacting other ports. Nginx is stopped when 0 rules use Nginx.
     - Priority 1 Stickiness & 150ms Latency Ceiling: When Priority 1 is currently active, the engine never switches away to backup priorities merely because a backup has lower ping (10-30ms lower). It strictly remains on Priority 1 unless Priority 1 suffers higher packet loss than the candidate (`curr_loss > cand_loss + 0.5`), or its latency exceeds 150ms (`max_primary_latency_ms = 150`), or upon critical failure.
     - Transparent Decision & Switch Logging: Every priority switch generates structured console logs (`[SWITCH]`) detailing the exact rule, old/new priority, decision reason, and metrics breakdown, persisted in bounded ring buffers (`switch_events` and `recent_switches`) and surfaced in the dashboard via the dedicated Switch Decision Logs modal (`#switchLogsModal`) and per-rule decision banners.
+    - Multi-Mode Failover Policies & 3-Tier Inheritance: Supports `balanced` (default), `outage_only` (100% disconnect only + automatic failback regardless of P1 latency), `threshold` (custom `max_loss_pct` / `max_latency_ms` OR/AND SLA with recovery hysteresis), `sticky_primary`, `best_quality`, and `zero_loss` configured globally (`default_failover_policy` / `default_failover_params`), batch-applied via Bulk Edit, or overridden per rule (`failover_policy` / `failover_params`) with per-rule `classify_status()` evaluation so rules sharing an IP never collide.
 
 11. **Long-Term Packet Loss Monitoring & Deduplicated Probing (Mandatory)**:
     - 50-Probe Precision: Detailed packet loss measurement uses `ping [ip] -c 50 -i 0.2 -W 1` (<10s).

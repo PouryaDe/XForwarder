@@ -153,6 +153,10 @@ import {
     runTunnelTest,
     useTunnelInPortRule
 } from "./js/modules/tunnels.js";
+import {
+    initGlobalFailoverSettings,
+    syncGlobalFailoverSettings
+} from "./js/modules/failover_policies.js";
 
 // Re-expose public functions on window for inline HTML event handlers (e.g. onclick="...")
 window.openAddRuleModal = openAddRuleModal;
@@ -297,6 +301,7 @@ export async function fetchStatus() {
 
         const cfg = data.config || {};
         syncPanelAccessInputs(cfg.web);
+        syncGlobalFailoverSettings(cfg);
         setLastRuntime(data.runtime || {});
         setCurrentRules(cfg.rules || []);
         setLastTrafficData(data.traffic || null);
@@ -471,6 +476,7 @@ async function initApp() {
     initLogs();
     initApiKeysManager();
     initTunnelsSection();
+    initGlobalFailoverSettings(fetchStatus);
 
 
     const btnDismissSyncError = document.getElementById("btnDismissSyncError");

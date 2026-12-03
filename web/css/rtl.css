@@ -1089,3 +1089,11 @@
 [dir="rtl"] .method-guide-pill {
     font-family: var(--font-sans) !important;
 }
+
+/* 21. Failover Policy RTL Alignment */
+[dir="rtl"] .rule-policy-card,
+[dir="rtl"] .policy-desc-box,
+[dir="rtl"] .policy-guide-item,
+[dir="rtl"] .policy-guide-details {
+    text-align: right !important;
+}

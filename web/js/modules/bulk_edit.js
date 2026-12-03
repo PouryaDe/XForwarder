@@ -15,6 +15,12 @@ import {
 } from "./rules.js";
 import { lastRuntime } from "./state.js";
 import { t } from "./i18n.js";
+import {
+    populatePolicySelect,
+    renderPolicyDescriptionBox,
+    renderPolicyParamsFields,
+    readPolicyParamsFromContainer
+} from "./failover_policies.js";
 
 let _fetchStatusCb = null;
 let _previewDebounceTimer = null;
@@ -259,6 +265,15 @@ function resetBulkModalForm(preselectedIp = "") {
         const el = document.getElementById(id);
         if (el) el.value = "__keep__";
     });
+    const bulkPolicySel = document.getElementById("bulkRulePolicy");
+    const bulkPolicyDesc = document.getElementById("bulkPolicyDescBox");
+    const bulkPolicyParams = document.getElementById("bulkPolicyParamsBox");
+    if (bulkPolicySel) {
+        populatePolicySelect(bulkPolicySel, { includeInherit: true, includeKeep: true });
+        bulkPolicySel.value = "__keep__";
+        renderPolicyDescriptionBox(bulkPolicyDesc, "__keep__");
+        renderPolicyParamsFields(bulkPolicyParams, "__keep__", {}, "bfp");
+    }
     const portInp = document.getElementById("bulkFieldPort");
     if (portInp) {
         portInp.value = "";
@@ -494,6 +509,20 @@ function buildBulkPayloadFromModal() {
     if (document.getElementById("bulkRuleMaxLatToggle")?.checked) {
         const rawLat = (document.getElementById("bulkRuleMaxLat")?.value || "").trim();
         rulePatch.max_primary_latency_ms = rawLat ? parseInt(rawLat, 10) : null;
+    }
+    const bulkPolVal = document.getElementById("bulkRulePolicy")?.value || "__keep__";
+    if (bulkPolVal && bulkPolVal !== "__keep__") {
+        rulePatch.failover_policy = bulkPolVal;
+        const bParamsBox = document.getElementById("bulkPolicyParamsBox");
+        if (bulkPolVal === "inherit") {
+            rulePatch.failover_params = {};
+        } else {
+            const { params, maxPrimaryLatency } = readPolicyParamsFromContainer(bParamsBox, bulkPolVal, "bfp");
+            rulePatch.failover_params = params;
+            if (!("max_primary_latency_ms" in rulePatch) && maxPrimaryLatency !== undefined && maxPrimaryLatency !== null && !isNaN(maxPrimaryLatency)) {
+                rulePatch.max_primary_latency_ms = maxPrimaryLatency;
+            }
+        }
     }
 
     const hasMutation = (
@@ -868,12 +897,17 @@ export function initBulkEdit(fetchStatusCallback) {
             if (target.id === "bulkDestAction" || target.id === "bulkMatchMode") {
                 syncBulkActionScopeVisibility();
             }
+            if (target.id === "bulkRulePolicy") {
+                const bVal = target.value || "__keep__";
+                renderPolicyDescriptionBox(document.getElementById("bulkPolicyDescBox"), bVal);
+                renderPolicyParamsFields(document.getElementById("bulkPolicyParamsBox"), bVal, {}, "bfp");
+            }
             updateAdvancedActiveBadge();
             scheduleBulkPreview();
         });
 
         modal.addEventListener("input", (ev) => {
-            if (ev.target.closest(".bulk-quick-field, .bulk-field-row, .bulk-scope-box")) {
+            if (ev.target.closest(".bulk-quick-field, .bulk-field-row, .bulk-scope-box, .rule-policy-card")) {
                 updateAdvancedActiveBadge();
                 scheduleBulkPreview();
             }

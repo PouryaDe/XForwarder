@@ -61,6 +61,10 @@ A port must **NEVER** be bound by HAProxy and forwarded by NFTables DNAT at the 
   - `1`: Force Priority 1 (Primary)
   - `2`: Force Priority 2 (Backup)
   - *Changing override mode immediately clears hold-down guards, flushes port conntrack, and recalculates best priority via `pick_best_now`.*
+- **Multi-Mode Failover Policies (`failover_policy` / `failover_params`)**:
+  - Global default (`default_failover_policy`, `default_failover_params` in `config.json`) can be inherited (`"inherit"`), batch-applied via Bulk Edit, or customized per rule.
+  - Modes: `balanced` (default), `outage_only` (only leaves P1 on `status == "failed"`, auto-failback regardless of P1 latency), `threshold` (custom `max_loss_pct` / `max_latency_ms` OR/AND SLA with recovery hysteresis), `sticky_primary`, `best_quality`, and `zero_loss`.
+  - Raw probe samples (`short_agg`/`long_agg`) are deduplicated per target IP, while `classify_status()` and `decide_route()` execute per-rule so rules sharing a target IP evaluate their own policy thresholds independently.
 
 ## 4. State & Configuration Persistence
 - **Persistent Configuration**: `/etc/xforwarder/config.json` (fallback: `/etc/forward-manager/config.json` or `config/config.json`).

@@ -1,15 +1,15 @@
 {
-  "last_updated": "2026-12-03T12:41:00+03:30",
-  "active_task": "Stateless ESP NAT-T Portmap Isolation, 25x ECMP Probe & UI Login Modal Guard (v1.16.1)",
+  "last_updated": "2026-12-03T15:41:00+03:30",
+  "active_task": "Multi-Mode Failover Decision Policies & 3-Tier Global/Bulk/Per-Port Inheritance (v1.17.0)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Kept strongSwan charon unified on 4501/4502 across multi-panel shared Kharej servers using isolated stateless nftables table ip xfwd_esp_pmap_<id>",
-    "Preserved zero UDP checksums on Linux XFRM ESP-in-UDP packets via udp checksum 0 ... udp checksum set 0 + output notrack + scoped conntrack -D cleanup (eliminating UdpInCsumErrors)",
-    "Upgraded _probe_clean_esp_remote_port to 25-round 1.1KB UDP ECMP probing with latency+jitter scoring and deterministic non-finite/JSON fallbacks",
-    "Added UI auth/modal guards (html:not(.pre-auth) .modal-backdrop CSS rule, xfwd:auth-expired poller cancellation, grid login display fix, and checkSession retry)",
-    "Bumped SemVer PATCH to v1.16.1 across core/service_manager.py, xforwarder.sh, web/index.html, README.md, tests/test_ui_and_api_edge_cases.py, and documented Experience 030"
+    "Added 6 failover decision policies (balanced, outage_only, threshold, sticky_primary, best_quality, zero_loss) with strict validation, NaN/Inf guards, and self-healing normalization in core/route_quality.py",
+    "Isolated per-rule classify_status() and policy evaluation in core/engine.py so rules sharing a destination IP never collide across differing policies",
+    "Exposed default_failover_policy/default_failover_params in /api/settings, per-rule failover_policy/failover_params in CRUD/Bulk Edit/Export, and OpenAPI 3.0.3 schemas",
+    "Built web/js/modules/failover_policies.js + Settings card + Rule Modal + Bulk Edit + live EN/FA policy descriptions & comparison guide",
+    "Bumped SemVer MINOR to v1.17.0 across core/service_manager.py, xforwarder.sh, web/index.html, README.md, tests/test_ui_and_api_edge_cases.py and verified all unit tests via verify-all.py"
   ],
   "next_steps": [],
-  "notes": "Verified via .agents/scripts/verify-all.py, updated graphify-out, and tested live on Iran 79.175.189.52 and Kharej 206.71.158.25 (esp20 & esp21 both 0% loss)."
+  "notes": "Verified via .agents/scripts/verify-all.py and updated graphify-out."
 }

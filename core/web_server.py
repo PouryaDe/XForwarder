@@ -271,15 +271,16 @@ def _rule_matches_target_id(rule: Dict[str, Any], target_id: str) -> bool:
 try:
     from engine import XForwarderEngine
     migrate_config = XForwarderEngine.migrate_and_normalize_config
-    from route_quality import pick_best_now
+    from route_quality import pick_best_now, DEFAULT_FAILOVER_PARAMS, validate_failover_policy_config
 except ImportError:
     try:
         from core.engine import XForwarderEngine
         migrate_config = XForwarderEngine.migrate_and_normalize_config
-        from core.route_quality import pick_best_now
+        from core.route_quality import pick_best_now, DEFAULT_FAILOVER_PARAMS, validate_failover_policy_config
     except ImportError:
         migrate_config = migrate_and_normalize_config
         pick_best_now = None
+        from core.route_quality import DEFAULT_FAILOVER_PARAMS, validate_failover_policy_config
 
 
 GLOBAL_SETTINGS_KEYS = (
@@ -304,6 +305,8 @@ GLOBAL_SETTINGS_KEYS = (
     "target_probe_interval_seconds",
     "fast_liveness_interval_seconds",
     "max_primary_latency_ms",
+    "default_failover_policy",
+    "default_failover_params",
 )
 
 
@@ -1432,6 +1435,26 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 cfg[k] = iface_val or "auto"
             elif k == "fast_failover_enabled":
                 cfg[k] = bool(v)
+            elif k == "default_failover_policy":
+                ok_fp, err_fp, clean_fp, _ = validate_failover_policy_config(v, None, allow_inherit=False)
+                if not ok_fp:
+                    self.send_json({"ok": False, "error": err_fp}, 400)
+                    return
+                cfg[k] = clean_fp
+            elif k == "default_failover_params":
+                if not isinstance(v, dict):
+                    self.send_json({"ok": False, "error": "default_failover_params must be a JSON object"}, 400)
+                    return
+                eff_pol = body.get("default_failover_policy", cfg.get("default_failover_policy", "balanced"))
+                ok_fp, err_fp, _, clean_fparams = validate_failover_policy_config(eff_pol, v, allow_inherit=False)
+                if not ok_fp:
+                    self.send_json({"ok": False, "error": err_fp}, 400)
+                    return
+                merged_gp = dict(DEFAULT_FAILOVER_PARAMS)
+                if isinstance(cfg.get("default_failover_params"), dict):
+                    merged_gp.update(cfg["default_failover_params"])
+                merged_gp.update(clean_fparams)
+                cfg[k] = merged_gp
             else:
                 if isinstance(v, bool):
                     self.send_json({"ok": False, "error": f"Setting '{k}' must be numeric"}, 400)
@@ -1441,6 +1464,15 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 except (ValueError, TypeError):
                     self.send_json({"ok": False, "error": f"Setting '{k}' must be numeric"}, 400)
                     return
+        # Final cross-check when default_failover_policy changed to threshold with existing params
+        ok_cross, err_cross, _, _ = validate_failover_policy_config(
+            cfg.get("default_failover_policy", "balanced"),
+            cfg.get("default_failover_params"),
+            allow_inherit=False,
+        )
+        if not ok_cross:
+            self.send_json({"ok": False, "error": err_cross}, 400)
+            return
         cfg, _ = migrate_and_normalize_config(cfg)
         if save_config(cfg):
             notify_engine_wakeup()
