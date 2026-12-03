@@ -715,13 +715,15 @@ function _findTunnelFallbackLoss(probeIpKey) {
     return disabledFallback;
 }
 
-function _renderTunnelLossBadge(t, isUp) {
+function _renderTunnelLossBadge(t, isUp, useRecent = false) {
     if (!isUp) return "";
     const probeIpKey = String(t.target_to_ping || t.peer_ip || "").split("/")[0].trim().replace(/^\[|\]$/g, "").toLowerCase();
     if (!probeIpKey) return "";
 
     const lossInfo = (lastLatestLoss && lastLatestLoss[probeIpKey]) ? lastLatestLoss[probeIpKey] : null;
-    let fallbackLoss = _findTunnelFallbackLoss(probeIpKey);
+    let fallbackLoss = (useRecent || (lossInfo && lossInfo.tested_ago_str === "just now"))
+        ? null
+        : _findTunnelFallbackLoss(probeIpKey);
     if (!lossInfo && fallbackLoss === null && !t.reachable && t.target_to_ping) {
         fallbackLoss = 100;
     }
@@ -854,7 +856,7 @@ export function renderNetworkTopology(network) {
                 const peerIpClean = String(effTun.peer_ip || "").split("/")[0].trim();
                 const remoteIpClean = String(effTun.remote_ip || "").trim();
                 const remoteLabelClean = String(effTun.remote_label || "").trim();
-                const tunnelLossBadge = _renderTunnelLossBadge(effTun, isUp);
+                const tunnelLossBadge = _renderTunnelLossBadge(effTun, isUp, useRecent);
                 const copySvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
                 const testBtnTitle = canTest
                     ? t("overview.tunnel_test_title", { iface: tName, target: pingTargetClean }, `Test Ping & Packet Loss (${tName} -> ${pingTargetClean})`)

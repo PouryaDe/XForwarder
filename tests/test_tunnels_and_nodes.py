@@ -2251,6 +2251,11 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         self.assertIn("if rx: rx.close()", tm_src)
         self.assertIn("for s in socks: s.close()", tm_src)
 
+        # Overview topology Test prioritizes fresh manual 50-probe result over stale rolling probe_loss
+        stats_js = (repo / "web" / "js" / "modules" / "stats.js").read_text(encoding="utf-8")
+        self.assertIn("function _renderTunnelLossBadge(t, isUp, useRecent = false)", stats_js)
+        self.assertIn('_renderTunnelLossBadge(effTun, isUp, useRecent)', stats_js)
+
 
 if __name__ == "__main__":
     unittest.main()
