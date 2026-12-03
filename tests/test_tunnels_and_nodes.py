@@ -2248,7 +2248,7 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         self.assertEqual(paired[0]["local_port"], 4502)
         self.assertEqual(paired[0]["remote_port"], 45140)
 
-        # Socket safety & 20-round 1.1KB probe + stateless nftables portmap + UI auth modal cleanup
+        # Socket safety & 25-round 1.1KB probe + stateless nftables portmap + UI auth modal cleanup
         tm_src = (repo / "core" / "tunnel_manager.py").read_text(encoding="utf-8")
         esp_sh = (repo / "tunnels" / "ESP-Direct" / "esp-tunnel.sh").read_text(encoding="utf-8")
         base_css = (repo / "web" / "css" / "base.css").read_text(encoding="utf-8")
@@ -2258,7 +2258,8 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         self.assertIn("if rx: rx.close()", tm_src)
         self.assertIn("for s in socks: s.close()", tm_src)
         self.assertIn("b'p'*1100", tm_src)
-        self.assertIn("for rnd in range(25):", tm_src)
+        self.assertIn("_ECMP_PROBE_ROUNDS = 25", tm_src)
+        self.assertIn("for rnd in range({_ECMP_PROBE_ROUNDS}):", tm_src)
         self.assertIn("xfwd_esp_pmap_", esp_sh)
         self.assertIn("udp checksum 0 notrack udp dport set", esp_sh)
         self.assertIn("RESOLVED_SWAN_LOCAL_PORT", esp_sh)
@@ -2271,6 +2272,81 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         stats_js = (repo / "web" / "js" / "modules" / "stats.js").read_text(encoding="utf-8")
         self.assertIn("function _renderTunnelLossBadge(t, isUp, useRecent = false)", stats_js)
         self.assertIn('_renderTunnelLossBadge(effTun, isUp, useRecent)', stats_js)
+
+    def test_esp_pmap_probe_ranking_and_login_modal_guard(self):
+        """Verifies ECMP probe scoring/error handling, nftables pmap invariants, and login modal guard."""
+        from pathlib import Path
+        from unittest.mock import patch
+        from core import tunnel_manager
+
+        repo = Path(__file__).resolve().parent.parent
+        base_cfg = {
+            "protocol": "esp_direct",
+            "iran_node_id": "primary",
+            "kharej_node_id": "kh-1",
+            "tunnel_id": 20,
+            "iran_public_ip": "198.51.100.1",
+            "kharej_public_ip": "203.0.113.2",
+            "subnet_prefix": "10.87.20",
+            "mtu": 1400,
+            "port": 4501,
+            "encap": "yes",
+            "local_port": 4502,
+            "psk": "c" * 64,
+        }
+
+        # 1. Probe picks 25/25 port over lower-RTT lossy port, formats /25, and excludes sibling ports
+        probe_payload = json.dumps({
+            "45240": {"rx": 25, "avg": 90.2},
+            "45141": {"rx": 20, "avg": 85.0},
+            "45142": {"rx": 25, "avg": 88.7},
+            "45220": {"rx": 999, "avg": float("nan")},
+        })
+        def fake_probe_cmd(nid, cmd, timeout=12.0, **kwargs):
+            if nid == "primary":
+                return {"ok": True, "returncode": 0, "stdout": probe_payload + "\n", "stderr": ""}
+            return {"ok": True, "returncode": 0, "stdout": "", "stderr": ""}
+
+        with patch(
+            "core.tunnel_manager.discover_node_tunnels",
+            return_value={
+                "ok": True,
+                "tunnels": [{"id": 21, "protocol": "esp_direct", "status": "active", "encap": "no", "port": 4501}],
+            },
+        ), patch("core.tunnel_manager.run_node_command", side_effect=fake_probe_cmd):
+            picked, note = tunnel_manager._probe_clean_esp_remote_port("primary", "kh-1", 20, base_cfg)
+        self.assertEqual(picked, 45142)
+        self.assertIn("25/25 1.1KB replies", note)
+
+        # 2. Malformed JSON / probe failure falls back safely to deterministic port
+        with patch("core.tunnel_manager.discover_node_tunnels", return_value={"ok": False, "tunnels": []}), \
+             patch("core.tunnel_manager.run_node_command", return_value={"ok": True, "returncode": 0, "stdout": "not-json\n"}):
+            fallback_port, fb_note = tunnel_manager._probe_clean_esp_remote_port(
+                "primary", "kh-1", 20, base_cfg, port_prober=lambda *a, **kw: 99999
+            )
+        self.assertEqual(fallback_port, 45240)
+        self.assertIn("deterministic Kharej port", fb_note)
+
+        # 3. esp-tunnel.sh emits full checksum-safe prerouting/output/postrouting pmap and conntrack cleanup
+        esp_sh = (repo / "tunnels" / "ESP-Direct" / "esp-tunnel.sh").read_text(encoding="utf-8")
+        self.assertIn("type filter hook output priority -305; policy accept;", esp_sh)
+        self.assertIn(r"udp checksum 0 udp sport set \${LOCAL_PORT} udp checksum set 0", esp_sh)
+        self.assertIn(r'conntrack -D -s "\${REMOTE_REAL}" -p udp', esp_sh)
+        self.assertIn(r'nft delete table ip "xfwd_esp_pmap_\${TUNNEL_ID}"', esp_sh)
+        self.assertIn('nft delete table ip "xfwd_esp_pmap_${id}"', esp_sh)
+
+        # 4. Web UI auth expiration closes modals, stops action & wizard pollers, and keeps grid login
+        app_js = (repo / "web" / "app.js").read_text(encoding="utf-8")
+        auth_js = (repo / "web" / "js" / "modules" / "auth.js").read_text(encoding="utf-8")
+        api_js = (repo / "web" / "js" / "modules" / "api.js").read_text(encoding="utf-8")
+        tun_js = (repo / "web" / "js" / "modules" / "tunnels.js").read_text(encoding="utf-8")
+        self.assertIn('window.addEventListener("xfwd:auth-expired", stopAuthenticatedSession)', app_js)
+        self.assertIn("res.status >= 500 && attempt === 0 && hadSession", auth_js)
+        self.assertIn('new CustomEvent("xfwd:auth-expired")', auth_js)
+        self.assertIn('new CustomEvent("xfwd:auth-expired")', api_js)
+        self.assertIn('window.addEventListener("xfwd:auth-expired"', tun_js)
+        self.assertIn('return { authExpired: true };', tun_js)
+        self.assertIn('if (res.status === 401 || !document.documentElement.classList.contains("pre-auth"))', tun_js)
 
 
 if __name__ == "__main__":

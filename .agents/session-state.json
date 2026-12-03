@@ -1,15 +1,15 @@
 {
-  "last_updated": "2026-12-03T01:42:00+03:30",
-  "active_task": "Asymmetric ESP ECMP Ports, Tunnel Rebuild UI/Engine & Install Tuning Parity (v1.16.0)",
+  "last_updated": "2026-12-03T12:41:00+03:30",
+  "active_task": "Stateless ESP NAT-T Portmap Isolation, 25x ECMP Probe & UI Login Modal Guard (v1.16.1)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Added asymmetric ECMP port support (--local-port/--remote-port) to esp-tunnel.sh v1.1.7 while keeping encap=no (Raw ESP Proto 50) as the default",
-    "Added ~1.5s ECMP UDP port prober (_probe_clean_esp_remote_port) in tunnel_manager.py with active Kharej sibling port preservation and deterministic fallback",
-    "Replaced Optimize button on tunnel cards and topology canvas inspector with Rebuild (بازسازی) modal supporting encap/MTU/port selection and two-sided atomic recreate",
-    "Ensured kernel/NIC/RPS/offload optimizations (apply_live_nic_tuning) execute automatically during both tunnel install and rebuild across ESP-Direct, GRE-FOU, and IPIP-FOU",
-    "Bumped SemVer to v1.16.0, added edge-case unit tests, verified all 458 tests via verify-all.py, and updated graphify-out"
+    "Kept strongSwan charon unified on 4501/4502 across multi-panel shared Kharej servers using isolated stateless nftables table ip xfwd_esp_pmap_<id>",
+    "Preserved zero UDP checksums on Linux XFRM ESP-in-UDP packets via udp checksum 0 ... udp checksum set 0 + output notrack + scoped conntrack -D cleanup (eliminating UdpInCsumErrors)",
+    "Upgraded _probe_clean_esp_remote_port to 25-round 1.1KB UDP ECMP probing with latency+jitter scoring and deterministic non-finite/JSON fallbacks",
+    "Added UI auth/modal guards (html:not(.pre-auth) .modal-backdrop CSS rule, xfwd:auth-expired poller cancellation, grid login display fix, and checkSession retry)",
+    "Bumped SemVer PATCH to v1.16.1 across core/service_manager.py, xforwarder.sh, web/index.html, README.md, tests/test_ui_and_api_edge_cases.py, and documented Experience 030"
   ],
   "next_steps": [],
-  "notes": "Verified full pipeline via .agents/scripts/verify-all.py and committed/pushed clean workspace."
+  "notes": "Verified via .agents/scripts/verify-all.py, updated graphify-out, and tested live on Iran 79.175.189.52 and Kharej 206.71.158.25 (esp20 & esp21 both 0% loss)."
 }

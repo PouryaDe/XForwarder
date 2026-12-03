@@ -144,6 +144,11 @@ export async function checkSession() {
             if (res.status === 401 || res.status === 403) {
                 break;
             }
+            if (res.status >= 500 && attempt === 0 && hadSession) {
+                await new Promise(r => setTimeout(r, 600));
+                continue;
+            }
+            break;
         } catch (err) {
             if (attempt === 0 && hadSession) {
                 await new Promise(r => setTimeout(r, 600));

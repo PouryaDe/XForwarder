@@ -1363,7 +1363,13 @@ async function pollTunnelActionJob(jobId) {
     const deadline = Date.now() + 150000;
     while (Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 500));
+        if (!document.documentElement.classList.contains("pre-auth")) {
+            return { authExpired: true };
+        }
         const res = await fetch(`${API_BASE}/tunnels/jobs/${encodeURIComponent(jobId)}`);
+        if (res.status === 401 || !document.documentElement.classList.contains("pre-auth")) {
+            return { authExpired: true };
+        }
         const data = await parseJsonSafe(res);
         if (!res.ok || !data.ok || !data.job) {
             throw new Error(data.error || "Failed to read tunnel action status");
@@ -1423,6 +1429,7 @@ export async function triggerTunnelAction(idx, action) {
         let actionResult = data;
         if (res.status === 202 && data.job_id) {
             const job = await pollTunnelActionJob(data.job_id);
+            if (job?.authExpired) return;
             actionResult = job?.result || {};
         }
         succeeded = true;

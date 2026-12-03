@@ -7,6 +7,7 @@ automatic rollback, manages lifecycle actions, and runs ICMP/PMTU diagnostics.
 
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -71,6 +72,7 @@ _STAGE_FETCH_LOCK = threading.Lock()
 _JOBS_LOCK = threading.Lock()
 _JOBS: Dict[str, Dict[str, Any]] = {}
 _MAX_JOBS = 30
+_ECMP_PROBE_ROUNDS = 25
 
 
 def get_tunnels_file_path(path_override: Optional[str] = None) -> str:
@@ -765,8 +767,9 @@ def _probe_clean_esp_remote_port(
 ) -> Tuple[int, Optional[str]]:
     """
     Selects a clean Kharej UDP port for ESP-in-UDP asymmetric ECMP bypass.
-    Keeps active Kharej strongSwan sibling NAT-T ports intact when present, otherwise
-    runs a ~1.5s probe across high candidate ports (falling back to 45100+tid).
+    Excludes active sibling ports via `used_ports` (charon remains unified on
+    4501/4502 via per-tunnel xfwd_esp_pmap_<id>) and runs a 25-round 1.1KB probe
+    scoring packet delivery and latency+jitter spread (falling back to 45100+tid).
     """
     default_port = (45100 + tid) if (45100 + tid) <= 65535 else 45200
     iran_lp = int(cfg.get("local_port") or 4502)
@@ -864,7 +867,7 @@ def _probe_clean_esp_remote_port(
         " rx=socket.socket(socket.AF_INET,socket.SOCK_RAW,socket.IPPROTO_UDP); rx.setblocking(False)\n"
         " sent={}; stats={p:[0,0.0,9999.0,0.0] for p in ports}\n"
         " sip=socket.inet_aton(src); dip=socket.inet_aton(dst); pad=b'p'*1100\n"
-        " for rnd in range(25):\n"
+        f" for rnd in range({_ECMP_PROBE_ROUNDS}):\n"
         "  for dp in ports:\n"
         "   tok=f'{nonce}:{dp}:{rnd}'.encode(); pay=b'\\xde\\xad\\xbe\\xefXFWD_ECMP:'+tok+b':'+pad\n"
         "   ulen=8+len(pay); uh=struct.pack('!HHHH',sport,dp,ulen,0)\n"
@@ -885,7 +888,7 @@ def _probe_clean_esp_remote_port(
         "     if rd==sport and rs in stats and f'XFWD_PONG:{nonce}:{rs}'.encode() in body:\n"
         "      t0=sent.pop((rs,rnd),None)\n"
         "      if t0 is None:\n"
-        "       for kr in range(25):\n"
+        f"       for kr in range({_ECMP_PROBE_ROUNDS}):\n"
         "        if (rs,kr) in sent: t0=sent.pop((rs,kr)); break\n"
         "      if t0 is not None:\n"
         "       rtt=(time.monotonic()-t0)*1000.0; st=stats[rs]\n"
@@ -903,7 +906,7 @@ def _probe_clean_esp_remote_port(
         "   if len(raw)<ihl+8: continue\n"
         "   rs,rd=struct.unpack('!HH',raw[ihl:ihl+4]); body=raw[ihl+8:]\n"
         "   if rd==sport and rs in stats and f'XFWD_PONG:{nonce}:{rs}'.encode() in body:\n"
-        "    for kr in range(25):\n"
+        f"    for kr in range({_ECMP_PROBE_ROUNDS}):\n"
         "     if (rs,kr) in sent:\n"
         "      rtt=(time.monotonic()-sent.pop((rs,kr)))*1000.0; st=stats[rs]\n"
         "      st[0]+=1; st[1]+=rtt; st[2]=min(st[2],rtt); st[3]=max(st[3],rtt); break\n"
@@ -929,8 +932,9 @@ def _probe_clean_esp_remote_port(
                 ranked: List[Tuple[int, float, int]] = []
                 for p in probe_ports:
                     st = data.get(str(p)) or {}
-                    rx = int(st.get("rx", 0) or 0)
-                    avg = float(st.get("avg", 9999.0) or 9999.0)
+                    rx = min(_ECMP_PROBE_ROUNDS, max(0, int(st.get("rx", 0) or 0)))
+                    raw_avg = float(st.get("avg", 9999.0) or 9999.0)
+                    avg = raw_avg if math.isfinite(raw_avg) and raw_avg >= 0.0 else 9999.0
                     if rx > 0:
                         ranked.append((-rx, avg, p))
                 if ranked:
@@ -939,7 +943,7 @@ def _probe_clean_esp_remote_port(
                     best_avg = ranked[0][1]
                     best_port = ranked[0][2]
                     return best_port, (
-                        f"ECMP probe selected Kharej UDP port {best_port} ({best_rx}/20 1.1KB replies, {best_avg:.1f} ms avg)."
+                        f"ECMP probe selected Kharej UDP port {best_port} ({best_rx}/{_ECMP_PROBE_ROUNDS} 1.1KB replies, {best_avg:.1f} ms score)."
                     )
         except Exception:
             pass

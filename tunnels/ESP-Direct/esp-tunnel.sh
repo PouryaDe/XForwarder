@@ -1004,10 +1004,13 @@ if command -v tc &>/dev/null; then
     tc qdisc replace dev "\${TUN_IF}" root noqueue 2>/dev/null || true
 fi
 
-# Stateless nftables UDP wire port rewrite so asymmetric ECMP ports share charon's global port_nat_t
+# Stateless nftables UDP wire port rewrite so asymmetric ECMP ports share charon's global port_nat_t.
+# Linux XFRM ESP-in-UDP sets UDP checksum=0; stateless nft payload rewrites otherwise turn 0x0000
+# into a non-zero corrupted checksum unless matched first and explicitly reset to 0.
+# output notrack avoids pre-existing conntrack tuples on charon's fixed port shadowing postrouting.
 PMAP_TABLE="xfwd_esp_pmap_\${TUNNEL_ID}"
 if command -v nft &>/dev/null; then
-    if [ "\${ENCAP_MODE}" = "yes" ] && [ -n "\${CHARON_NAT_T:-}" ] && [ "\${LOCAL_PORT}" != "\${CHARON_NAT_T}" ]; then
+    if [ "\${ENCAP_MODE}" = "yes" ] && [[ "\${CHARON_NAT_T:-}" =~ ^[0-9]+$ ]] && [[ "\${LOCAL_PORT:-}" =~ ^[0-9]+$ ]] && [[ "\${REMOTE_PORT:-}" =~ ^[0-9]+$ ]] && [[ "\${REMOTE_REAL:-}" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && [ "\${LOCAL_PORT}" != "\${CHARON_NAT_T}" ]; then
         nft -f - <<PMAP
 table ip \${PMAP_TABLE}
 delete table ip \${PMAP_TABLE}
@@ -1028,6 +1031,10 @@ table ip \${PMAP_TABLE} {
     }
 }
 PMAP
+        if command -v conntrack &>/dev/null; then
+            conntrack -D -s "\${REMOTE_REAL}" -p udp >/dev/null 2>&1 || true
+            conntrack -D -d "\${REMOTE_REAL}" -p udp >/dev/null 2>&1 || true
+        fi
     else
         nft delete table ip "\${PMAP_TABLE}" 2>/dev/null || true
     fi
