@@ -2155,6 +2155,18 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertEqual(stat_tcp["packet_loss"], 100.0)
             self.assertEqual(stat_tcp["reason"], "TCP port 1000 connection failed: Connection refused")
 
+            # 4. Traffic blackhole on 'both' 3rd-hop DSR Direct still triggers failure and preserves bh_reason
+            eng_bh = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            mock_tc_bh = MagicMock()
+            mock_tc_bh.check_traffic_blackhole.return_value = (True, "Traffic blackhole on port 1000: 30000 bytes RX, 0 bytes TX across 2 cycles")
+            eng_bh._traffic_collector = mock_tc_bh
+            with patch.object(eng_bh, "_validate_probe_route", return_value=(True, None, "")):
+                eng_bh.evaluate_rule(eng_bh.config["rules"][0], probe_cache=probe_cache)
+            stat_bh = eng_bh.runtime_state["rules_state"]["rule-1000"]["dest_stats"]["prio_1"]
+            self.assertEqual(stat_bh["status"], "failed")
+            self.assertEqual(stat_bh["packet_loss"], 100.0)
+            self.assertIn("Traffic blackhole on port 1000", stat_bh["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()
