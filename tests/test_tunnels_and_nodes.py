@@ -3351,6 +3351,25 @@ class TestUdpRotateProtocol(unittest.TestCase):
         canvas_js = (root / "web" / "js" / "modules" / "tunnels_canvas.js").read_text(encoding="utf-8")
         self.assertIn("⇄ Reverse", canvas_js)
 
+        # Invalid direction on esp_direct must be rejected
+        ok_bad, err_bad, _ = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "esp_direct",
+            "iran_node_id": "primary",
+            "kharej_node_id": "node-1",
+            "iran_public_ip": "198.51.100.10",
+            "kharej_public_ip": "203.0.113.20",
+            "tunnel_id": 27,
+            "direction": "sideways",
+            "psk": "a" * 64,
+        })
+        self.assertFalse(ok_bad)
+        self.assertIn("direction", err_bad)
+
+        # Overview _discover_tunnel_directions edge cases (un-IP'd iface skipped, empty input safe)
+        from core import system_info
+        self.assertEqual(system_info._discover_tunnel_directions([], {}), {})
+        self.assertIn("Invalid --direction", esp_sh)
+
 
 if __name__ == "__main__":
     unittest.main()

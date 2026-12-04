@@ -1530,6 +1530,7 @@ setup_role() {
 
     TUNNEL_ID="$tid"
     ROLE="$role"
+    DIRECTION="$direction"
     TUN_IF="$tun_if"
     IF_WAN="$if_wan"
     LOCAL_REAL="$local_real"
@@ -1968,8 +1969,17 @@ upgrade_single_tunnel() {
 
     local role tun_if if_wan local_real remote_real local_tun remote_tun
     local tun_mtu if_id reqid dsr_mode encap_mode old_encap ike_port local_port remote_port nat_t_port
-    local client_port backend_port route_table rule_prio route_mark
+    local client_port backend_port route_table rule_prio route_mark direction
     role=$(extract_up_var "ROLE" "$up_f")
+    direction=$(extract_up_var "DIRECTION" "$up_f")
+    if [ "$direction" != "direct" ] && [ "$direction" != "reverse" ] && [ -f "$swan_f" ]; then
+        local _sa
+        _sa=$(grep -E '^[[:space:]]*start_action[[:space:]]*=' "$swan_f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
+        if { [ "$role" = "iran" ] && [ "$_sa" = "none" ]; } || { [ "$role" = "kharej" ] && [ "$_sa" = "start" ]; }; then
+            direction="reverse"
+        fi
+    fi
+    [ "$direction" = "reverse" ] || direction="direct"
     tun_if=$(extract_up_var "TUN_IF" "$up_f")
     if_wan=$(extract_up_var "IF_WAN" "$up_f")
     local_real=$(extract_up_var "LOCAL_REAL" "$up_f")
@@ -2102,6 +2112,7 @@ upgrade_single_tunnel() {
 
     TUNNEL_ID="$tid"
     ROLE="$role"
+    DIRECTION="$direction"
     TUN_IF="$tun_if"
     IF_WAN="$if_wan"
     LOCAL_REAL="$local_real"
@@ -2126,7 +2137,7 @@ upgrade_single_tunnel() {
     local force_ike_port=0
     [ -n "${CLI_UPGRADE_IKE_PORT:-}" ] && force_ike_port=1
     ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port" "$nat_t_port"
-    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port" "$swan_local_port" "$swan_remote_port"
+    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port" "$swan_local_port" "$swan_remote_port" "$direction"
     generate_esp_up "$up_f"
     generate_esp_down "$down_f"
     generate_watchdog "$wd_f"
@@ -2383,7 +2394,11 @@ cli_esp_install() {
     local custom_sub="$6" tun_mtu="$7" psk_val="$8" if_wan="$9"
     local client_port="${10:-1036}" backend_port="${11:-24443}" encap_mode="${12:-no}" ike_port="${13:-${DEFAULT_IKE_PORT}}"
     local local_port_arg="${14:-}" remote_port_arg="${15:-}" direction="${16:-direct}"
-    [ "$direction" = "reverse" ] || direction="direct"
+    [ -z "$direction" ] && direction="direct"
+    if [ "$direction" != "direct" ] && [ "$direction" != "reverse" ]; then
+        msg_err "Invalid --direction '${direction}'. Must be 'direct' or 'reverse'."
+        return 1
+    fi
 
     [[ "$tid" =~ ^[0-9]+$ ]] && [ "$tid" -ge 1 ] && [ "$tid" -le 254 ] || { msg_err "Invalid Tunnel ID: ${tid}"; return 1; }
     [ "$role" = "iran" ] || [ "$role" = "kharej" ] || { msg_err "Invalid role: ${role}"; return 1; }

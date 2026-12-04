@@ -675,8 +675,11 @@ def _discover_tunnel_directions(
                 continue
             m_mode = re.search(r"--mode\s+(server|client)\b", txt)
             if m_mode:
+                local_ip = local_ips_by_name.get(ifname, "")
+                if not local_ip or not (local_ip.endswith(".1") or local_ip.endswith(".2")):
+                    continue
                 mode = m_mode.group(1).lower()
-                is_iran = local_ips_by_name.get(ifname, "").endswith(".1")
+                is_iran = local_ip.endswith(".1")
                 directions[ifname] = "reverse" if ((is_iran and mode == "server") or (not is_iran and mode == "client")) else "direct"
     return directions
 

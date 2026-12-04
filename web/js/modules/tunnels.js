@@ -1045,6 +1045,7 @@ export function openCreateTunnelModal(opts = {}) {
     document.getElementById("wizErrorBox").style.display = "none";
     document.getElementById("wizLabel").value = "";
     const resetVals = {
+        wizDirection: "direct",
         wizLocalSpoof: "",
         wizRemoteSpoof: "",
         wizStreamTtl: "0",
