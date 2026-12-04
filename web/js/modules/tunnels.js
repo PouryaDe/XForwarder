@@ -572,13 +572,15 @@ function renderTunnelsGrid(tunnelEntries = getTunnelEntriesSorted()) {
         if (tun.protocol === "esp_direct") {
             const lp = tun.local_port || ir?.local_port;
             const rp = tun.remote_port || ir?.remote_port;
-            portBadge = tun.encap === "yes"
+            const dirMode = (tun.direction || ir?.direction || "direct").toLowerCase();
+            const baseEsp = tun.encap === "yes"
                 ? (lp && rp ? `ESP-UDP ${lp}↔${rp}` : "ESP-UDP")
                 : "ESP · Proto 50";
+            portBadge = `${baseEsp} · ${dirMode === "reverse" ? "Reverse" : "Direct"}`;
         } else if (tun.protocol === "udp_rotate") {
             const udpTags = [portBadge];
             const dirMode = (tun.direction || ir?.direction || "direct").toLowerCase();
-            if (dirMode === "reverse") udpTags.push("Reverse");
+            udpTags.push(dirMode === "reverse" ? "Reverse" : "Direct");
             const obfsMode = tun.obfs || ir?.obfs || "xor";
             const rotMs = parseInt(tun.rotate_ms ?? ir?.rotate_ms ?? "1500", 10);
             if (obfsMode === "xor") udpTags.push("XOR");
@@ -592,7 +594,7 @@ function renderTunnelsGrid(tunnelEntries = getTunnelEntriesSorted()) {
         } else if (tun.protocol === "tcp_tun") {
             const tcpTags = [portBadge];
             const dirMode = (tun.direction || ir?.direction || "direct").toLowerCase();
-            if (dirMode === "reverse") tcpTags.push("Reverse");
+            tcpTags.push(dirMode === "reverse" ? "Reverse" : "Direct");
             const obfsMode = tun.obfs || ir?.obfs || "none";
             const ttlSec = parseInt(tun.stream_ttl ?? ir?.stream_ttl ?? "0", 10);
             if (obfsMode === "xor") tcpTags.push("XOR");
@@ -1083,7 +1085,7 @@ export function selectWizardProtocol(proto) {
     document.getElementById("wizPortGroup").style.display = isEsp ? "none" : "block";
     document.getElementById("wizGreKeyGroup").style.display = isGre ? "block" : "none";
     const wizDirEl = document.getElementById("wizDirectionGroup");
-    if (wizDirEl) wizDirEl.style.display = (isTcp || isUdpRot) ? "block" : "none";
+    if (wizDirEl) wizDirEl.style.display = (isEsp || isTcp || isUdpRot) ? "block" : "none";
     document.getElementById("wizSpoofGroup").style.display = isSpoofable ? "block" : "none";
     document.getElementById("wizEspEncapGroup").style.display = isEsp ? "block" : "none";
     document.getElementById("wizEspModeGroup").style.display = isEsp ? "block" : "none";
@@ -1418,7 +1420,7 @@ export function openRebuildTunnelModal(idx) {
     const isUdpRot = tun.protocol === "udp_rotate";
     const isSpoofable = tun.protocol === "gre_fou" || tun.protocol === "ipip_fou" || isTcp || isUdpRot;
     const rebDirEl = document.getElementById("rebDirectionGroup");
-    if (rebDirEl) rebDirEl.style.display = (isTcp || isUdpRot) ? "block" : "none";
+    if (rebDirEl) rebDirEl.style.display = (isEsp || isTcp || isUdpRot) ? "block" : "none";
     const rebDirSel = document.getElementById("rebDirection");
     if (rebDirSel) rebDirSel.value = (tun.direction || ir?.direction || "direct").toLowerCase();
 
@@ -1524,7 +1526,7 @@ async function handleRebuildTunnelSubmit(e) {
         payload.local_spoof = (document.getElementById("rebLocalSpoof")?.value || "").trim();
         payload.remote_spoof = (document.getElementById("rebRemoteSpoof")?.value || "").trim();
     }
-    if (tun.protocol === "tcp_tun" || tun.protocol === "udp_rotate") {
+    if (tun.protocol === "esp_direct" || tun.protocol === "tcp_tun" || tun.protocol === "udp_rotate") {
         payload.direction = document.getElementById("rebDirection")?.value || "direct";
     }
     if (tun.protocol === "tcp_tun") {

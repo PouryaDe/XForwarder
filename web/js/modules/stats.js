@@ -873,6 +873,7 @@ export function renderNetworkTopology(network) {
                             <div class="tunnel-title-row">
                                 <span class="tunnel-name">${escapeHtml(effTun.name)}</span>
                                 <span class="tunnel-type-tag">${escapeHtml(effTun.type)}</span>
+                                ${effTun.direction ? `<span class="tunnel-dir-tag ${effTun.direction === 'reverse' ? 'dir-reverse' : 'dir-direct'}">${effTun.direction === 'reverse' ? '⇄ Reverse' : '→ Direct'}</span>` : ""}
                             </div>
                             <span class="tunnel-status-pill ${isUp ? 'pill-online' : 'pill-offline'}"><span class="pill-dot"></span><span>${escapeHtml(effTun.state)}</span></span>
                         </div>

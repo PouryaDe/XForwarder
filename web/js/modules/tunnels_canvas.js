@@ -90,7 +90,7 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
         const obfs = String(tun?.obfs || ir?.obfs || kh?.obfs || "xor").toLowerCase();
         const dirMode = String(tun?.direction || ir?.direction || kh?.direction || "direct").toLowerCase();
         if (port) chips.push({ text: `UDP :${port}`, tone: "accent" });
-        if (dirMode === "reverse") chips.push({ text: "Reverse", tone: "accent" });
+        chips.push({ text: dirMode === "reverse" ? "⇄ Reverse" : "→ Direct", tone: dirMode === "reverse" ? "accent" : "neutral" });
         chips.push({ text: `Rot ${Math.round(rotBytes / 1024)}KB/${rotPkts}p`, tone: "neutral" });
         if (raceSmall >= 2) chips.push({ text: "Race x2", tone: "neutral" });
         if (obfs === "xor") chips.push({ text: "XOR", tone: "neutral" });
@@ -112,7 +112,7 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
         const dirMode = String(tun?.direction || ir?.direction || kh?.direction || "direct").toLowerCase();
 
         if (port) chips.push({ text: `TCP :${port}`, tone: "accent" });
-        if (dirMode === "reverse") chips.push({ text: "Reverse", tone: "accent" });
+        chips.push({ text: dirMode === "reverse" ? "⇄ Reverse" : "→ Direct", tone: dirMode === "reverse" ? "accent" : "neutral" });
         chips.push({ text: `${streams} ${t("tunnels.spec_streams_short", {}, "Streams")} · ${race}/${raceSmall}`, tone: "neutral" });
         if (obfs === "xor") chips.push({ text: "XOR", tone: "neutral" });
         if (streamTtl > 0) chips.push({ text: `TTL ${streamTtl}s`, tone: "neutral" });
@@ -149,16 +149,19 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
         const remotePort = tun?.remote_port || ir?.remote_port || kh?.local_port || port;
         const dsrMode = String(tun?.mode || ir?.mode || kh?.mode || "xforwarder");
         const ifId = tun?.if_id || ir?.if_id || kh?.if_id || "";
+        const dirMode = String(tun?.direction || ir?.direction || kh?.direction || "direct").toLowerCase();
 
         if (encap === "yes") {
             chips.push({ text: localPort && remotePort ? `ESP-UDP ${localPort}↔${remotePort}` : "ESP-UDP", tone: "accent" });
         } else {
             chips.push({ text: "Raw ESP · Proto 50", tone: "accent" });
         }
+        chips.push({ text: dirMode === "reverse" ? "⇄ Reverse" : "→ Direct", tone: dirMode === "reverse" ? "accent" : "neutral" });
         if (port) chips.push({ text: `IKE :${port}`, tone: "neutral" });
         chips.push({ text: dsrMode === "standalone" ? "Standalone DSR" : "XForwarder DSR", tone: "neutral" });
 
         specs.push(
+            { key: "direction", label: t("tunnels.wiz_direction", {}, "Connection Direction"), value: dirMode === "reverse" ? "Reverse (Kharej → Iran)" : "Direct (Iran → Kharej)", mono: false },
             {
                 key: "encap",
                 label: t("tunnels.wiz_esp_encap", {}, "ESP Transport Encapsulation"),
@@ -642,6 +645,8 @@ function renderTunnelCanvasNode(item, enteringTunnelKeys = null) {
     const specModel = buildTunnelSpecModel(tun);
     const metaParts = [specModel.chips[0]?.text || `MTU ${tun.mtu || "--"}`];
     if (specModel.chips[1]?.text) metaParts.push(specModel.chips[1].text);
+    const dirChip = specModel.chips.find(c => c && (c.text === "⇄ Reverse" || c.text === "→ Direct"));
+    if (dirChip && !metaParts.includes(dirChip.text)) metaParts.push(dirChip.text);
     if (tun.source === "discovered") metaParts.push("CLI");
     const toneMap = { ipip_fou: "tone-emerald", gre_fou: "tone-cyan", esp_direct: "tone-indigo", tcp_tun: "tone-amber", udp_rotate: "tone-cyan" };
     const iconTone = isRegistered ? (toneMap[tun.protocol] || "tone-emerald") : "tone-muted";

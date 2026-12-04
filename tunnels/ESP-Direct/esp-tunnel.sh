@@ -825,7 +825,8 @@ CHARON
 generate_swanctl_conf() {
     local tid="$1" role="$2" local_real="$3" remote_real="$4" outside_tun_ip="$5"
     local if_id="$6" reqid="$7" psk="$8" encap_mode="${9:-no}" ike_port="${10:-${DEFAULT_IKE_PORT}}"
-    local local_port_arg="${11:-}" remote_port_arg="${12:-}"
+    local local_port_arg="${11:-}" remote_port_arg="${12:-}" direction="${13:-${DIRECTION:-direct}}"
+    [ "$direction" = "reverse" ] || direction="direct"
     [ "$encap_mode" = "yes" ] || encap_mode="no"
     [[ "$ike_port" =~ ^[0-9]+$ ]] && [ "$ike_port" -ge 1 ] && [ "$ike_port" -le 65535 ] || ike_port="${DEFAULT_IKE_PORT}"
     local conn_name="esp-tun-${tid}"
@@ -839,14 +840,15 @@ generate_swanctl_conf() {
     [[ "$conn_local_port" =~ ^[0-9]+$ ]] && [ "$conn_local_port" -ge 1 ] && [ "$conn_local_port" -le 65535 ] || conn_local_port="$conn_port"
     [[ "$conn_remote_port" =~ ^[0-9]+$ ]] && [ "$conn_remote_port" -ge 1 ] && [ "$conn_remote_port" -le 65535 ] || conn_remote_port="$conn_port"
     local local_ts="0.0.0.0/0" remote_ts="${outside_tun_ip}/32"
-    local start_act="start" dpd_act="restart" close_act="start"
-
     if [ "$role" = "kharej" ]; then
         local_ts="${outside_tun_ip}/32"
         remote_ts="0.0.0.0/0"
-        start_act="none"
-        dpd_act="clear"
-        close_act="none"
+    fi
+    local start_act="none" dpd_act="clear" close_act="none"
+    if { [ "$role" = "iran" ] && [ "$direction" != "reverse" ]; } || { [ "$role" = "kharej" ] && [ "$direction" = "reverse" ]; }; then
+        start_act="start"
+        dpd_act="restart"
+        close_act="start"
     fi
 
     mkdir -p "${SWANCTL_DIR}"
@@ -920,6 +922,7 @@ set -euo pipefail
 # Managed by XManager ESP Tunnel Manager v${VERSION}
 TUNNEL_ID="${TUNNEL_ID}"
 ROLE="${ROLE}"
+DIRECTION="${DIRECTION:-direct}"
 TUN_IF="${TUN_IF}"
 IF_WAN="${IF_WAN}"
 LOCAL_REAL="${LOCAL_REAL}"
@@ -1055,7 +1058,7 @@ if ! SWAN_LOAD_ERR=\$(swanctl --load-all 2>&1); then
     echo "[WARN] swanctl --load-all failed for \${CONN_NAME}: \${SWAN_LOAD_ERR}" >&2
     logger -t "esp-up-\${TUNNEL_ID}" "swanctl --load-all failed: \${SWAN_LOAD_ERR}" 2>/dev/null || true
 fi
-if [ "\${ROLE}" = "iran" ]; then
+if { [ "\${ROLE}" = "iran" ] && [ "\${DIRECTION:-direct}" != "reverse" ]; } || { [ "\${ROLE}" = "kharej" ] && [ "\${DIRECTION:-direct}" = "reverse" ]; }; then
     sleep 0.5
     if ! swanctl --list-sas --ike "\${CONN_NAME}" 2>/dev/null | grep -q "INSTALLED"; then
         swanctl --initiate --child "\${CHILD_NAME}" --timeout 5 >/dev/null 2>&1 || true
@@ -1164,6 +1167,7 @@ generate_esp_down() {
 # Managed by XManager ESP Tunnel Manager v${VERSION}
 TUNNEL_ID="${TUNNEL_ID}"
 ROLE="${ROLE}"
+DIRECTION="${DIRECTION:-direct}"
 TUN_IF="${TUN_IF}"
 REMOTE_REAL="${REMOTE_REAL}"
 DSR_MODE="${DSR_MODE}"
@@ -1263,8 +1267,8 @@ if [ "\$fails" -ge 3 ]; then
         logger -t "\${TAG}" "Stage 2 recovery: restarting esp-tunnel-\${TUNNEL_ID} after \${fails} failed checks"
         systemctl restart "esp-tunnel-\${TUNNEL_ID}" || true
         echo 0 > "\${FAIL_FILE}"
-    elif [ "\${ROLE}" = "iran" ] && command -v swanctl &>/dev/null; then
-        logger -t "\${TAG}" "Stage 1 recovery (iran): resetting SA for esp-tun-\${TUNNEL_ID} (installed=\${inst_cnt})"
+    elif { [ "\${ROLE}" = "iran" ] && [ "\${DIRECTION:-direct}" != "reverse" ]; } || { [ "\${ROLE}" = "kharej" ] && [ "\${DIRECTION:-direct}" = "reverse" ]; } && command -v swanctl &>/dev/null; then
+        logger -t "\${TAG}" "Stage 1 recovery (initiator): resetting SA for esp-tun-\${TUNNEL_ID} (installed=\${inst_cnt})"
         if [ "\${inst_cnt}" -eq 0 ]; then
             swanctl --load-all >/dev/null 2>&1 || true
             swanctl --initiate --child "esp-tun-\${TUNNEL_ID}-child" --timeout 5 >/dev/null 2>&1 || true
@@ -1555,7 +1559,7 @@ setup_role() {
     local force_ike_port=0
     [ -n "${CLI_UPGRADE_IKE_PORT:-}" ] && force_ike_port=1
     ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port" "$nat_t_port_val"
-    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port" "$swan_local_port_val" "$swan_remote_port_val"
+    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port" "$swan_local_port_val" "$swan_remote_port_val" "$direction"
     generate_esp_up "$up_script"
     generate_esp_down "$down_script"
     generate_watchdog "$wd_script"
@@ -2378,7 +2382,8 @@ cli_esp_install() {
     local tid="$1" role="$2" dsr_mode="$3" local_real="$4" remote_real="$5"
     local custom_sub="$6" tun_mtu="$7" psk_val="$8" if_wan="$9"
     local client_port="${10:-1036}" backend_port="${11:-24443}" encap_mode="${12:-no}" ike_port="${13:-${DEFAULT_IKE_PORT}}"
-    local local_port_arg="${14:-}" remote_port_arg="${15:-}"
+    local local_port_arg="${14:-}" remote_port_arg="${15:-}" direction="${16:-direct}"
+    [ "$direction" = "reverse" ] || direction="direct"
 
     [[ "$tid" =~ ^[0-9]+$ ]] && [ "$tid" -ge 1 ] && [ "$tid" -le 254 ] || { msg_err "Invalid Tunnel ID: ${tid}"; return 1; }
     [ "$role" = "iran" ] || [ "$role" = "kharej" ] || { msg_err "Invalid role: ${role}"; return 1; }
@@ -2470,7 +2475,7 @@ cli_esp_install() {
     local swan_local_port_val="$RESOLVED_SWAN_LOCAL_PORT"
     local swan_remote_port_val="$RESOLVED_SWAN_REMOTE_PORT"
 
-    TUNNEL_ID="$tid"; ROLE="$role"; TUN_IF="$tun_if"; IF_WAN="$if_wan"
+    TUNNEL_ID="$tid"; ROLE="$role"; DIRECTION="$direction"; TUN_IF="$tun_if"; IF_WAN="$if_wan"
     LOCAL_REAL="$local_real"; REMOTE_REAL="$remote_real"
     LOCAL_TUN="$local_tun"; REMOTE_TUN="$remote_tun"; TUN_MTU="$tun_mtu"
     IF_ID="$if_id"; REQ_ID="$reqid"; DSR_MODE="$dsr_mode"; ENCAP_MODE="$encap_mode"
@@ -2486,7 +2491,7 @@ cli_esp_install() {
     local force_ike_port=0
     [ -n "${CLI_UPGRADE_IKE_PORT:-}" ] && force_ike_port=1
     ensure_charon_no_routes "$ike_port" "$tid" "$force_ike_port" "$nat_t_port_val"
-    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port" "$swan_local_port_val" "$swan_remote_port_val"
+    generate_swanctl_conf "$tid" "$role" "$local_real" "$remote_real" "$outside_tun_ip" "$if_id" "$reqid" "$psk_val" "$encap_mode" "$ike_port" "$swan_local_port_val" "$swan_remote_port_val" "$direction"
     generate_esp_up "$up_script"
     generate_esp_down "$down_script"
     generate_watchdog "$wd_script"
@@ -2555,7 +2560,7 @@ if [ $# -gt 0 ]; then
     CLI_LOCAL_IP="" CLI_REMOTE_IP="" CLI_SUBNET="" CLI_MTU="" CLI_PSK="" CLI_WAN=""
     CLI_CLIENT_PORT="1036" CLI_BACKEND_PORT="24443" CLI_ENCAP="no" CLI_UPGRADE_ENCAP=""
     CLI_IKE_PORT="${DEFAULT_IKE_PORT}" CLI_UPGRADE_IKE_PORT=""
-    CLI_LOCAL_PORT="" CLI_UPGRADE_LOCAL_PORT="" CLI_REMOTE_PORT="" CLI_UPGRADE_REMOTE_PORT=""
+    CLI_LOCAL_PORT="" CLI_UPGRADE_LOCAL_PORT="" CLI_REMOTE_PORT="" CLI_UPGRADE_REMOTE_PORT="" CLI_DIRECTION="direct"
     while [ $# -gt 0 ]; do
         case "$1" in
             --upgrade|upgrade) CLI_ACTION="upgrade"; shift ;;
@@ -2577,6 +2582,7 @@ if [ $# -gt 0 ]; then
             --ike-port) CLI_IKE_PORT="${2:-}"; CLI_UPGRADE_IKE_PORT="${2:-}"; shift 2 ;;
             --local-port) CLI_LOCAL_PORT="${2:-}"; CLI_UPGRADE_LOCAL_PORT="${2:-}"; shift 2 ;;
             --remote-port) CLI_REMOTE_PORT="${2:-}"; CLI_UPGRADE_REMOTE_PORT="${2:-}"; shift 2 ;;
+            --direction) CLI_DIRECTION="${2:-direct}"; shift 2 ;;
             *) msg_err "Unknown argument: $1"; exit 2 ;;
         esac
     done
@@ -2585,7 +2591,7 @@ if [ $# -gt 0 ]; then
             cli_esp_list_json
             exit 0 ;;
         install)
-            cli_esp_install "$CLI_ID" "$CLI_ROLE" "$CLI_MODE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_SUBNET" "$CLI_MTU" "$CLI_PSK" "$CLI_WAN" "$CLI_CLIENT_PORT" "$CLI_BACKEND_PORT" "$CLI_ENCAP" "$CLI_IKE_PORT" "$CLI_LOCAL_PORT" "$CLI_REMOTE_PORT"
+            cli_esp_install "$CLI_ID" "$CLI_ROLE" "$CLI_MODE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_SUBNET" "$CLI_MTU" "$CLI_PSK" "$CLI_WAN" "$CLI_CLIENT_PORT" "$CLI_BACKEND_PORT" "$CLI_ENCAP" "$CLI_IKE_PORT" "$CLI_LOCAL_PORT" "$CLI_REMOTE_PORT" "$CLI_DIRECTION"
             rc=$?
             [ "$CLI_JSON" -eq 1 ] && [ $rc -eq 0 ] && cli_esp_list_json
             exit $rc ;;

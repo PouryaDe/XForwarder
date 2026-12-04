@@ -628,6 +628,59 @@ def _discover_tunnel_remote_endpoints(
     return remote_by_if, label_by_ip
 
 
+def _discover_tunnel_directions(
+    tunnel_names: List[str],
+    local_ips_by_name: Dict[str, str],
+) -> Dict[str, str]:
+    """Detects 'direct' or 'reverse' mode for ESP, TCP-TUN, and UDP-ROTATE interfaces."""
+    wanted = {n for n in tunnel_names if n}
+    directions: Dict[str, str] = {}
+    if not wanted:
+        return directions
+
+    swan_dir = "/etc/swanctl/conf.d"
+    for swan_cfg in glob.glob(os.path.join(swan_dir, "esp-tun-*.conf")):
+        m_id = re.search(r"/esp-tun-(\d+)\.conf$", swan_cfg.replace("\\", "/"))
+        if not m_id:
+            continue
+        ifname = f"esp{m_id.group(1)}"
+        if ifname not in wanted:
+            continue
+        txt = _read_text_quiet(swan_cfg)
+        m_sa = re.search(r"^\s*start_action\s*=\s*(start|none)\b", txt, re.M)
+        m_lt = re.search(r"^\s*local_ts\s*=\s*(\S+)", txt, re.M)
+        if m_sa:
+            sa = m_sa.group(1).lower()
+            is_iran = (m_lt and m_lt.group(1).strip() == "0.0.0.0/0") or local_ips_by_name.get(ifname, "").endswith(".1")
+            directions[ifname] = "reverse" if ((is_iran and sa == "none") or (not is_iran and sa == "start")) else "direct"
+
+    for cfg_glob in ("/etc/tcptun/tcptun-*.conf", "/etc/udptun/udptun-*.conf"):
+        for cfg_path in glob.glob(cfg_glob):
+            txt = _read_text_quiet(cfg_path)
+            m_if = re.search(r"^\s*IFNAME\s*=\s*([^\s#]+)", txt, re.M)
+            m_dir = re.search(r"^\s*DIRECTION\s*=\s*(direct|reverse)\b", txt, re.M)
+            if m_if and m_dir and m_if.group(1) in wanted:
+                directions[m_if.group(1)] = m_dir.group(1).lower()
+
+    for unit_glob, pfx in (("/etc/systemd/system/tcptun*.service", "tcptun"), ("/etc/systemd/system/udptun*.service", "udptun")):
+        for unit_path in glob.glob(unit_glob):
+            txt = _read_text_quiet(unit_path)
+            m_if = _UNIT_IFNAME_RE.search(txt)
+            if m_if:
+                ifname = m_if.group(1).strip()
+            else:
+                m_id = re.search(rf"/{pfx}(?:-tunnel-|-)?(\d+)\.service$", unit_path.replace("\\", "/"))
+                ifname = f"{pfx}{m_id.group(1)}" if m_id else ""
+            if not ifname or ifname not in wanted or ifname in directions:
+                continue
+            m_mode = re.search(r"--mode\s+(server|client)\b", txt)
+            if m_mode:
+                mode = m_mode.group(1).lower()
+                is_iran = local_ips_by_name.get(ifname, "").endswith(".1")
+                directions[ifname] = "reverse" if ((is_iran and mode == "server") or (not is_iran and mode == "client")) else "direct"
+    return directions
+
+
 def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[str, Any]:
     """
     Discovers all network interfaces, identifying server WAN IPs and all tunnel/virtual interfaces
@@ -834,10 +887,16 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
             [str(t["name"]) for t in tunnel_interfaces if t.get("name")],
             wan_ip_set,
         )
+        dir_by_if = _discover_tunnel_directions(
+            [str(t["name"]) for t in tunnel_interfaces if t.get("name")],
+            {str(t["name"]): str(t.get("ip") or "") for t in tunnel_interfaces if t.get("name")},
+        )
         for t_info in tunnel_interfaces:
             rem_ip = remote_by_if.get(t_info["name"], "")
             t_info["remote_ip"] = rem_ip
             t_info["remote_label"] = label_by_ip.get(rem_ip, "") if rem_ip else ""
+            if t_info["name"] in dir_by_if:
+                t_info["direction"] = dir_by_if[t_info["name"]]
 
     # Ping tunnels in parallel (bounded timeout)
     threads = []

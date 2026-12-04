@@ -458,7 +458,7 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
         if "auto_probe_ports" in raw:
             clean["auto_probe_ports"] = bool(raw.get("auto_probe_ports"))
 
-    if proto in ("tcp_tun", "udp_rotate"):
+    if proto in ("esp_direct", "tcp_tun", "udp_rotate"):
         raw_dir = str(raw.get("direction", "direct") or "direct").strip().lower()
         if raw_dir not in ("direct", "reverse"):
             return False, "direction must be 'direct' or 'reverse'", {}
@@ -558,6 +558,7 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
             "--encap", encap_mode,
             "--ike-port", str(ike_port),
             "--psk", cfg["psk"],
+            "--direction", str(cfg.get("direction", "direct") or "direct"),
         ])
         if role_lp and role_rp:
             args.extend(["--local-port", str(role_lp), "--remote-port", str(role_rp)])
@@ -781,6 +782,8 @@ def deploy_tunnel_pair_sync(
         "port": deploy_cfg.get("port", meta["default_port"]),
         "created_at": int(time.time()),
     }
+    if proto in ("esp_direct", "tcp_tun", "udp_rotate"):
+        record["direction"] = deploy_cfg.get("direction", "direct")
     if proto == "esp_direct":
         record["encap"] = deploy_cfg["encap"]
         if deploy_cfg.get("local_port"):
@@ -1300,7 +1303,7 @@ def _collect_rebuild_cfg(
             raw_cfg["remote_spoof"] = str(overrides["remote_spoof"] or "").strip()
         else:
             raw_cfg["remote_spoof"] = str(_pick(ir_meta.get("remote_spoof"), ir_ep.get("remote_spoof"), (mrec or {}).get("remote_spoof"), "") or "")
-    if proto in ("tcp_tun", "udp_rotate"):
+    if proto in ("esp_direct", "tcp_tun", "udp_rotate"):
         raw_cfg["direction"] = str(overrides.get("direction") or (mrec or {}).get("direction") or ir_meta.get("direction") or kh_meta.get("direction") or ir_ep.get("direction") or "direct").lower()
     if proto == "esp_direct":
         old_encap = str(_pick(ir_meta.get("encap"), ir_ep.get("encap"), (mrec or {}).get("encap"), "no") or "no").lower()

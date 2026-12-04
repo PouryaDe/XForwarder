@@ -256,6 +256,8 @@ for up in sorted(glob.glob("/usr/local/bin/esp*-up.sh")):
     if (v.get("IKE_PORT") or "").isdigit():
         ike_port = int(v["IKE_PORT"])
     encap_val = str(v.get("ENCAP_MODE", "") or "").strip().lower()
+    dir_val = str(v.get("DIRECTION", "") or "").strip().lower()
+    role_val = v.get("ROLE") or ("kharej" if ltun.split("/")[0].endswith(".2") else "iran")
     lport = int(v["LOCAL_PORT"]) if (v.get("LOCAL_PORT") or "").isdigit() else 0
     rport = int(v["REMOTE_PORT"]) if (v.get("REMOTE_PORT") or "").isdigit() else 0
     swan_path = f"/etc/swanctl/conf.d/esp-tun-{tid}.conf"
@@ -267,6 +269,14 @@ for up in sorted(glob.glob("/usr/local/bin/esp*-up.sh")):
                     m_en = re.search(r"^\s*encap\s*=\s*(yes|no)\b", stxt, re.M)
                     if m_en:
                         encap_val = m_en.group(1).lower()
+                if dir_val not in ("direct", "reverse"):
+                    m_sa = re.search(r"^\s*start_action\s*=\s*(start|none)\b", stxt, re.M)
+                    if m_sa:
+                        sa = m_sa.group(1).lower()
+                        if (role_val == "iran" and sa == "none") or (role_val == "kharej" and sa == "start"):
+                            dir_val = "reverse"
+                        else:
+                            dir_val = "direct"
                 if not (1 <= lport <= 65535):
                     m_lp = re.search(r"^\s*local_port\s*=\s*(\d+)\b", stxt, re.M)
                     if m_lp:
@@ -289,8 +299,9 @@ for up in sorted(glob.glob("/usr/local/bin/esp*-up.sh")):
         rport = lport
     results.append({
         "id": tid, "protocol": "esp_direct", "ifname": ifn,
-        "role": v.get("ROLE") or ("kharej" if ltun.split("/")[0].endswith(".2") else "iran"),
+        "role": role_val,
         "mode": v.get("DSR_MODE", "xforwarder"),
+        "direction": dir_val if dir_val in ("direct", "reverse") else "direct",
         "local_real": v.get("LOCAL_REAL", ""), "remote_real": v.get("REMOTE_REAL", ""),
         "if_wan": v.get("IF_WAN", ""), "if_id": v.get("IF_ID", ""),
         "local_tun": ltun, "remote_tun": v.get("REMOTE_TUN") or derive_remote(ltun),
@@ -737,7 +748,7 @@ def pair_discovered_tunnels(
             pair_rec["rotate_ms"] = ep.get("rotate_ms") or (mrec_row or {}).get("rotate_ms") or 1500
             pair_rec["race_small"] = ep.get("race_small") or (mrec_row or {}).get("race_small") or 2
             pair_rec["obfs"] = ep.get("obfs") or (mrec_row or {}).get("obfs") or "xor"
-        if p in ("tcp_tun", "udp_rotate"):
+        if p in ("esp_direct", "tcp_tun", "udp_rotate"):
             pair_rec["direction"] = ep.get("direction") or (mrec_row or {}).get("direction") or "direct"
         if p in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate"):
             # Pair schema always stores Iran-side spoof in local_spoof and Kharej-side spoof in remote_spoof

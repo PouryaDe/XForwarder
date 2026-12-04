@@ -3324,6 +3324,33 @@ class TestUdpRotateProtocol(unittest.TestCase):
         for key in ("tunnels.proto_udprotate_name", "tunnels.proto_udprotate_desc", "tunnels.wiz_direction", "tunnels.dir_direct", "tunnels.dir_reverse"):
             self.assertEqual(i18n_js.count(f'"{key}"'), 2)
 
+    def test_esp_direct_reverse_direction_and_ui_sync(self):
+        from core import tunnel_manager
+        ok, err, clean = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "esp_direct",
+            "iran_node_id": "primary",
+            "kharej_node_id": "node-1",
+            "iran_public_ip": "198.51.100.10",
+            "kharej_public_ip": "203.0.113.20",
+            "tunnel_id": 27,
+            "encap": "yes",
+            "direction": "reverse",
+            "psk": "a" * 64,
+        })
+        self.assertTrue(ok, err)
+        self.assertEqual(clean["direction"], "reverse")
+        cmd = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/ESP-Direct/esp-tunnel.sh", "kharej", clean)
+        self.assertIn("--direction reverse", cmd)
+
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        esp_sh = (root / "tunnels" / "ESP-Direct" / "esp-tunnel.sh").read_text(encoding="utf-8")
+        self.assertIn("--direction)", esp_sh)
+        stats_js = (root / "web" / "js" / "modules" / "stats.js").read_text(encoding="utf-8")
+        self.assertIn("tunnel-dir-tag", stats_js)
+        canvas_js = (root / "web" / "js" / "modules" / "tunnels_canvas.js").read_text(encoding="utf-8")
+        self.assertIn("⇄ Reverse", canvas_js)
+
 
 if __name__ == "__main__":
     unittest.main()
