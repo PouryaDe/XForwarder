@@ -32,18 +32,21 @@ Every spoofed tunnel **must** isolate its rules in its own per-tunnel table (e.g
 table ip xfwd_tcptun_<id>_spoof {
     chain prerouting {
         type filter hook prerouting priority -300; policy accept;
-        # On Iran (DO_IN_SPOOF=1): match REMOTE_SPOOF -> restore REMOTE_REAL before conntrack (-200)
+        # On Iran (DO_IN_SPOOF=1): match REMOTE_SPOOF -> restore REMOTE_REAL before conntrack (-200),
+        # and also notrack unspoofed SYN-ACK/RST packets arriving from REMOTE_REAL.
         tcp sport <PORT> iifname "<IF_WAN>" ip saddr <REMOTE_SPOOF> ip daddr <LOCAL_REAL> ip saddr set <REMOTE_REAL> notrack
+        tcp sport <PORT> iifname "<IF_WAN>" ip saddr <REMOTE_REAL> ip daddr <LOCAL_REAL> notrack
     }
     chain output {
         type filter hook output priority -300; policy accept;
         # Skip local conntrack so Linux NAT/conntrack never drops asymmetric return packets
         tcp dport <PORT> oifname "<IF_WAN>" ip saddr <LOCAL_REAL> ip daddr <REMOTE_REAL> notrack
     }
-    # On Kharej (DO_OUT_SPOOF=1): rewrite outbound source before NIC TX
+    # On Kharej (DO_OUT_SPOOF=1): rewrite outbound non-SYN/non-RST data packets before NIC TX
+    # so stateful border firewalls do not drop asymmetric SYN-ACK during 3-way handshake or stream rotation.
     chain postrouting {
         type filter hook postrouting priority 300; policy accept;
-        tcp sport <PORT> oifname "<IF_WAN>" ip saddr <LOCAL_REAL> ip daddr <REMOTE_REAL> ip saddr set <LOCAL_SPOOF>
+        tcp sport <PORT> oifname "<IF_WAN>" ip saddr <LOCAL_REAL> ip daddr <REMOTE_REAL> tcp flags & (syn|rst) == 0 ip saddr set <LOCAL_SPOOF>
     }
 }
 ```
@@ -61,10 +64,11 @@ table ip xfwd_tcptun_<id>_spoof {
   - UDP/GRE/IPIP carry no 3-way handshake state. Verified live on Iran (`79.175.189.52`) ↔ Kharej (`206.71.158.26`) that Half-Spoof UDP packets (`src = 194.225.152.28 -> dst = 79.175.189.52`) traverse the international transit path and arrive cleanly on Iran `eth0`.
 - **Stateful Transport (`TCP-TUN`)**:
   - Some Iranian international gateways / stateful DDoS scrubbers track TCP `SYN` → `SYN-ACK` 5-tuples at the border. If outbound `SYN` targets `KHAREJ_REAL` while returning `SYN-ACK` originates from `194.225.152.<ID>` (or even a different IP on the same `/24`), a stateful border firewall will drop the asymmetric `SYN-ACK` before it reaches Iran's `eth0`.
-  - **Verification Procedure before enabling TCP Half-Spoof in production:**
-    1. Run `tcpdump -nn -i <WAN> tcp port <PORT>` on both Iran and Kharej while opening a test socket.
-    2. Inspect `nft list table ip xfwd_tcptun_<id>_spoof`: confirm `postrouting` increments on Kharej (`cksum ... (correct)`) and check whether `prerouting` increments on Iran.
-    3. If `prerouting` on Iran stays at `0 packets` while Kharej `postrouting` transmits `SYN-ACK` with `(correct)` checksum, the transit border firewall enforces stateful TCP return matching — disable `local_spoof`/`remote_spoof` on `TCP-TUN` and rely on `--obfs xor` + `--stream-ttl` + `--ecmp-guard 1` (or switch to `GRE-FOU` / `IPIP-FOU` with Half-Spoof).
+  - **Non-SYN Half-Spoof Mitigation (Default in `tunnels/TCP-TUN/tcptun.sh`)**: Using `tcp flags & (syn|rst) == 0` in `postrouting` keeps the 3-way handshake (`SYN`/`SYN-ACK`) symmetric on real IPs while spoofing all subsequent data/ACK return packets (`PSH/ACK`, `ACK`) to `LOCAL_SPOOF`, paired with real-IP `notrack` in Iran's `prerouting`. Verified live on `79.175.189.52` ↔ `206.71.158.26`: enables clean `--stream-ttl` rotation and `--ecmp-guard` without `SYN-SENT`/`SYN-RECV` stalls.
+  - **Verification Procedure if transit drops even non-SYN spoofed packets:**
+    1. Run `tcpdump -nn -i <WAN> tcp port <PORT>` on both Iran and Kharej.
+    2. Inspect `nft list table ip xfwd_tcptun_<id>_spoof`: confirm `postrouting` increments on Kharej (`cksum ... (correct)`) and check whether `prerouting` (`REMOTE_SPOOF`) increments on Iran.
+    3. If `prerouting` (`REMOTE_SPOOF`) on Iran stays at `0 packets` while Kharej `postrouting` transmits spoofed data packets, the transit border firewall enforces strict stateful return matching on all packets — disable `local_spoof`/`remote_spoof` on `TCP-TUN` and rely on `--obfs xor` + `--stream-ttl` + `--ecmp-guard 1` (or switch to `GRE-FOU` / `IPIP-FOU` with Half-Spoof).
 
 ---
 

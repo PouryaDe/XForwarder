@@ -2855,9 +2855,113 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         self.assertIn("refresh_stream_rtts", tcptun_c)
         self.assertIn("obfs_xor_inplace", tcptun_c)
         self.assertIn("xfwd_tcptun_", tcptun_sh)
+        self.assertIn("tcp flags & (syn|rst) == 0", tcptun_sh)
         self.assertIn("--half-spoof", tcptun_sh)
         self.assertIn("tcptun-down-", tcptun_sh)
         self.assertIn("--obfs", tunnel_discovery._NODE_DISCOVERY_SCRIPT)
+
+    def test_tcptun_non_syn_half_spoof_up_script_and_validation(self):
+        """Verifies Non-SYN Half-Spoof up-script generation, nft -c pre-validation, spoof input guards, and uninstall cleanup."""
+        import os
+        import shutil
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parent.parent
+        tcptun_sh_path = repo / "tunnels" / "TCP-TUN" / "tcptun.sh"
+        tcptun_sh = tcptun_sh_path.read_text(encoding="utf-8")
+
+        # Structural & security invariants in tcptun.sh
+        self.assertIn('validate_ipv4 "$LOCAL_REAL"', tcptun_sh)
+        self.assertIn('validate_ipv4 "$LOCAL_SPOOF"', tcptun_sh)
+        self.assertIn('validate_ipv4 "$REMOTE_SPOOF"', tcptun_sh)
+        self.assertIn('[[ "$IF_WAN" =~ ^[a-zA-Z0-9_.:-]+$ ]]', tcptun_sh)
+        self.assertIn("nft -c -f -", tcptun_sh)
+        self.assertIn("tcp flags & (syn|rst) == 0", tcptun_sh)
+        self.assertIn('nft delete table ip "xfwd_tcptun_${TUN_ID}_spoof"', tcptun_sh)
+        # Interactive uninstall must clean up spoof table and down-script just like cli_tcptun_uninstall
+        uninstall_block = tcptun_sh.split("uninstall_tunnel() {", 1)[1].split("\nmain_menu()", 1)[0]
+        self.assertIn('xfwd_tcptun_${TUN_ID}_spoof', uninstall_block)
+        self.assertIn('tcptun-down-${TUN_ID}.sh', uninstall_block)
+
+        bash_bin = shutil.which("bash")
+        if not bash_bin and os.name == "nt":
+            git_bash = r"C:\Program Files\Git\bin\bash.exe"
+            if os.path.isfile(git_bash):
+                bash_bin = git_bash
+        if not bash_bin:
+            return
+
+        # Syntax check full script
+        syn = subprocess.run([bash_bin, "-n", str(tcptun_sh_path)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(syn.returncode, 0, syn.stderr)
+
+        # Render the $UP_SCRIPT heredoc in bash across Iran Half-Spoof, Kharej Half-Spoof, and No-Spoof
+        heredoc_start = '    cat <<EOF >"$UP_SCRIPT"\n'
+        heredoc_end = "\nEOF\n    chmod +x"
+        self.assertIn(heredoc_start, tcptun_sh)
+        up_template = tcptun_sh.split(heredoc_start, 1)[1].split(heredoc_end, 1)[0]
+
+        def _render_up(mode_str, do_in, do_out, if_wan, local_real, remote_real, local_spoof, remote_spoof):
+            in_m = f"tcp sport 8443" if mode_str == "client" else f"tcp dport 8443"
+            out_m = f"tcp dport 8443" if mode_str == "client" else f"tcp sport 8443"
+            with tempfile.TemporaryDirectory() as tmp:
+                out_file = Path(tmp) / "up.sh"
+                driver = (
+                    f'TUN_ID=28\nIFNAME=tcptun28\nMTU=1400\nLOCAL_TUN="10.88.28.1/30"\n'
+                    f'IF_WAN="{if_wan}"\nPORT=8443\nLOCAL_REAL="{local_real}"\nREMOTE_REAL="{remote_real}"\n'
+                    f'LOCAL_SPOOF="{local_spoof}"\nREMOTE_SPOOF="{remote_spoof}"\n'
+                    f'IN_PORT_MATCH="{in_m}"\nOUT_PORT_MATCH="{out_m}"\n'
+                    f'NFT_SPOOF_TABLE="xfwd_tcptun_28_spoof"\n'
+                    f'DO_IN_SPOOF={do_in}\nDO_OUT_SPOOF={do_out}\n'
+                    f'UP_SCRIPT="{out_file.as_posix()}"\n'
+                    f'cat <<EOF >"$UP_SCRIPT"\n{up_template}\nEOF\n'
+                )
+                r = subprocess.run([bash_bin, "-e"], input=driver, capture_output=True, text=True, timeout=15)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                chk = subprocess.run([bash_bin, "-n", str(out_file)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(chk.returncode, 0, chk.stderr)
+                return out_file.read_text(encoding="utf-8")
+
+        iran_up = _render_up("client", 1, 0, "eth0", "79.175.189.52", "206.71.158.26", "79.175.189.52", "194.225.152.28")
+        self.assertIn('tcp sport 8443 iifname "eth0" ip saddr 194.225.152.28 ip daddr 79.175.189.52 ip saddr set 206.71.158.26 notrack', iran_up)
+        self.assertIn('tcp sport 8443 iifname "eth0" ip saddr 206.71.158.26 ip daddr 79.175.189.52 notrack', iran_up)
+        self.assertNotIn("chain postrouting", iran_up)
+        self.assertIn("nft -c -f -", iran_up)
+        self.assertIn("XFWD_TID=$(python3", iran_up)
+
+        kharej_up = _render_up("server", 0, 1, "ens3", "206.71.158.26", "79.175.189.52", "194.225.152.28", "79.175.189.52")
+        self.assertIn('tcp dport 8443 iifname "ens3" ip saddr 79.175.189.52 ip daddr 206.71.158.26 notrack', kharej_up)
+        self.assertIn('tcp sport 8443 oifname "ens3" ip saddr 206.71.158.26 ip daddr 79.175.189.52 tcp flags & (syn|rst) == 0 ip saddr set 194.225.152.28', kharej_up)
+        self.assertIn('ethtool -K "ens3" tx off', kharej_up)
+
+        plain_up = _render_up("client", 0, 0, "eth0", "79.175.189.52", "206.71.158.29", "79.175.189.52", "206.71.158.29")
+        self.assertIn('if [ "0" -eq 1 ] || [ "0" -eq 1 ]; then', plain_up)
+        self.assertIn("nft delete table ip xfwd_tcptun_28_spoof", plain_up)
+
+        # Edge-case validation: malformed IF_WAN or invalid spoof IPv4 must be rejected by _write_and_start_tcptun_service
+        fn_body = tcptun_sh.split("validate_ipv4() {", 1)[1].split("\nread_input()", 1)[0]
+        svc_fn = tcptun_sh.split("_write_and_start_tcptun_service() {", 1)[1].split("\nstatus_tunnel()", 1)[0]
+        bad_wan_cmd = (
+            'msg_err() { echo "$*" >&2; }\n'
+            'validate_ipv4() {\n' + fn_body + '\n'
+            '_write_and_start_tcptun_service() {\n' + svc_fn + '\n'
+            '_write_and_start_tcptun_service 28 tcptun28 client 79.175.189.52 206.71.158.26 "eth0;bad" 8443 4 1 2 12 xor 1 79.175.189.52 194.225.152.28 psk "10.88.28.1/30" 10.88.28.2 1400\n'
+        )
+        r_bad_wan = subprocess.run([bash_bin], input=bad_wan_cmd, capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(r_bad_wan.returncode, 0)
+        self.assertIn("WAN interface", r_bad_wan.stderr)
+
+        bad_spoof_cmd = (
+            'msg_err() { echo "$*" >&2; }\n'
+            'validate_ipv4() {\n' + fn_body + '\n'
+            '_write_and_start_tcptun_service() {\n' + svc_fn + '\n'
+            '_write_and_start_tcptun_service 28 tcptun28 server 206.71.158.26 79.175.189.52 ens3 8443 4 1 2 12 xor 1 "999.1.1.1" 79.175.189.52 psk "10.88.28.2/30" 10.88.28.1 1400\n'
+        )
+        r_bad_spoof = subprocess.run([bash_bin], input=bad_spoof_cmd, capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(r_bad_spoof.returncode, 0)
+        self.assertIn("local spoof IPv4", r_bad_spoof.stderr)
 
     def test_tcptun_rebuild_overrides_clear_spoof_and_ui_forms(self):
         """Verifies Rebuild modal/API overrides, explicit spoof clearing, paired discovery fields, and Create/Rebuild UI forms."""

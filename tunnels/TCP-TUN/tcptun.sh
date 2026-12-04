@@ -284,8 +284,11 @@ _write_and_start_tcptun_service() {
     [ -n "$REMOTE_SPOOF" ] && [ "$REMOTE_SPOOF" != "$REMOTE_REAL" ] && [ "$REMOTE_REAL" != "0.0.0.0" ] && DO_IN_SPOOF=1
     [ -n "$LOCAL_SPOOF" ] && [ "$LOCAL_SPOOF" != "$LOCAL_REAL" ] && DO_OUT_SPOOF=1
     if [ "$DO_IN_SPOOF" -eq 1 ] || [ "$DO_OUT_SPOOF" -eq 1 ]; then
+        validate_ipv4 "$LOCAL_REAL" || { msg_err "Half-Spoof requires valid local public IPv4 (got '${LOCAL_REAL}')"; return 1; }
         validate_ipv4 "$REMOTE_REAL" && [ "$REMOTE_REAL" != "0.0.0.0" ] || { msg_err "Half-Spoof requires valid peer public IPv4 (got '${REMOTE_REAL}')"; return 1; }
-        [ -n "$IF_WAN" ] || { msg_err "Half-Spoof could not determine WAN interface"; return 1; }
+        validate_ipv4 "$LOCAL_SPOOF" || { msg_err "Half-Spoof requires valid local spoof IPv4 (got '${LOCAL_SPOOF}')"; return 1; }
+        [ "$REMOTE_SPOOF" = "0.0.0.0" ] || validate_ipv4 "$REMOTE_SPOOF" || { msg_err "Half-Spoof requires valid remote spoof IPv4 (got '${REMOTE_SPOOF}')"; return 1; }
+        [[ "$IF_WAN" =~ ^[a-zA-Z0-9_.:-]+$ ]] || { msg_err "Half-Spoof could not determine valid WAN interface (got '${IF_WAN}')"; return 1; }
         command -v nft >/dev/null 2>&1 || { msg_err "nftables ('nft') is required for Half-Spoof"; return 1; }
     fi
 
@@ -333,18 +336,25 @@ set -e
 ip link set dev ${IFNAME} mtu ${MTU} up
 ip addr replace ${LOCAL_TUN} dev ${IFNAME}
 sysctl -w net.ipv4.conf.${IFNAME}.rp_filter=0 >/dev/null 2>&1 || true
-nft delete table ip ${NFT_SPOOF_TABLE} 2>/dev/null || true
 if [ "${DO_IN_SPOOF}" -eq 1 ] || [ "${DO_OUT_SPOOF}" -eq 1 ]; then
     if [ "${DO_OUT_SPOOF}" -eq 1 ]; then
+        # Disable TX checksum offload so stateless ip saddr set updates TCP checksums cleanly in software.
         ethtool -K "${IF_WAN}" tx off >/dev/null 2>&1 || true
     fi
-    nft -f - <<'NFTEOF'
+    # Pre-validate before replacing so an invalid ruleset never leaves the tunnel without its spoof table.
+    IFS= read -r -d '' NFT_SPOOF_RULES <<'NFTEOF' || true
 table ip ${NFT_SPOOF_TABLE}
 delete table ip ${NFT_SPOOF_TABLE}
 table ip ${NFT_SPOOF_TABLE} {
     chain prerouting {
         type filter hook prerouting priority -300; policy accept;
-        $( [ "$DO_IN_SPOOF" -eq 1 ] && echo "${IN_PORT_MATCH} iifname \"${IF_WAN}\" ip saddr ${REMOTE_SPOOF} ip daddr ${LOCAL_REAL} ip saddr set ${REMOTE_REAL} notrack" || echo "${IN_PORT_MATCH} iifname \"${IF_WAN}\" ip saddr ${REMOTE_REAL} ip daddr ${LOCAL_REAL} notrack" )
+$( if [ "$DO_IN_SPOOF" -eq 1 ]; then
+    # Restore spoofed return data packets and also notrack unspoofed SYN-ACK/RST from REMOTE_REAL.
+    echo "        ${IN_PORT_MATCH} iifname \"${IF_WAN}\" ip saddr ${REMOTE_SPOOF} ip daddr ${LOCAL_REAL} ip saddr set ${REMOTE_REAL} notrack"
+    echo "        ${IN_PORT_MATCH} iifname \"${IF_WAN}\" ip saddr ${REMOTE_REAL} ip daddr ${LOCAL_REAL} notrack"
+else
+    echo "        ${IN_PORT_MATCH} iifname \"${IF_WAN}\" ip saddr ${REMOTE_REAL} ip daddr ${LOCAL_REAL} notrack"
+fi )
     }
     chain output {
         type filter hook output priority -300; policy accept;
@@ -353,11 +363,16 @@ table ip ${NFT_SPOOF_TABLE} {
 $( if [ "$DO_OUT_SPOOF" -eq 1 ]; then
     echo "    chain postrouting {"
     echo "        type filter hook postrouting priority 300; policy accept;"
-    echo "        ${OUT_PORT_MATCH} oifname \"${IF_WAN}\" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} ip saddr set ${LOCAL_SPOOF}"
+    # Keep SYN/SYN-ACK and RST symmetric on real IPs so stateful border firewalls allow handshakes and stream-ttl rotation.
+    echo "        ${OUT_PORT_MATCH} oifname \"${IF_WAN}\" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} tcp flags & (syn|rst) == 0 ip saddr set ${LOCAL_SPOOF}"
     echo "    }"
 fi )
 }
 NFTEOF
+    printf '%s\n' "\$NFT_SPOOF_RULES" | nft -c -f -
+    printf '%s\n' "\$NFT_SPOOF_RULES" | nft -f -
+else
+    nft delete table ip ${NFT_SPOOF_TABLE} 2>/dev/null || true
 fi
 if [ -f /run/xforwarder/dsr_direct_routes.json ]; then
     XFWD_TID=\$(python3 -c "import json; d=json.load(open('/run/xforwarder/dsr_direct_routes.json')); print(next((s['table_id'] for s in d.get('slots',[]) if s.get('iface')=='${IFNAME}'), ''))" 2>/dev/null || true)
@@ -480,11 +495,13 @@ uninstall_tunnel() {
     systemctl disable --now "tcptun-keepalive-${TUN_ID}.service" 2>/dev/null || true
     systemctl disable --now "tcptun-tunnel-${TUN_ID}.service" 2>/dev/null || true
 
+    nft delete table ip "xfwd_tcptun_${TUN_ID}_spoof" 2>/dev/null || true
     rm -f "${SYSTEMD_DIR}/tcptun-watchdog-${TUN_ID}.timer" \
           "${SYSTEMD_DIR}/tcptun-watchdog-${TUN_ID}.service" \
           "${SYSTEMD_DIR}/tcptun-keepalive-${TUN_ID}.service" \
           "${SYSTEMD_DIR}/tcptun-tunnel-${TUN_ID}.service" \
           "${SCRIPTS_DIR}/tcptun-up-${TUN_ID}.sh" \
+          "${SCRIPTS_DIR}/tcptun-down-${TUN_ID}.sh" \
           "${CFG_DIR}/tcptun-${TUN_ID}.conf"
 
     ip link del "tcptun${TUN_ID}" 2>/dev/null || true
