@@ -3414,6 +3414,19 @@ class TestUdpRotateProtocol(unittest.TestCase):
         self.assertIn("if ! ip link show ${IFNAME}", wd_block)
         self.assertIn("systemctl restart tcptun-tunnel-${TUN_ID}.service", wd_block)
 
+        # 3) tcptun.c stability invariants: TCP_USER_TIMEOUT, uncongested spillover, ICMP RR, ECMP min-age, server grace, tcp_max_orphans
+        tcptun_c = (root / "tunnels" / "TCP-TUN" / "tcptun.c").read_text(encoding="utf-8")
+        self.assertIn("#define TCP_USER_TIMEOUT_MS 10000", tcptun_c)
+        self.assertIn("setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT", tcptun_c)
+        self.assertIn("if (proto != 6 && proto != 17)", tcptun_c)
+        self.assertIn("pick_uncongested_pos(", tcptun_c)
+        self.assertIn("#define SERVER_EXCESS_GRACE_SECS 5", tcptun_c)
+        self.assertIn("#define ECMP_MIN_AGE_SECS 2", tcptun_c)
+        self.assertIn("if (g_num_streams >= 4 && fast_cnt < 2)", tcptun_c)
+        self.assertIn("net.ipv4.tcp_max_orphans=262144", tcptun_sh)
+        kt_py = (root / "core" / "kernel_tuner.py").read_text(encoding="utf-8")
+        self.assertIn('"net.ipv4.tcp_max_orphans = 262144"', kt_py)
+
 
 if __name__ == "__main__":
     unittest.main()

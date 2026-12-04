@@ -607,6 +607,7 @@ def _render_xforwarder_sysctl(
         "net.core.netdev_max_backlog = 100000",
         f"net.ipv4.tcp_max_syn_backlog = {profile['syn_backlog']}",
         f"net.ipv4.tcp_max_tw_buckets = {profile['tw_buckets']}",
+        "net.ipv4.tcp_max_orphans = 262144",
         f"net.core.rmem_default = {profile['rmem_def']}",
         f"net.core.wmem_default = {profile['wmem_def']}",
         f"net.core.rmem_max = {profile['rmem_max']}",

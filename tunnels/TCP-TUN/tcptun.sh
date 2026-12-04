@@ -411,6 +411,11 @@ if [[ "\$_xfwd_cpus" =~ ^[0-9]+$ ]] && [ "\$_xfwd_cpus" -gt 1 ]; then
 fi
 ip addr replace ${LOCAL_TUN} dev ${IFNAME}
 sysctl -w net.ipv4.conf.${IFNAME}.rp_filter=0 >/dev/null 2>&1 || true
+# Prevent kernel 'TCP: too many orphaned sockets' RSTs during DSR & stream-ttl rotation under high concurrency.
+_xfwd_orphans=\$(cat /proc/sys/net/ipv4/tcp_max_orphans 2>/dev/null || echo 0)
+if [[ "\$_xfwd_orphans" =~ ^[0-9]+$ ]] && [ "\$_xfwd_orphans" -lt 262144 ]; then
+    sysctl -qw net.ipv4.tcp_max_orphans=262144 >/dev/null 2>&1 || true
+fi
 if [ "${DO_IN_SPOOF}" -eq 1 ] || [ "${DO_OUT_SPOOF}" -eq 1 ]; then
     if [ "${DO_OUT_SPOOF}" -eq 1 ]; then
         # Disable TX checksum offload so stateless ip saddr set updates TCP checksums cleanly in software.

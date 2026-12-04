@@ -40,20 +40,22 @@
 #define MAX_PKT_SIZE 65535
 #define PKT_HDR_LEN 6 /* 2-byte length + 4-byte sequence */
 #define RX_BUF_SIZE (128 * 1024)
-#define TX_BUF_SIZE (32 * 1024)
+#define TX_BUF_SIZE (64 * 1024)
 #define TUN_BATCH_MAX 64
 #define NOTSENT_LOWAT_BYTES 16384
+#define TCP_USER_TIMEOUT_MS 10000
 #define DEDUP_WIN 4096
 #define DEDUP_WORDS (DEDUP_WIN / 64)
 #define SMALL_PKT_THRESHOLD 256
 #define DRAIN_GRACE_SECS 3
+#define SERVER_EXCESS_GRACE_SECS 5
 #define CONNECT_TIMEOUT_SECS 10
 #define OBFS_NONE 0
 #define OBFS_XOR 1
 #define OBFS_NONCE_LEN 16
 #define ECMP_RTT_RATIO_PCT 155
 #define ECMP_RTT_SLACK_US 40000U
-#define ECMP_MIN_AGE_SECS 0
+#define ECMP_MIN_AGE_SECS 2
 #define ECMP_REROLL_COOLDOWN 4
 #define ECMP_MAX_REROLLS_PER_MIN 6
 
@@ -158,6 +160,11 @@ static void tune_tcp_socket(int fd) {
     setsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &lowat, sizeof(lowat));
 #else
     (void)lowat;
+#endif
+#ifdef TCP_USER_TIMEOUT
+    /* Bound stalled unacked Send-Q sockets instead of waiting 13-30m on tcp_retries2 (SO_KEEPALIVE pauses when Send-Q > 0). */
+    int user_to = TCP_USER_TIMEOUT_MS;
+    setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &user_to, sizeof(user_to));
 #endif
 #ifdef TCP_THIN_LINEAR_TIMEOUTS
     setsockopt(fd, IPPROTO_TCP, TCP_THIN_LINEAR_TIMEOUTS, &one, sizeof(one));
@@ -565,6 +572,10 @@ static uint32_t hash_ipv4_flow(const uint8_t *pkt, size_t len) {
     }
     uint8_t ihl = (uint8_t)((pkt[0] & 0x0F) * 4);
     uint8_t proto = pkt[9];
+    /* Spread non-TCP/UDP traffic (e.g. ICMP probes) across lanes rather than pinning all pings to one stream. */
+    if (proto != 6 && proto != 17) {
+        return g_rr_cursor++;
+    }
     uint32_t h = 2166136261u;
     for (int i = 12; i < 20; i++) {
         h ^= pkt[i];
@@ -572,13 +583,25 @@ static uint32_t hash_ipv4_flow(const uint8_t *pkt, size_t len) {
     }
     h ^= proto;
     h *= 16777619u;
-    if ((proto == 6 || proto == 17) && len >= (size_t)(ihl + 4)) {
+    if (len >= (size_t)(ihl + 4)) {
         for (int i = 0; i < 4; i++) {
             h ^= pkt[ihl + i];
             h *= 16777619u;
         }
     }
     return h;
+}
+
+/* Prefer the hashed lane when uncongested; otherwise spill to an idle sibling to avoid single-stream TX drops. */
+static int pick_uncongested_pos(const int *ready_idx, int ready_cnt, int preferred) {
+    for (int off = 0; off < ready_cnt; off++) {
+        int pos = (preferred + off) % ready_cnt;
+        const tcp_stream_t *st = &g_streams[ready_idx[pos]];
+        if (st->fd >= 0 && !st->epoll_out_armed && st->tx_head == st->tx_tail) {
+            return pos;
+        }
+    }
+    return preferred;
 }
 
 static void handle_tun_read(void) {
@@ -623,7 +646,7 @@ static void handle_tun_read(void) {
         if (copies > ready_cnt) copies = ready_cnt;
 
         uint32_t h = hash_ipv4_flow(buf + PKT_HDR_LEN, (size_t)n);
-        int base = (int)(h % (uint32_t)ready_cnt);
+        int base = pick_uncongested_pos(ready_idx, ready_cnt, (int)(h % (uint32_t)ready_cnt));
         int any_closed = 0;
 
         for (int c = 0; c < copies; c++) {
@@ -884,6 +907,14 @@ static void refresh_stream_rtts(time_t now) {
             }
         }
     }
+    /* Never collapse a multi-stream pool onto a single fast lane under transient jitter bursts. */
+    if (g_num_streams >= 4 && fast_cnt < 2) {
+        for (int i = 0; i < MAX_CONN; i++) {
+            if (g_streams[i].fd >= 0 && g_streams[i].authed && !g_streams[i].draining) {
+                g_streams[i].slow_ecmp = 0;
+            }
+        }
+    }
 #endif
 }
 
@@ -916,8 +947,8 @@ static void maintain_streams(time_t now) {
             g_server_excess_since = 0;
         } else if (g_server_excess_since == 0) {
             g_server_excess_since = now;
-        } else if ((now - g_server_excess_since) >= 1 && oldest_idx >= 0) {
-            /* Persistent overflow (>1s) indicates orphaned client sockets rather than rotation overlap */
+        } else if ((now - g_server_excess_since) >= SERVER_EXCESS_GRACE_SECS && oldest_idx >= 0) {
+            /* Persistent overflow (>5s) indicates orphaned client sockets rather than rotation overlap */
             start_stream_drain(&g_streams[oldest_idx], now);
             g_server_excess_since = now;
         }
