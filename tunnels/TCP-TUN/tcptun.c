@@ -301,8 +301,34 @@ static void obfs_ctx_init(obfs_ctx_t *ctx, const char *psk, const uint8_t *nonce
     ctx->rem = 0;
 }
 
+static time_t monotonic_secs(void) {
+#ifdef CLOCK_MONOTONIC
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return ts.tv_sec;
+    }
+#endif
+    return time(NULL);
+}
+
 static void obfs_xor_inplace(obfs_ctx_t *ctx, uint8_t *buf, size_t len) {
-    for (size_t i = 0; i < len; i++) {
+    size_t i = 0;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    while (i < len && ctx->rem > 0) {
+        buf[i++] ^= (uint8_t)(ctx->ks & 0xFFU);
+        ctx->ks >>= 8;
+        ctx->rem--;
+    }
+    while (i + 8 <= len) {
+        uint64_t w;
+        ctx->state = obfs_mix64(ctx->state);
+        memcpy(&w, buf + i, 8);
+        w ^= ctx->state;
+        memcpy(buf + i, &w, 8);
+        i += 8;
+    }
+#endif
+    for (; i < len; i++) {
         if (ctx->rem == 0) {
             ctx->state = obfs_mix64(ctx->state);
             ctx->ks = ctx->state;
@@ -431,9 +457,11 @@ static void send_auth_frame(tcp_stream_t *st) {
     memcpy(frame, AUTH_MAGIC, AUTH_MAGIC_LEN);
     memcpy(frame + AUTH_MAGIC_LEN, g_psk, psk_len);
 
+    uint64_t pad_seed = 0;
     if (g_obfs_mode == OBFS_XOR) {
         uint8_t nonce[OBFS_NONCE_LEN];
         fill_random_nonce(nonce, sizeof(nonce));
+        memcpy(&pad_seed, nonce, sizeof(pad_seed));
         obfs_ctx_init(&st->tx_obfs, g_psk, nonce, 1ULL);
         obfs_ctx_init(&st->rx_obfs, g_psk, nonce, 2ULL);
         st->nonce_done = 1;
@@ -442,10 +470,26 @@ static void send_auth_frame(tcp_stream_t *st) {
             return;
         }
     }
-    if (queue_tx(st, frame, sizeof(frame)) == 0) {
-        if (flush_tx(st) < 0) {
-            close_stream(st);
+    if (queue_tx(st, frame, sizeof(frame)) != 0) {
+        return;
+    }
+    if (g_obfs_mode == OBFS_XOR) {
+        uint64_t r = obfs_mix64(pad_seed ^ ((uint64_t)monotonic_secs() << 8) ^ (uint64_t)(uintptr_t)st);
+        size_t pad_frames = (size_t)((r % 40U) + 1U);
+        uint8_t pad[40 * PKT_HDR_LEN];
+        for (size_t k = 0; k < pad_frames; k++) {
+            r = obfs_mix64(r);
+            pad[k * PKT_HDR_LEN + 0] = 0;
+            pad[k * PKT_HDR_LEN + 1] = 0;
+            pad[k * PKT_HDR_LEN + 2] = (uint8_t)(r & 0xFFU);
+            pad[k * PKT_HDR_LEN + 3] = (uint8_t)((r >> 8) & 0xFFU);
+            pad[k * PKT_HDR_LEN + 4] = (uint8_t)((r >> 16) & 0xFFU);
+            pad[k * PKT_HDR_LEN + 5] = (uint8_t)((r >> 24) & 0xFFU);
         }
+        (void)queue_tx(st, pad, pad_frames * PKT_HDR_LEN);
+    }
+    if (flush_tx(st) < 0) {
+        close_stream(st);
     }
 }
 
@@ -457,6 +501,14 @@ static time_t compute_rotate_deadline(time_t now, int lane, int staggered) {
         if (step < 3) step = 3;
         if (step > ttl) step = ttl;
         ttl = step;
+    }
+    if (ttl >= 10) {
+        static uint64_t g_jitter_seq = 0;
+        int spread = ttl / 5;
+        uint64_t h = obfs_mix64((uint64_t)now ^ ((uint64_t)lane << 16) ^ (++g_jitter_seq));
+        int delta = (int)(h % (uint64_t)(2 * spread + 1)) - spread;
+        ttl += delta;
+        if (ttl < 3) ttl = 3;
     }
     return now + ttl;
 }
@@ -480,7 +532,7 @@ static int find_free_slot(void) {
 
 static void client_connect_stream(int slot, int lane, int staggered) {
     struct sockaddr_in addr;
-    time_t now = time(NULL);
+    time_t now = monotonic_secs();
     g_lane_last_attempt[lane] = now;
 
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -749,7 +801,7 @@ static void handle_stream_read(tcp_stream_t *st) {
             st->authed = 1;
             st->auth_seq = ++g_auth_seq;
             if (g_mode == MODE_SERVER) {
-                time_t now = time(NULL);
+                time_t now = monotonic_secs();
                 int active_cnt = 0;
                 int oldest_idx = -1;
                 uint64_t oldest_seq = UINT64_MAX;
@@ -1108,7 +1160,7 @@ int main(int argc, char **argv) {
             if (errno == EINTR) continue;
             break;
         }
-        time_t now = time(NULL);
+        time_t now = monotonic_secs();
         for (int i = 0; i < nfds; i++) {
             void *ptr = events[i].data.ptr;
             uint32_t ev = events[i].events;

@@ -3427,6 +3427,30 @@ class TestUdpRotateProtocol(unittest.TestCase):
         kt_py = (root / "core" / "kernel_tuner.py").read_text(encoding="utf-8")
         self.assertIn('"net.ipv4.tcp_max_orphans = 262144"', kt_py)
 
+    def test_tcptun_dpi_padding_jitter_xor64_and_monotonic_clock(self):
+        """Verifies anti-DPI handshake padding, TTL jitter, 64-bit XOR fast path, monotonic timers, and LF endings."""
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        raw_bytes = (root / "tunnels" / "TCP-TUN" / "tcptun.c").read_bytes()
+        self.assertNotIn(b"\r\n", raw_bytes, "tcptun.c must keep LF-only line endings")
+        tcptun_c = raw_bytes.decode("utf-8")
+
+        # 1) Monotonic clock helper for timers (only fill_random_nonce retains time(NULL) entropy fallback)
+        self.assertIn("static time_t monotonic_secs(void)", tcptun_c)
+        self.assertIn("clock_gettime(CLOCK_MONOTONIC", tcptun_c)
+        self.assertGreaterEqual(tcptun_c.count("monotonic_secs()"), 4)
+        self.assertEqual(tcptun_c.count("time(NULL)"), 2)  # monotonic_secs fallback + fill_random_nonce
+
+        # 2) 64-bit little-endian fast path in obfs_xor_inplace
+        self.assertIn("__ORDER_LITTLE_ENDIAN__", tcptun_c)
+        self.assertIn("w ^= ctx->state;", tcptun_c)
+
+        # 3) Variable zero-length handshake padding under OBFS_XOR + TTL rotation jitter
+        self.assertIn("size_t pad_frames = (size_t)((r % 40U) + 1U);", tcptun_c)
+        self.assertIn("uint8_t pad[40 * PKT_HDR_LEN];", tcptun_c)
+        self.assertIn("static uint64_t g_jitter_seq = 0;", tcptun_c)
+
 
 if __name__ == "__main__":
     unittest.main()
