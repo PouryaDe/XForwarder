@@ -2930,11 +2930,27 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         self.assertNotIn("chain postrouting", iran_up)
         self.assertIn("nft -c -f -", iran_up)
         self.assertIn("XFWD_TID=$(python3", iran_up)
+        self.assertIn("ip link set dev tcptun28 txqueuelen 5000", iran_up)
+        self.assertIn("ethtool -K tcptun28 tso off gso off gro off", iran_up)
+        self.assertIn("net.core.rps_sock_flow_entries=32768", iran_up)
+        self.assertIn('[ -z "$_cur" ] && [ -w "${_q}/rps_cpus" ]', iran_up)
 
         kharej_up = _render_up("server", 0, 1, "ens3", "206.71.158.26", "79.175.189.52", "194.225.152.28", "79.175.189.52")
         self.assertIn('tcp dport 8443 iifname "ens3" ip saddr 79.175.189.52 ip daddr 206.71.158.26 notrack', kharej_up)
         self.assertIn('tcp sport 8443 oifname "ens3" ip saddr 206.71.158.26 ip daddr 79.175.189.52 tcp flags & (syn|rst) == 0 ip saddr set 194.225.152.28', kharej_up)
         self.assertIn('ethtool -K "ens3" tx off', kharej_up)
+        self.assertIn('ip link set dev "ens3" txqueuelen 10000', kharej_up)
+
+        # Edge-case: empty IF_WAN still renders valid bash without syntax errors
+        empty_wan_up = _render_up("client", 0, 0, "", "79.175.189.52", "206.71.158.29", "79.175.189.52", "206.71.158.29")
+        self.assertIn('if [ -n "" ]; then', empty_wan_up)
+
+        # Kernel tuning function invariants for optimize / install
+        tuning_block = tcptun_sh.split("apply_kernel_tuning() {", 1)[1].split("\ninstall_tunnel()", 1)[0]
+        self.assertIn("net.core.rps_sock_flow_entries = 32768", tuning_block)
+        self.assertIn('ip link set dev "$_tdev" txqueuelen 5000', tuning_block)
+        self.assertIn('ethtool -K "$_tdev" tso off gso off gro off', tuning_block)
+        self.assertIn('[ -z "$_cur" ] && [ -w "${_q}/rps_cpus" ]', tuning_block)
 
         plain_up = _render_up("client", 0, 0, "eth0", "79.175.189.52", "206.71.158.29", "79.175.189.52", "206.71.158.29")
         self.assertIn('if [ "0" -eq 1 ] || [ "0" -eq 1 ]; then', plain_up)

@@ -131,9 +131,38 @@ apply_kernel_tuning() {
     sysctl -w net.ipv4.tcp_mtu_probing=0 >/dev/null 2>&1 || true
     sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true
     sysctl -w net.ipv4.conf.default.rp_filter=0 >/dev/null 2>&1 || true
+    sysctl -w net.core.rps_sock_flow_entries=32768 >/dev/null 2>&1 || true
     if [ -n "$if_wan" ]; then
         sysctl -w "net.ipv4.conf.${if_wan}.rp_filter=0" >/dev/null 2>&1 || true
+        ip link set dev "$if_wan" txqueuelen 10000 >/dev/null 2>&1 || true
     fi
+    # Spread RX softirqs across all vCPUs (up to 32) without clobbering custom WAN CPU affinity
+    local _xfwd_cpus _xfwd_mask="" _q _cur _tdev
+    _xfwd_cpus=$(nproc 2>/dev/null || echo 1)
+    if [[ "$_xfwd_cpus" =~ ^[0-9]+$ ]] && [ "$_xfwd_cpus" -gt 1 ]; then
+        [ "$_xfwd_cpus" -gt 32 ] && _xfwd_cpus=32
+        _xfwd_mask=$(python3 -c "print(format((1 << ${_xfwd_cpus}) - 1, 'x'))" 2>/dev/null || awk -v n="$_xfwd_cpus" 'BEGIN{m=1; for(i=0;i<n;i++) m*=2; printf "%x", m-1}')
+    fi
+    if [ -n "$if_wan" ] && [ -n "$_xfwd_mask" ]; then
+        for _q in /sys/class/net/"$if_wan"/queues/rx-*; do
+            _cur=$(tr -d '0,\r\n[:space:]' < "${_q}/rps_cpus" 2>/dev/null || true)
+            [ -z "$_cur" ] && [ -w "${_q}/rps_cpus" ] && echo "$_xfwd_mask" > "${_q}/rps_cpus" 2>/dev/null || true
+            [ -w "${_q}/rps_flow_cnt" ] && echo 4096 > "${_q}/rps_flow_cnt" 2>/dev/null || true
+        done
+    fi
+    # Prevent virtual TUN queue overflow (500->5000) and GSO/GRO packet-train stalls on single-threaded tcptun
+    for _tdev in /sys/class/net/tcptun*; do
+        [ -e "$_tdev" ] || continue
+        _tdev=$(basename "$_tdev")
+        ip link set dev "$_tdev" txqueuelen 5000 >/dev/null 2>&1 || true
+        command -v ethtool &>/dev/null && ethtool -K "$_tdev" tso off gso off gro off >/dev/null 2>&1 || true
+        if [ -n "$_xfwd_mask" ]; then
+            for _q in /sys/class/net/"$_tdev"/queues/rx-*; do
+                [ -w "${_q}/rps_cpus" ] && echo "$_xfwd_mask" > "${_q}/rps_cpus" 2>/dev/null || true
+                [ -w "${_q}/rps_flow_cnt" ] && echo 32768 > "${_q}/rps_flow_cnt" 2>/dev/null || true
+            done
+        fi
+    done
     cat <<EOF >/etc/sysctl.d/99-xmanager-tcptun.conf
 net.ipv4.ip_forward = 1
 net.core.default_qdisc = fq
@@ -142,6 +171,7 @@ net.ipv4.tcp_thin_linear_timeouts = 1
 net.ipv4.tcp_mtu_probing = 0
 net.ipv4.conf.all.rp_filter = 0
 net.ipv4.conf.default.rp_filter = 0
+net.core.rps_sock_flow_entries = 32768
 EOF
     msg_ok "Kernel network tuning applied."
 }
@@ -334,6 +364,31 @@ EOF
 #!/bin/bash
 set -e
 ip link set dev ${IFNAME} mtu ${MTU} up
+# Prevent virtual TUN TX drops (qlen 500->5000) and GSO/GRO packet-train stalls
+ip link set dev ${IFNAME} txqueuelen 5000 >/dev/null 2>&1 || true
+[ -n "${IF_WAN}" ] && ip link set dev "${IF_WAN}" txqueuelen 10000 >/dev/null 2>&1 || true
+if command -v ethtool &>/dev/null; then
+    ethtool -K ${IFNAME} tso off gso off gro off >/dev/null 2>&1 || true
+fi
+_xfwd_cpus=\$(nproc 2>/dev/null || echo 1)
+if [[ "\$_xfwd_cpus" =~ ^[0-9]+$ ]] && [ "\$_xfwd_cpus" -gt 1 ]; then
+    [ "\$_xfwd_cpus" -gt 32 ] && _xfwd_cpus=32
+    _xfwd_mask=\$(python3 -c "print(format((1 << \${_xfwd_cpus}) - 1, 'x'))" 2>/dev/null || awk -v n="\$_xfwd_cpus" 'BEGIN{m=1; for(i=0;i<n;i++) m*=2; printf "%x", m-1}')
+    if [ -n "\$_xfwd_mask" ]; then
+        sysctl -qw net.core.rps_sock_flow_entries=32768 >/dev/null 2>&1 || true
+        for _q in /sys/class/net/${IFNAME}/queues/rx-*; do
+            [ -w "\${_q}/rps_cpus" ] && echo "\$_xfwd_mask" > "\${_q}/rps_cpus" 2>/dev/null || true
+            [ -w "\${_q}/rps_flow_cnt" ] && echo 32768 > "\${_q}/rps_flow_cnt" 2>/dev/null || true
+        done
+        if [ -n "${IF_WAN}" ]; then
+            for _q in /sys/class/net/${IF_WAN}/queues/rx-*; do
+                _cur=\$(tr -d '0,\r\n[:space:]' < "\${_q}/rps_cpus" 2>/dev/null || true)
+                [ -z "\$_cur" ] && [ -w "\${_q}/rps_cpus" ] && echo "\$_xfwd_mask" > "\${_q}/rps_cpus" 2>/dev/null || true
+                [ -w "\${_q}/rps_flow_cnt" ] && echo 4096 > "\${_q}/rps_flow_cnt" 2>/dev/null || true
+            done
+        fi
+    fi
+fi
 ip addr replace ${LOCAL_TUN} dev ${IFNAME}
 sysctl -w net.ipv4.conf.${IFNAME}.rp_filter=0 >/dev/null 2>&1 || true
 if [ "${DO_IN_SPOOF}" -eq 1 ] || [ "${DO_OUT_SPOOF}" -eq 1 ]; then
