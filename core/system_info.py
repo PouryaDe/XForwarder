@@ -49,7 +49,8 @@ DEFAULT_IGNORED_INTERFACES = frozenset({
 
 VIRTUAL_TUNNEL_PREFIXES = (
     "gre", "ipip", "tunl", "awg", "wg", "ftcp", "sit",
-    "ip6tnl", "ip6gre", "gnv", "vxlan", "tun", "tap", "backhaul", "esp", "xfrm"
+    "ip6tnl", "ip6gre", "gnv", "vxlan", "tun", "tap", "backhaul", "esp", "xfrm",
+    "tcptun"
 )
 
 

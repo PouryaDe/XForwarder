@@ -490,6 +490,15 @@ class TestModularSubsystems(unittest.TestCase):
         self.assertIn("server_ips", net_info)
         self.assertIn("tunnel_interfaces", net_info)
 
+    def test_virtual_tunnel_prefixes_exclude_tcptun_from_physical_nics(self):
+        """Verifies tcptun*, esp*, gre*, etc. are classified as virtual tunnels and not double-counted."""
+        from core.system_info import is_virtual_tunnel_interface
+
+        for iface in ("tcptun20", "tcptun28", "esp10", "gre1", "ipip2", "awg0", "wg0", "tun0"):
+            self.assertTrue(is_virtual_tunnel_interface(iface), f"Expected virtual tunnel: {iface}")
+        for phys in ("eth0", "ens3", "enp1s0f0", "eno1"):
+            self.assertFalse(is_virtual_tunnel_interface(phys), f"Expected physical NIC: {phys}")
+
     # =========================================================================
     # 7. Service Manager Tests
     # =========================================================================
