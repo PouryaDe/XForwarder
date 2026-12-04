@@ -2348,6 +2348,154 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         self.assertIn('return { authExpired: true };', tun_js)
         self.assertIn('if (res.status === 401 || !document.documentElement.classList.contains("pre-auth"))', tun_js)
 
+    def test_esp_deployment_error_handling_probe_resilience_and_polling_retries(self):
+        from pathlib import Path
+
+        # 1) _format_node_command_error surfaces [ERR] stdout lines & handles edge inputs cleanly
+        self.assertEqual(tunnel_manager._format_node_command_error(None, "fallback"), "fallback")
+        err_msg = tunnel_manager._format_node_command_error(
+            {
+                "ok": False,
+                "error": "SSH command failed with exit code 1",
+                "stderr": "Warning: Permanently added '1.2.3.4' (ED25519) to the list of known hosts.",
+                "stdout": "\x1b[0;31m[ERR]\x1b[0m Failed to load kernel module 'xfrm_interface'.",
+            },
+            "fallback",
+        )
+        self.assertIn("[ERR] Failed to load kernel module 'xfrm_interface'.", err_msg)
+        dual_err = tunnel_manager._format_node_command_error(
+            {"ok": False, "error": "SSH connection timed out", "stdout": "[ERR] Pre-check failed"},
+            "fallback",
+        )
+        self.assertIn("[ERR] Pre-check failed", dual_err)
+        self.assertIn("SSH connection timed out", dual_err)
+
+        # 2) _probe_clean_esp_remote_port skips Iran probe if Kharej responder launch fails & uses 15s deadline
+        calls = []
+        def fake_run_kh_fail(nid, cmd, **kwargs):
+            calls.append((nid, cmd))
+            return {"ok": False, "code": "timeout", "error": "SSH connection timed out"}
+
+        with patch.object(tunnel_manager, "discover_node_tunnels", return_value={"ok": True, "tunnels": []}), \
+             patch.object(tunnel_manager, "run_node_command", side_effect=fake_run_kh_fail):
+            picked, note = tunnel_manager._probe_clean_esp_remote_port(
+                "primary", "kh1", 1,
+                {"iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.2", "local_port": 4502, "port": 4501},
+            )
+        self.assertEqual(picked, 45240)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("Kharej probe start failed", note)
+        self.assertIn("time.monotonic()+15.0", calls[0][1])
+
+        # 3) _probe_clean_esp_remote_port surfaces ir_code error detail in fallback note
+        def fake_run_ir_err(nid, cmd, **kwargs):
+            if nid == "kh1":
+                return {"ok": True, "stdout": ""}
+            return {"ok": True, "stdout": json.dumps({"err": "Operation not permitted"})}
+
+        with patch.object(tunnel_manager, "discover_node_tunnels", return_value={"ok": True, "tunnels": []}), \
+             patch.object(tunnel_manager, "run_node_command", side_effect=fake_run_ir_err), \
+             patch.object(tunnel_manager.time, "sleep"):
+            picked2, note2 = tunnel_manager._probe_clean_esp_remote_port(
+                "primary", "kh1", 1,
+                {"iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.2", "local_port": 4502, "port": 4501},
+            )
+        self.assertEqual(picked2, 45240)
+        self.assertIn("Operation not permitted", note2)
+
+        # 4) deploy_tunnel_pair_sync survives verification exception and logs unhealthy diagnosis warnings
+        with tempfile.TemporaryDirectory() as tmp:
+            tun_file = os.path.join(tmp, "tunnels.json")
+            nodes_file = os.path.join(tmp, "nodes.json")
+            ssh_dir = os.path.join(tmp, "ssh")
+            os.makedirs(ssh_dir, exist_ok=True)
+            with open(os.path.join(ssh_dir, "id_ed25519"), "w", encoding="utf-8") as kf:
+                kf.write("MOCK_KEY")
+            ssh_nodes.save_nodes_store([
+                {"id": "kh1", "host": "203.0.113.2", "port": 22, "username": "root", "key_enrolled": True}
+            ], path_override=nodes_file)
+            job_ok, _, job_id = tunnel_manager._enqueue_tunnel_job(("esp_direct", 1, "primary", "kh1"), "starting", "Deployment job queued")
+            self.assertTrue(job_ok)
+
+            def ok_runner(cmd, **kwargs):
+                return SimpleNamespace(returncode=0, stdout="OK", stderr="")
+
+            cfg = {
+                "protocol": "esp_direct",
+                "iran_node_id": "primary",
+                "kharej_node_id": "kh1",
+                "tunnel_id": 1,
+                "iran_public_ip": "198.51.100.1",
+                "kharej_public_ip": "203.0.113.2",
+                "subnet_prefix": "10.87.1",
+                "mtu": 1400,
+                "mode": "xforwarder",
+                "encap": "no",
+                "psk": "a" * 64,
+                "port": 4501,
+            }
+            with patch("core.ssh_nodes.shutil.which", return_value="/usr/bin/ssh"), \
+                 patch.object(tunnel_manager, "test_tunnel_end_to_end", side_effect=RuntimeError("SSH verify glitch")):
+                ok_dep, err_dep, extra_dep = tunnel_manager.deploy_tunnel_pair_sync(
+                    cfg, job_id=job_id, nodes_path_override=nodes_file,
+                    tunnels_path_override=tun_file, ssh_dir_override=ssh_dir, runner=ok_runner,
+                )
+            self.assertTrue(ok_dep, err_dep)
+            self.assertFalse(extra_dep["diagnostics"]["ok"])
+            snap = tunnel_manager.get_tunnel_job(job_id)
+            self.assertTrue(any("Verification incomplete" in ln["msg"] for ln in snap["logs"]))
+
+            job_ok2, _, job_id2 = tunnel_manager._enqueue_tunnel_job(("esp_direct", 2, "primary", "kh1"), "starting", "Deployment job queued")
+            self.assertTrue(job_ok2)
+            cfg2 = {**cfg, "tunnel_id": 2, "subnet_prefix": "10.87.2"}
+            with patch("core.ssh_nodes.shutil.which", return_value="/usr/bin/ssh"), \
+                 patch.object(tunnel_manager, "test_tunnel_end_to_end", return_value={
+                     "ok": True, "healthy": False, "diagnosis": ["Iran: IKEv2/ESP SA not established"]
+                 }):
+                ok_dep2, err_dep2, extra_dep2 = tunnel_manager.deploy_tunnel_pair_sync(
+                    cfg2, job_id=job_id2, nodes_path_override=nodes_file,
+                    tunnels_path_override=tun_file, ssh_dir_override=ssh_dir, runner=ok_runner,
+                )
+            self.assertTrue(ok_dep2, err_dep2)
+            self.assertFalse(extra_dep2["diagnostics"]["healthy"])
+            snap2 = tunnel_manager.get_tunnel_job(job_id2)
+            self.assertTrue(any("Verification warning: Iran: IKEv2/ESP SA not established" in ln["msg"] for ln in snap2["logs"]))
+
+            # 4b) Kharej failure surfaces ANSI [ERR] stdout reason cleanly
+            def fail_kh_runner(cmd, **kwargs):
+                return SimpleNamespace(returncode=1, stdout="\x1b[0;31m[ERR]\x1b[0m Invalid MTU: 1490", stderr="")
+
+            with patch("core.ssh_nodes.shutil.which", return_value="/usr/bin/ssh"):
+                ok_kh_fail, err_kh_fail, _ = tunnel_manager.deploy_tunnel_pair_sync(
+                    {**cfg, "tunnel_id": 3, "subnet_prefix": "10.87.3"},
+                    nodes_path_override=nodes_file, tunnels_path_override=tun_file,
+                    ssh_dir_override=ssh_dir, runner=fail_kh_runner,
+                )
+            self.assertFalse(ok_kh_fail)
+            self.assertIn("Invalid MTU: 1490", err_kh_fail)
+
+        # 5) Frontend polling retry resilience, DRY helpers & workspace refresh on close/Done
+        repo = Path(__file__).resolve().parent.parent
+        tun_js = (repo / "web" / "js" / "modules" / "tunnels.js").read_text(encoding="utf-8")
+        i18n_js = (repo / "web" / "js" / "modules" / "i18n.js").read_text(encoding="utf-8")
+        modals_css = (repo / "web" / "css" / "modals.css").read_text(encoding="utf-8")
+        style_css = (repo / "web" / "style.css").read_text(encoding="utf-8")
+
+        self.assertIn("function isRetryableJobPollError(", tun_js)
+        self.assertIn("function beginModalJobTracking(", tun_js)
+        self.assertIn("function closeJobProgressModal(", tun_js)
+        self.assertIn("isRetryableJobPollError(e) && retryCount < maxRetries", tun_js)
+        self.assertIn("isRetryableJobPollError(err) && consecutiveErrors < maxTransientErrors", tun_js)
+        self.assertIn('modal.dataset.jobPendingRefresh = "1"', tun_js)
+        self.assertIn("lastTunnelsFetchTs > prevFetchTs", tun_js)
+        self.assertIn("const needsRefresh = modal.dataset.jobPendingRefresh === \"1\";", tun_js)
+        self.assertIn("wiz-job-status is-warn", tun_js)
+        self.assertIn(".wiz-job-status.is-warn", modals_css)
+        self.assertIn(".wiz-job-status.is-warn", style_css)
+        self.assertIn('"tunnels.job_retrying":', i18n_js)
+        self.assertIn('"tunnels.job_done_warn":', i18n_js)
+        self.assertIn('"tunnels.job_lost_conn":', i18n_js)
+
 
 if __name__ == "__main__":
     unittest.main()

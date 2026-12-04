@@ -118,7 +118,56 @@ async function parseJsonSafe(res) {
     try {
         return JSON.parse(text);
     } catch (_) {
-        return { ok: false, error: `HTTP ${res.status}: ${text.replace(/<[^>]+>/g, " ").trim().slice(0, 140) || "Invalid server response"}` };
+        return { ok: false, _parseError: true, error: `HTTP ${res.status}: ${text.replace(/<[^>]+>/g, " ").trim().slice(0, 140) || "Invalid server response"}` };
+    }
+}
+
+/** Returns true when a job-poll error is transient (network/timeout/5xx/429) and safe to retry. */
+function isRetryableJobPollError(err, res = null, data = null) {
+    if (res) {
+        if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 400) return false;
+        if ([429, 500, 502, 503, 504].includes(res.status)) return true;
+        if (data?._parseError) return true;
+        return false;
+    }
+    if (err?.retryable === true) return true;
+    if (err?.retryable === false) return false;
+    if (err?.name === "TypeError" || err?.name === "TimeoutError" || err?.name === "AbortError") return true;
+    return /failed to fetch|networkerror|load failed|timed out|err_network/i.test(String(err?.message || ""));
+}
+
+/** Initializes active poll token and pending-refresh state for a modal job session. */
+function beginModalJobTracking(modalId, jobId, getTimer, clearTimer) {
+    const activeTimer = getTimer();
+    if (activeTimer) {
+        clearTimeout(activeTimer);
+        clearTimer();
+    }
+    const modal = document.getElementById(modalId);
+    const pollToken = `${jobId}:${Date.now()}`;
+    if (modal) {
+        modal.dataset.pollToken = pollToken;
+        modal.dataset.jobPendingRefresh = "1";
+    }
+    return pollToken;
+}
+
+/** Closes a job-progress modal cleanly and refreshes tunnels if a started job had not completed UI sync. */
+function closeJobProgressModal(modalId, getTimer, clearTimer) {
+    const activeTimer = getTimer();
+    if (activeTimer) {
+        clearTimeout(activeTimer);
+        clearTimer();
+    }
+    const modal = document.getElementById(modalId);
+    if (modal) {
+        modal.dataset.pollToken = "";
+        const needsRefresh = modal.dataset.jobPendingRefresh === "1";
+        modal.dataset.jobPendingRefresh = "0";
+        modal.classList.remove("show");
+        if (needsRefresh && document.documentElement.classList.contains("pre-auth")) {
+            loadTunnelsWorkspace(false, { force: true });
+        }
     }
 }
 
@@ -951,11 +1000,7 @@ export function openCreateTunnelModal(opts = {}) {
 }
 
 export function closeTunnelWizardModal() {
-    if (wizardJobPollTimer) {
-        clearTimeout(wizardJobPollTimer);
-        wizardJobPollTimer = null;
-    }
-    document.getElementById("tunnelWizardModal")?.classList.remove("show");
+    closeJobProgressModal("tunnelWizardModal", () => wizardJobPollTimer, () => { wizardJobPollTimer = null; });
 }
 
 export function syncWizardEspEncapVisibility() {
@@ -1123,10 +1168,16 @@ async function handleDeployTunnelSubmit(e) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),
         });
-        const data = await res.json();
-        if (!res.ok || !data.ok) {
+        const data = await parseJsonSafe(res);
+        if (!res.ok || !data.ok || !data.job_id) {
             throw new Error(data.error || "Failed to start tunnel deployment");
         }
+        const pollToken = beginModalJobTracking(
+            "tunnelWizardModal",
+            data.job_id,
+            () => wizardJobPollTimer,
+            () => { wizardJobPollTimer = null; }
+        );
         document.getElementById("wizFormPane").style.display = "none";
         document.getElementById("wizProgressPane").style.display = "block";
         document.getElementById("btnWizDone").style.display = "none";
@@ -1137,7 +1188,7 @@ async function handleDeployTunnelSubmit(e) {
         }
         const logEl = document.getElementById("wizJobLogs");
         if (logEl) logEl.innerHTML = "";
-        pollTunnelDeploymentJob(data.job_id, prevTunnelKeys);
+        pollTunnelDeploymentJob(data.job_id, prevTunnelKeys, pollToken);
     } catch (err) {
         if (errBox) {
             errBox.textContent = err.message;
@@ -1151,11 +1202,16 @@ async function handleDeployTunnelSubmit(e) {
     }
 }
 
+/** Polls an async modal deployment/rebuild job with bounded retry backoff on transient network errors. */
 async function pollModalJobProgress(opts) {
-    const { jobId, modalId, stepElId, logElId, doneBtnId, timerSetter, prevTunnelKeys = null, runningLabel = null } = opts;
+    const {
+        jobId, modalId, stepElId, logElId, doneBtnId, timerSetter,
+        prevTunnelKeys = null, runningLabel = null, pollToken = "",
+        retryCount = 0, maxRetries = 12,
+    } = opts;
     if (!document.documentElement.classList.contains("pre-auth")) return;
     const modal = document.getElementById(modalId);
-    if (modal && !modal.classList.contains("show")) return;
+    if (modal && (!modal.classList.contains("show") || (pollToken && modal.dataset.pollToken !== pollToken))) return;
     const stepEl = document.getElementById(stepElId);
     const logEl = document.getElementById(logElId);
     const doneBtn = document.getElementById(doneBtnId);
@@ -1163,43 +1219,84 @@ async function pollModalJobProgress(opts) {
     try {
         const res = await fetch(`${API_BASE}/tunnels/jobs/${encodeURIComponent(jobId)}`);
         if (res.status === 401 || !document.documentElement.classList.contains("pre-auth")) return;
-        if (modal && !modal.classList.contains("show")) return;
-        const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || "Job lookup failed");
+        if (modal && (!modal.classList.contains("show") || (pollToken && modal.dataset.pollToken !== pollToken))) return;
+        const data = await parseJsonSafe(res);
+        if (!res.ok || !data.ok || !data.job) {
+            const err = new Error(data.error || `Job lookup failed (HTTP ${res.status})`);
+            err.retryable = isRetryableJobPollError(err, res, data);
+            throw err;
+        }
         const job = data.job;
 
-        if (stepEl) {
-            const runTxt = runningLabel || t("tunnels.job_running", {}, "Deploying");
-            const stepText = job.status === "succeeded"
-                ? t("tunnels.job_done", {}, "Tunnel Pair Active & Verified")
-                : (job.status === "failed" ? `${t("tunnels.job_failed", {}, "Deployment Failed")}: ${job.error}` : `${runTxt}: ${job.step}`);
-            stepEl.className = `wiz-job-status ${job.status === "succeeded" ? "is-ok" : (job.status === "failed" ? "is-err" : "is-run")}`;
-            stepEl.innerHTML = job.status === "running"
-                ? `<span class="btn-spinner wiz-step-spinner"></span><span>${escapeHtml(stepText)}</span>`
-                : `<span>${escapeHtml(stepText)}</span>`;
-        }
         if (logEl) {
             logEl.innerHTML = (job.logs || []).map(l => `<div>&rsaquo; ${escapeHtml(l.msg)}</div>`).join("");
             logEl.scrollTop = logEl.scrollHeight;
         }
 
         if (job.status === "running") {
-            const tid = setTimeout(() => pollModalJobProgress(opts), 850);
+            if (stepEl) {
+                const runTxt = runningLabel || t("tunnels.job_running", {}, "Deploying");
+                stepEl.className = "wiz-job-status is-run";
+                stepEl.innerHTML = `<span class="btn-spinner wiz-step-spinner"></span><span>${escapeHtml(`${runTxt}: ${job.step}`)}</span>`;
+            }
+            const tid = setTimeout(() => pollModalJobProgress({ ...opts, retryCount: 0 }), 850);
             if (typeof timerSetter === "function") timerSetter(tid);
         } else {
+            if (modal) modal.dataset.jobPendingRefresh = "0";
+            if (stepEl) {
+                const diag = job.result?.diagnostics;
+                if (job.status === "succeeded" && diag && diag.ok && diag.healthy === false) {
+                    const firstWarn = Array.isArray(diag.diagnosis) && diag.diagnosis.length ? `: ${diag.diagnosis[0]}` : "";
+                    stepEl.className = "wiz-job-status is-warn";
+                    stepEl.innerHTML = `<span>${escapeHtml(`${t("tunnels.job_done_warn", {}, "Tunnel Deployed with Verification Warnings")}${firstWarn}`)}</span>`;
+                } else if (job.status === "succeeded") {
+                    stepEl.className = "wiz-job-status is-ok";
+                    stepEl.innerHTML = `<span>${escapeHtml(t("tunnels.job_done", {}, "Tunnel Pair Active & Verified"))}</span>`;
+                } else {
+                    stepEl.className = "wiz-job-status is-err";
+                    stepEl.innerHTML = `<span>${escapeHtml(`${t("tunnels.job_failed", {}, "Deployment Failed")}: ${job.error || "Unknown error"}`)}</span>`;
+                }
+            }
             if (doneBtn) doneBtn.style.display = "inline-flex";
             await loadTunnelsWorkspace(false, { prevTunnelKeys, force: true });
         }
     } catch (e) {
+        if (!document.documentElement.classList.contains("pre-auth")) return;
+        if (modal && (!modal.classList.contains("show") || (pollToken && modal.dataset.pollToken !== pollToken))) return;
+
+        if (isRetryableJobPollError(e) && retryCount < maxRetries) {
+            const nextRetry = retryCount + 1;
+            const delayMs = Math.min(3500, 1000 + retryCount * 250);
+            if (stepEl) {
+                const retryMsg = t(
+                    "tunnels.job_retrying",
+                    { attempt: nextRetry, max: maxRetries },
+                    `Connection interrupted — retrying (${nextRetry}/${maxRetries})...`
+                );
+                stepEl.className = "wiz-job-status is-run";
+                stepEl.innerHTML = `<span class="btn-spinner wiz-step-spinner"></span><span>${escapeHtml(retryMsg)}</span>`;
+            }
+            const tid = setTimeout(() => pollModalJobProgress({ ...opts, retryCount: nextRetry }), delayMs);
+            if (typeof timerSetter === "function") timerSetter(tid);
+            return;
+        }
+
+        const msg = isRetryableJobPollError(e)
+            ? t("tunnels.job_lost_conn", { err: e.message }, `Lost connection while monitoring job (${e.message}). Click Done to refresh tunnels.`)
+            : e.message;
         if (stepEl) {
-            stepEl.innerHTML = `<span>${escapeHtml(e.message)}</span>`;
+            stepEl.innerHTML = `<span>${escapeHtml(msg)}</span>`;
             stepEl.className = "wiz-job-status is-err";
         }
         if (doneBtn) doneBtn.style.display = "inline-flex";
+        const prevFetchTs = lastTunnelsFetchTs;
+        await loadTunnelsWorkspace(false, { prevTunnelKeys, force: true });
+        // Only clear pending-refresh flag when the workspace fetch actually succeeded
+        if (modal && lastTunnelsFetchTs > prevFetchTs) modal.dataset.jobPendingRefresh = "0";
     }
 }
 
-function pollTunnelDeploymentJob(jobId, prevTunnelKeys = null) {
+function pollTunnelDeploymentJob(jobId, prevTunnelKeys = null, pollToken = "") {
     return pollModalJobProgress({
         jobId,
         modalId: "tunnelWizardModal",
@@ -1208,6 +1305,7 @@ function pollTunnelDeploymentJob(jobId, prevTunnelKeys = null) {
         doneBtnId: "btnWizDone",
         timerSetter: tid => { wizardJobPollTimer = tid; },
         prevTunnelKeys,
+        pollToken,
     });
 }
 
@@ -1222,12 +1320,8 @@ function syncRebuildEspEncapVisibility() {
 }
 
 export function closeRebuildTunnelModal() {
-    if (rebuildJobPollTimer) {
-        clearTimeout(rebuildJobPollTimer);
-        rebuildJobPollTimer = null;
-    }
     rebuildTargetIdx = -1;
-    document.getElementById("rebuildTunnelModal")?.classList.remove("show");
+    closeJobProgressModal("rebuildTunnelModal", () => rebuildJobPollTimer, () => { rebuildJobPollTimer = null; });
 }
 
 export function openRebuildTunnelModal(idx) {
@@ -1321,9 +1415,15 @@ async function handleRebuildTunnelSubmit(e) {
             body: JSON.stringify(payload),
         });
         const data = await parseJsonSafe(res);
-        if (!res.ok || !data.ok) {
+        if (!res.ok || !data.ok || !data.job_id) {
             throw new Error(data.error || "Failed to start tunnel rebuild");
         }
+        const pollToken = beginModalJobTracking(
+            "rebuildTunnelModal",
+            data.job_id,
+            () => rebuildJobPollTimer,
+            () => { rebuildJobPollTimer = null; }
+        );
         document.getElementById("rebFormPane").style.display = "none";
         document.getElementById("rebProgressPane").style.display = "block";
         document.getElementById("btnRebDone").style.display = "none";
@@ -1342,6 +1442,7 @@ async function handleRebuildTunnelSubmit(e) {
             doneBtnId: "btnRebDone",
             timerSetter: tid => { rebuildJobPollTimer = tid; },
             runningLabel: t("tunnels.rebuilding_btn", {}, "Rebuilding"),
+            pollToken,
         });
     } catch (err) {
         if (errBox) {
@@ -1361,25 +1462,41 @@ async function handleRebuildTunnelSubmit(e) {
 /** Polls an asynchronous tunnel action job until completion or bounded deadline. */
 async function pollTunnelActionJob(jobId) {
     const deadline = Date.now() + 150000;
+    let consecutiveErrors = 0;
+    const maxTransientErrors = 10;
     while (Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 500));
+        await new Promise(resolve => setTimeout(resolve, 650));
         if (!document.documentElement.classList.contains("pre-auth")) {
             return { authExpired: true };
         }
-        const res = await fetch(`${API_BASE}/tunnels/jobs/${encodeURIComponent(jobId)}`);
-        if (res.status === 401 || !document.documentElement.classList.contains("pre-auth")) {
-            return { authExpired: true };
-        }
-        const data = await parseJsonSafe(res);
-        if (!res.ok || !data.ok || !data.job) {
-            throw new Error(data.error || "Failed to read tunnel action status");
-        }
-        const job = data.job;
-        if (job.status === "succeeded") {
-            return job;
-        }
-        if (job.status === "failed") {
-            throw new Error(job.error || "Tunnel action failed");
+        try {
+            const res = await fetch(`${API_BASE}/tunnels/jobs/${encodeURIComponent(jobId)}`);
+            if (res.status === 401 || !document.documentElement.classList.contains("pre-auth")) {
+                return { authExpired: true };
+            }
+            const data = await parseJsonSafe(res);
+            if (!res.ok || !data.ok || !data.job) {
+                const err = new Error(data.error || "Failed to read tunnel action status");
+                err.retryable = isRetryableJobPollError(err, res, data);
+                throw err;
+            }
+            consecutiveErrors = 0;
+            const job = data.job;
+            if (job.status === "succeeded") {
+                return job;
+            }
+            if (job.status === "failed") {
+                const failErr = new Error(job.error || "Tunnel action failed");
+                failErr.retryable = false;
+                throw failErr;
+            }
+        } catch (err) {
+            if (isRetryableJobPollError(err) && consecutiveErrors < maxTransientErrors) {
+                consecutiveErrors += 1;
+                await new Promise(resolve => setTimeout(resolve, Math.min(2500, 600 * consecutiveErrors)));
+                continue;
+            }
+            throw err;
         }
     }
     throw new Error("Tunnel action timed out while waiting for server response");

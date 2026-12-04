@@ -14243,6 +14243,7 @@ input#formCategory::-webkit-list-button {
     border-top-color: var(--cyan, #46d6e6);
 }
 .wiz-job-status.is-ok { background: rgba(52, 224, 161, 0.14); color: var(--ok, #34e0a1); }
+.wiz-job-status.is-warn { background: rgba(255, 182, 72, 0.14); color: var(--warn, #ffb648); }
 .wiz-job-status.is-err { background: rgba(255, 107, 87, 0.14); color: var(--bad, #ff6b57); }
 
 .wiz-job-logs {

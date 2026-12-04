@@ -1,14 +1,13 @@
 {
-  "last_updated": "2026-12-03T22:30:00+03:30",
-  "active_task": "DSR Direct 3-Hop Hybrid UDP Probe, Exit Target Metrics & L4 Reason Preservation (v1.17.2)",
+  "last_updated": "2026-12-04T03:30:00+03:30",
+  "active_task": "Resilient Tunnel Job Polling and ESP Deployment Error Handling (v1.17.3)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Scoped 3-hop nftables_dsr_direct L4 TCP handshake checks strictly to protocol=='tcp' in core/engine.py so protocol=='both' rules carrying UDP-only services (e.g. WireGuard) evaluate ICMP + blackhole health cleanly whether idle or busy",
-    "Preserved exact l4_fail_reason on stat['reason'] and dest_metrics[prio]['reason'] in core/engine.py instead of overwriting with generic classify_status() unreachable text",
-    "Resolved exit_target (iface=None) in core/metrics.py (_resolve_dest_probe_target), core/web_server.py (/api/test-target with strict 400 validation), and web/js/modules/rules.js (DRY getDestExitTarget) to fix 100% probe loss mismatches",
-    "Updated EN/FA method guides in web/js/modules/rule_modal.js and i18n.js recommending NFTables (Kernel DNAT) + UDP for UDP-only services like WireGuard",
-    "Bumped SemVer PATCH to v1.17.2 across all synchronized targets, updated Experience 031, AGENTS.md & rules, and verified via verify-all.py"
+    "Added bounded progressive-backoff transient retries in web/js/modules/tunnels.js (pollModalJobProgress and pollTunnelActionJob) using shared DRY helpers (isRetryableJobPollError, beginModalJobTracking, closeJobProgressModal) and parseJsonSafe",
+    "Surfaced verification warnings via .wiz-job-status.is-warn and ensured stale workspaces refresh on modal close/Done when loadTunnelsWorkspace had not yet succeeded",
+    "Hardened core/tunnel_manager.py with _format_node_command_error (ANSI-stripped [ERR] stdout extraction), 15s Kharej ECMP responder deadline + fast Kharej SSH failure fallback, and non-fatal post-deploy test_tunnel_end_to_end logging",
+    "Added unit & edge-case tests in tests/test_tunnels_and_nodes.py, bumped SemVer PATCH to v1.17.3 across synchronized targets, logged Experience 032, updated AGENTS.md, and verified via verify-all.py"
   ],
   "next_steps": [],
   "notes": "Verified via .agents/scripts/verify-all.py and updated graphify-out."

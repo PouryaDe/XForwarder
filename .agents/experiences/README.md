@@ -35,3 +35,4 @@ Records of architectural decisions, critical invariants, and lessons learned dur
 | `029` | [DSR Exit Transparent Bind and HAProxy StartLimit Recovery](029-dsr-exit-transparent-bind-and-haproxy-startlimit-recovery.md) | `Networking & Reliability` | 2026-12-02 |
 | `030` | [ESP Stateless Portmap Checksum Guard and Login Modal Cleanup](030-esp-stateless-portmap-checksum-guard-and-login-modal-cleanup.md) | `Networking` | 2026-12-03 |
 | `031` | [DSR Direct 3-Hop Hybrid UDP Probe and Exit Target Metrics](031-dsr-direct-3-hop-hybrid-udp-probe-and-exit-target-metrics.md) | `Networking & Routing` | 2026-12-03 |
+| `032` | [Resilient Tunnel Job Polling and ESP Deployment Error Handling](032-resilient-tunnel-job-polling-and-esp-deployment-error-handling.md) | `Networking & UI` | 2026-12-03 |

@@ -558,6 +558,25 @@ def _parse_xfwd_diag(stdout: str) -> Optional[Dict[str, Any]]:
     return parsed
 
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _format_node_command_error(res: Any, default_msg: str) -> str:
+    """Extracts a clean human-readable error from a node command result, surfacing `[ERR]` stdout lines."""
+    if not isinstance(res, dict):
+        return default_msg
+    raw_err = _ANSI_ESCAPE_RE.sub("", str(res.get("error") or res.get("stderr") or "")).strip()
+    raw_out = _ANSI_ESCAPE_RE.sub("", str(res.get("stdout") or "")).strip()
+    err_lines = [ln.strip() for ln in raw_out.splitlines() if "[ERR]" in ln]
+    if err_lines:
+        last_err = err_lines[-1]
+        if not raw_err or raw_err.startswith("Exit ") or raw_err.startswith("SSH command failed with exit code"):
+            return last_err[:500]
+        if last_err not in raw_err:
+            return f"{last_err} ({raw_err})"[:500]
+    return (raw_err or raw_out or default_msg)[:500]
+
+
 def _update_job(job_id: str, **updates: Any) -> None:
     with _JOBS_LOCK:
         job = _JOBS.get(job_id)
@@ -644,7 +663,7 @@ def deploy_tunnel_pair_sync(
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
     if not kh_res.get("ok"):
-        return False, f"Kharej setup failed: {kh_res.get('error') or kh_res.get('stderr') or 'Kharej installation failed'}", {}
+        return False, f"Kharej setup failed: {_format_node_command_error(kh_res, 'Kharej installation failed')}", {}
 
     _log("deploy_iran", f"Installing {meta['name']} (Iran/Relay) on {iran_id}...")
     ir_res = run_node_command(
@@ -657,7 +676,7 @@ def deploy_tunnel_pair_sync(
             kharej_id, build_lifecycle_command(kh_script, "uninstall", tid), timeout=30.0,
             nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
         )
-        err_detail = ir_res.get("error") or ir_res.get("stderr") or "Iran installation failed"
+        err_detail = _format_node_command_error(ir_res, "Iran installation failed")
         return False, f"Iran setup failed (Kharej rolled back cleanly): {err_detail}", {"rolled_back": True}
 
     pair_id = f"{proto}:{iran_id}:{tid}->{kharej_id}:{tid}"
@@ -691,14 +710,30 @@ def deploy_tunnel_pair_sync(
     _log("verify", "Verifying tunnel handshake and connectivity...")
     if runner is None:
         time.sleep(1.2)
-    diag = test_tunnel_end_to_end(
-        {
-            "protocol": proto,
-            "iran": {"node_id": iran_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}", "remote_tun": f"{deploy_cfg['subnet_prefix']}.2", "mtu": deploy_cfg["mtu"], "port": deploy_cfg.get("port", meta["default_port"])},
-            "kharej": {"node_id": kharej_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}", "remote_tun": f"{deploy_cfg['subnet_prefix']}.1", "mtu": deploy_cfg["mtu"], "port": deploy_cfg.get("port", meta["default_port"])},
-        },
-        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
-    )
+    try:
+        diag = test_tunnel_end_to_end(
+            {
+                "protocol": proto,
+                "iran": {"node_id": iran_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}", "remote_tun": f"{deploy_cfg['subnet_prefix']}.2", "mtu": deploy_cfg["mtu"], "port": deploy_cfg.get("port", meta["default_port"])},
+                "kharej": {"node_id": kharej_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}", "remote_tun": f"{deploy_cfg['subnet_prefix']}.1", "mtu": deploy_cfg["mtu"], "port": deploy_cfg.get("port", meta["default_port"])},
+            },
+            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+        )
+    except Exception as exc:
+        diag = {"ok": False, "healthy": False, "error": f"Verification check exception: {exc}", "diagnosis": []}
+
+    if diag.get("ok") and diag.get("healthy"):
+        _log("verify", "Verification passed: control-plane, tunnel ICMP, and PMTU checks are healthy.")
+    elif diag.get("ok") and not diag.get("healthy"):
+        diag_msgs = [str(d) for d in (diag.get("diagnosis") or []) if d]
+        if diag_msgs:
+            for d_msg in diag_msgs[:3]:
+                _log("verify", f"Verification warning: {d_msg}")
+        else:
+            _log("verify", "Verification warning: tunnel deployed, but end-to-end health check reported issues.")
+    elif diag.get("error"):
+        _log("verify", f"Verification incomplete: {diag['error']}")
+
     extra: Dict[str, Any] = {"pair": record, "diagnostics": diag}
     if probe_note:
         extra["probe_note"] = probe_note
@@ -744,7 +779,13 @@ def start_create_tunnel_job(raw_payload: Dict[str, Any]) -> Tuple[bool, str, Dic
         try:
             ok_dep, dep_err, dep_res = deploy_tunnel_pair_sync(clean, job_id=job_id)
             if ok_dep:
-                _update_job(job_id, status="succeeded", step="done", result=dep_res, log="Tunnel pair active and verified")
+                diag_res = dep_res.get("diagnostics") if isinstance(dep_res, dict) else None
+                final_log = (
+                    "Tunnel pair deployed with verification warnings"
+                    if isinstance(diag_res, dict) and diag_res.get("ok") and diag_res.get("healthy") is False
+                    else "Tunnel pair active and verified"
+                )
+                _update_job(job_id, status="succeeded", step="done", result=dep_res, log=final_log)
             else:
                 _update_job(job_id, status="failed", step="failed", error=dep_err, log=f"ERROR: {dep_err}")
         except Exception as exc:
@@ -776,11 +817,14 @@ def _probe_clean_esp_remote_port(
     ike_base = int(cfg.get("port") or 4501)
     used_ports: Set[int] = set()
 
-    disc = discover_node_tunnels(
-        kharej_id,
-        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
-    )
-    if disc.get("ok"):
+    try:
+        disc = discover_node_tunnels(
+            kharej_id,
+            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+        )
+    except Exception:
+        disc = {}
+    if isinstance(disc, dict) and disc.get("ok"):
         for ep in disc.get("tunnels") or []:
             try:
                 ep_id = int(ep.get("id") or 0)
@@ -833,7 +877,7 @@ def _probe_clean_esp_remote_port(
         "   s.bind(('0.0.0.0',p)); s.setblocking(False); socks[s]=p\n"
         "  except Exception:\n"
         "   s.close()\n"
-        " dl=time.monotonic()+6.0\n"
+        " dl=time.monotonic()+15.0\n"
         " while socks and time.monotonic()<dl:\n"
         "  r,_,_=select.select(list(socks),[],[],0.25)\n"
         "  for s in r:\n"
@@ -845,12 +889,17 @@ def _probe_clean_esp_remote_port(
         "finally:\n"
         " for s in socks: s.close()\n"
     )
-    run_node_command(
+    kh_probe_res = run_node_command(
         kharej_id,
         f"nohup python3 -c {shlex.quote(kh_code)} </dev/null >/dev/null 2>&1 &",
         timeout=10.0,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
     )
+    if not kh_probe_res.get("ok"):
+        return candidates[0], (
+            f"ECMP probe skipped (Kharej probe start failed: {_format_node_command_error(kh_probe_res, 'SSH error')}); "
+            f"using deterministic Kharej port {candidates[0]}."
+        )
     time.sleep(0.25)
 
     ir_code = (
@@ -925,6 +974,7 @@ def _probe_clean_esp_remote_port(
         timeout=12.0,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
     )
+    probe_err_note = ""
     if pr_res.get("ok") and pr_res.get("stdout"):
         try:
             data = json.loads(str(pr_res["stdout"]).strip().splitlines()[-1])
@@ -945,10 +995,14 @@ def _probe_clean_esp_remote_port(
                     return best_port, (
                         f"ECMP probe selected Kharej UDP port {best_port} ({best_rx}/{_ECMP_PROBE_ROUNDS} 1.1KB replies, {best_avg:.1f} ms score)."
                     )
+            elif isinstance(data, dict) and data.get("err"):
+                probe_err_note = f" ({str(data['err'])[:120]})"
         except Exception:
             pass
+    elif not pr_res.get("ok"):
+        probe_err_note = f" ({_format_node_command_error(pr_res, 'probe command failed')[:120]})"
 
-    return candidates[0], f"ECMP probe unavailable or blocked; using deterministic Kharej port {candidates[0]}."
+    return candidates[0], f"ECMP probe unavailable or blocked{probe_err_note}; using deterministic Kharej port {candidates[0]}."
 
 
 def _read_endpoint_rebuild_metadata(
