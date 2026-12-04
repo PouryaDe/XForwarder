@@ -48,6 +48,14 @@
 #define SMALL_PKT_THRESHOLD 256
 #define DRAIN_GRACE_SECS 3
 #define CONNECT_TIMEOUT_SECS 10
+#define OBFS_NONE 0
+#define OBFS_XOR 1
+#define OBFS_NONCE_LEN 16
+#define ECMP_RTT_RATIO_PCT 155
+#define ECMP_RTT_SLACK_US 40000U
+#define ECMP_MIN_AGE_SECS 0
+#define ECMP_REROLL_COOLDOWN 4
+#define ECMP_MAX_REROLLS_PER_MIN 6
 
 #define AUTH_MAGIC "XMTUN2"
 #define AUTH_MAGIC_LEN 6
@@ -60,6 +68,12 @@ typedef enum {
 } run_mode_t;
 
 typedef struct {
+    uint64_t state;
+    uint64_t ks;
+    int rem;
+} obfs_ctx_t;
+
+typedef struct {
     int fd;
     int authed;
     int connecting;
@@ -67,8 +81,14 @@ typedef struct {
     int draining;
     int wr_shut;
     int slot_group;
+    int slow_ecmp;
+    int nonce_done;
+    uint32_t rtt_us;
     uint64_t auth_seq;
+    obfs_ctx_t tx_obfs;
+    obfs_ctx_t rx_obfs;
     time_t last_attempt;
+    time_t established_at;
     time_t rotate_at;
     time_t drain_started_at;
 
@@ -98,6 +118,8 @@ static int g_num_streams = 8;
 static int g_race_data = 2;
 static int g_race_small = 3;
 static int g_stream_ttl = 0;
+static int g_obfs_mode = OBFS_NONE;
+static int g_ecmp_guard = 1;
 static char g_psk[MAX_PSK_LEN] = "xmanager-default-psk";
 static tcp_stream_t g_streams[MAX_CONN];
 static time_t g_lane_last_attempt[MAX_STREAMS];
@@ -106,6 +128,9 @@ static uint32_t g_tx_seq = 0;
 static uint32_t g_rr_cursor = 0;
 static uint64_t g_auth_seq = 0;
 static time_t g_server_excess_since = 0;
+static time_t g_last_rtt_check = 0;
+static time_t g_ecmp_win_start = 0;
+static int g_ecmp_rerolls = 0;
 
 static void handle_sig(int sig) {
     (void)sig;
@@ -242,6 +267,66 @@ static int dedup_check_and_mark(uint32_t seq) {
     return 1;
 }
 
+static uint64_t obfs_mix64(uint64_t z) {
+    z += 0x9e3779b97f4a7c15ULL;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+static uint64_t obfs_seed(const char *psk, const uint8_t *nonce, uint64_t dir_tag) {
+    uint64_t h = 14695981039346656037ULL ^ dir_tag;
+    size_t psk_len = strnlen(psk, MAX_PSK_LEN - 1);
+    for (size_t i = 0; i < psk_len; i++) {
+        h ^= (uint64_t)(uint8_t)psk[i];
+        h *= 1099511628211ULL;
+    }
+    for (size_t i = 0; i < OBFS_NONCE_LEN; i++) {
+        h ^= (uint64_t)nonce[i] + ((uint64_t)i << 8);
+        h *= 1099511628211ULL;
+    }
+    return obfs_mix64(h);
+}
+
+static void obfs_ctx_init(obfs_ctx_t *ctx, const char *psk, const uint8_t *nonce, uint64_t dir_tag) {
+    ctx->state = obfs_seed(psk, nonce, dir_tag);
+    ctx->ks = 0;
+    ctx->rem = 0;
+}
+
+static void obfs_xor_inplace(obfs_ctx_t *ctx, uint8_t *buf, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        if (ctx->rem == 0) {
+            ctx->state = obfs_mix64(ctx->state);
+            ctx->ks = ctx->state;
+            ctx->rem = 8;
+        }
+        buf[i] ^= (uint8_t)(ctx->ks & 0xFFU);
+        ctx->ks >>= 8;
+        ctx->rem--;
+    }
+}
+
+static void fill_random_nonce(uint8_t *out, size_t len) {
+    int ufd = open("/dev/urandom", O_RDONLY);
+    size_t got = 0;
+    if (ufd >= 0) {
+        while (got < len) {
+            ssize_t r = read(ufd, out + got, len - got);
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+        close(ufd);
+    }
+    if (got < len) {
+        uint64_t s = obfs_mix64((uint64_t)time(NULL) ^ ((uint64_t)getpid() << 16) ^ (uint64_t)(++g_auth_seq));
+        while (got < len) {
+            s = obfs_mix64(s);
+            out[got++] = (uint8_t)(s & 0xFFU);
+        }
+    }
+}
+
 static void close_stream(tcp_stream_t *st) {
     if (st->fd >= 0) {
         epoll_ctl(g_epoll_fd, EPOLL_CTL_DEL, st->fd, NULL);
@@ -254,7 +339,13 @@ static void close_stream(tcp_stream_t *st) {
     st->draining = 0;
     st->wr_shut = 0;
     st->slot_group = -1;
+    st->slow_ecmp = 0;
+    st->nonce_done = 0;
+    st->rtt_us = 0;
     st->auth_seq = 0;
+    memset(&st->tx_obfs, 0, sizeof(st->tx_obfs));
+    memset(&st->rx_obfs, 0, sizeof(st->rx_obfs));
+    st->established_at = 0;
     st->rotate_at = 0;
     st->drain_started_at = 0;
     st->rx_len = 0;
@@ -272,7 +363,7 @@ static void start_stream_drain(tcp_stream_t *st, time_t now) {
     }
 }
 
-static int queue_tx(tcp_stream_t *st, const uint8_t *data, size_t len) {
+static int queue_tx_internal(tcp_stream_t *st, const uint8_t *data, size_t len, int mask) {
     if (st->tx_head == st->tx_tail) {
         st->tx_head = 0;
         st->tx_tail = 0;
@@ -293,8 +384,15 @@ static int queue_tx(tcp_stream_t *st, const uint8_t *data, size_t len) {
         st->tx_tail = used;
     }
     memcpy(st->tx_buf + st->tx_tail, data, len);
+    if (mask) {
+        obfs_xor_inplace(&st->tx_obfs, st->tx_buf + st->tx_tail, len);
+    }
     st->tx_tail += len;
     return 0;
+}
+
+static int queue_tx(tcp_stream_t *st, const uint8_t *data, size_t len) {
+    return queue_tx_internal(st, data, len, g_obfs_mode == OBFS_XOR);
 }
 
 static int flush_tx(tcp_stream_t *st) {
@@ -325,6 +423,18 @@ static void send_auth_frame(tcp_stream_t *st) {
     memset(frame, 0, sizeof(frame));
     memcpy(frame, AUTH_MAGIC, AUTH_MAGIC_LEN);
     memcpy(frame + AUTH_MAGIC_LEN, g_psk, psk_len);
+
+    if (g_obfs_mode == OBFS_XOR) {
+        uint8_t nonce[OBFS_NONCE_LEN];
+        fill_random_nonce(nonce, sizeof(nonce));
+        obfs_ctx_init(&st->tx_obfs, g_psk, nonce, 1ULL);
+        obfs_ctx_init(&st->rx_obfs, g_psk, nonce, 2ULL);
+        st->nonce_done = 1;
+        if (queue_tx_internal(st, nonce, sizeof(nonce), 0) != 0) {
+            close_stream(st);
+            return;
+        }
+    }
     if (queue_tx(st, frame, sizeof(frame)) == 0) {
         if (flush_tx(st) < 0) {
             close_stream(st);
@@ -386,6 +496,9 @@ static void client_connect_stream(int slot, int lane, int staggered) {
     st->draining = 0;
     st->wr_shut = 0;
     st->slot_group = lane;
+    st->slow_ecmp = 0;
+    st->nonce_done = 0;
+    st->rtt_us = 0;
     st->rx_len = 0;
     st->tx_head = 0;
     st->tx_tail = 0;
@@ -395,6 +508,7 @@ static void client_connect_stream(int slot, int lane, int staggered) {
         st->connecting = 0;
         st->authed = 1;
         st->epoll_out_armed = 0;
+        st->established_at = now;
         st->auth_seq = ++g_auth_seq;
         st->rotate_at = compute_rotate_deadline(now, lane, staggered);
         epoll_add(fd, EPOLLIN, st);
@@ -471,8 +585,15 @@ static void handle_tun_read(void) {
     uint8_t buf[MAX_PKT_SIZE + PKT_HDR_LEN];
     int ready_idx[MAX_CONN];
     int ready_cnt = 0;
+    int fast_cnt = 0;
+    for (int i = 0; i < MAX_CONN; i++) {
+        if (g_streams[i].fd >= 0 && g_streams[i].authed && !g_streams[i].draining && !g_streams[i].slow_ecmp) {
+            fast_cnt++;
+        }
+    }
     for (int i = 0; i < MAX_CONN; i++) {
         if (g_streams[i].fd >= 0 && g_streams[i].authed && !g_streams[i].draining) {
+            if (fast_cnt > 0 && g_streams[i].slow_ecmp) continue;
             ready_idx[ready_cnt++] = i;
         }
     }
@@ -570,7 +691,27 @@ static void handle_stream_read(tcp_stream_t *st) {
             close_stream(st);
             return;
         }
+        size_t prev_len = st->rx_len;
         st->rx_len += (size_t)n;
+
+        if (g_obfs_mode == OBFS_XOR) {
+            if (!st->nonce_done) {
+                if (st->rx_len < OBFS_NONCE_LEN) {
+                    continue;
+                }
+                obfs_ctx_init(&st->rx_obfs, g_psk, st->rx_buf, 1ULL);
+                obfs_ctx_init(&st->tx_obfs, g_psk, st->rx_buf, 2ULL);
+                st->nonce_done = 1;
+                size_t after_nonce = st->rx_len - OBFS_NONCE_LEN;
+                if (after_nonce > 0) {
+                    memmove(st->rx_buf, st->rx_buf + OBFS_NONCE_LEN, after_nonce);
+                    obfs_xor_inplace(&st->rx_obfs, st->rx_buf, after_nonce);
+                }
+                st->rx_len = after_nonce;
+            } else {
+                obfs_xor_inplace(&st->rx_obfs, st->rx_buf + prev_len, (size_t)n);
+            }
+        }
 
         size_t offset = 0;
         if (!st->authed) {
@@ -684,7 +825,13 @@ static void handle_accept(void) {
         st->draining = 0;
         st->wr_shut = 0;
         st->slot_group = -1;
+        st->slow_ecmp = 0;
+        st->nonce_done = 0;
+        st->rtt_us = 0;
         st->auth_seq = 0;
+        memset(&st->tx_obfs, 0, sizeof(st->tx_obfs));
+        memset(&st->rx_obfs, 0, sizeof(st->rx_obfs));
+        st->established_at = 0;
         st->rotate_at = 0;
         st->drain_started_at = 0;
         st->rx_len = 0;
@@ -692,6 +839,52 @@ static void handle_accept(void) {
         st->tx_tail = 0;
         epoll_add(cfd, EPOLLIN, st);
     }
+}
+
+static void refresh_stream_rtts(time_t now) {
+    if (!g_ecmp_guard || g_mode != MODE_CLIENT || g_num_streams <= 1) return;
+    if (now == g_last_rtt_check) return;
+    g_last_rtt_check = now;
+
+#ifdef TCP_INFO
+    uint32_t best_rtt = 0;
+    for (int i = 0; i < MAX_CONN; i++) {
+        tcp_stream_t *st = &g_streams[i];
+        if (st->fd < 0 || !st->authed || st->draining) continue;
+        struct tcp_info ti;
+        socklen_t len = (socklen_t)sizeof(ti);
+        memset(&ti, 0, sizeof(ti));
+        if (getsockopt(st->fd, IPPROTO_TCP, TCP_INFO, &ti, &len) == 0 && ti.tcpi_rtt > 0) {
+            st->rtt_us = ti.tcpi_rtt;
+            if ((now - st->established_at) >= ECMP_MIN_AGE_SECS && (best_rtt == 0 || st->rtt_us < best_rtt)) {
+                best_rtt = st->rtt_us;
+            }
+        }
+    }
+    if (best_rtt == 0) return;
+
+    uint32_t thresh = (best_rtt * ECMP_RTT_RATIO_PCT) / 100U + ECMP_RTT_SLACK_US;
+    int fast_cnt = 0;
+    for (int i = 0; i < MAX_CONN; i++) {
+        tcp_stream_t *st = &g_streams[i];
+        if (st->fd >= 0 && st->authed && !st->draining) {
+            if (st->rtt_us == 0 || st->rtt_us <= thresh) {
+                st->slow_ecmp = 0;
+                fast_cnt++;
+            }
+        }
+    }
+    if (fast_cnt <= 0) return;
+
+    for (int i = 0; i < MAX_CONN; i++) {
+        tcp_stream_t *st = &g_streams[i];
+        if (st->fd >= 0 && st->authed && !st->draining && (now - st->established_at) >= ECMP_MIN_AGE_SECS) {
+            if (st->rtt_us > thresh) {
+                st->slow_ecmp = 1;
+            }
+        }
+    }
+#endif
 }
 
 static void maintain_streams(time_t now) {
@@ -731,10 +924,17 @@ static void maintain_streams(time_t now) {
         return;
     }
 
+    refresh_stream_rtts(now);
+    if (g_ecmp_win_start == 0 || (now - g_ecmp_win_start) >= 60) {
+        g_ecmp_win_start = now;
+        g_ecmp_rerolls = 0;
+    }
+
     for (int lane = 0; lane < g_num_streams; lane++) {
         int has_active = 0;
         int has_pending = 0;
         int needs_rotate = 0;
+        int needs_ecmp_reroll = 0;
         for (int i = 0; i < MAX_CONN; i++) {
             tcp_stream_t *st = &g_streams[i];
             if (st->fd < 0 || st->slot_group != lane) continue;
@@ -744,6 +944,9 @@ static void maintain_streams(time_t now) {
                 has_active = 1;
                 if (g_stream_ttl > 0 && st->rotate_at > 0 && now >= st->rotate_at) {
                     needs_rotate = 1;
+                }
+                if (st->slow_ecmp) {
+                    needs_ecmp_reroll = 1;
                 }
             }
         }
@@ -759,6 +962,14 @@ static void maintain_streams(time_t now) {
             if (slot >= 0) {
                 client_connect_stream(slot, lane, 0);
             }
+        } else if (needs_ecmp_reroll && !has_pending &&
+                   (now - g_lane_last_attempt[lane]) >= ECMP_REROLL_COOLDOWN &&
+                   g_ecmp_rerolls < ECMP_MAX_REROLLS_PER_MIN) {
+            int slot = find_free_slot();
+            if (slot >= 0) {
+                g_ecmp_rerolls++;
+                client_connect_stream(slot, lane, 0);
+            }
         }
     }
 }
@@ -767,7 +978,7 @@ static void usage(const char *prog) {
     fprintf(stderr,
         "Usage: %s --mode <server|client> --ifname <tun> --port <port> "
         "[--remote <ip>] [--streams <1-16>] [--race <1-4>] [--race-small <1-6>] "
-        "[--stream-ttl <0-3600>] [--psk <secret>]\n",
+        "[--stream-ttl <0-3600>] [--obfs <none|xor>] [--ecmp-guard <0|1>] [--psk <secret>]\n",
         prog);
 }
 
@@ -798,6 +1009,11 @@ int main(int argc, char **argv) {
             g_stream_ttl = atoi(argv[++i]);
             if (g_stream_ttl < 0) g_stream_ttl = 0;
             if (g_stream_ttl > 3600) g_stream_ttl = 3600;
+        } else if (strcmp(argv[i], "--obfs") == 0 && i + 1 < argc) {
+            i++;
+            g_obfs_mode = (strcmp(argv[i], "xor") == 0) ? OBFS_XOR : OBFS_NONE;
+        } else if (strcmp(argv[i], "--ecmp-guard") == 0 && i + 1 < argc) {
+            g_ecmp_guard = (atoi(argv[++i]) != 0) ? 1 : 0;
         } else if (strcmp(argv[i], "--psk") == 0 && i + 1 < argc) {
             snprintf(g_psk, sizeof(g_psk), "%s", argv[++i]);
         } else {
@@ -841,18 +1057,20 @@ int main(int argc, char **argv) {
         g_listen_fd = create_listener(g_port);
         if (g_listen_fd < 0) return 1;
         epoll_add(g_listen_fd, EPOLLIN, &g_listen_fd);
-        fprintf(stderr, "[INFO] tcptun server listening on 0.0.0.0:%d (ifname=%s, streams=%d, race=%d/%d, ttl=%ds)\n",
-                g_port, g_ifname, g_num_streams, g_race_data, g_race_small, g_stream_ttl);
+        fprintf(stderr, "[INFO] tcptun server listening on 0.0.0.0:%d (ifname=%s, streams=%d, race=%d/%d, ttl=%ds, obfs=%s)\n",
+                g_port, g_ifname, g_num_streams, g_race_data, g_race_small, g_stream_ttl,
+                g_obfs_mode == OBFS_XOR ? "xor" : "none");
     } else {
-        fprintf(stderr, "[INFO] tcptun client connecting to %s:%d (ifname=%s, streams=%d, race=%d/%d, ttl=%ds)\n",
-                g_remote_ip, g_port, g_ifname, g_num_streams, g_race_data, g_race_small, g_stream_ttl);
+        fprintf(stderr, "[INFO] tcptun client connecting to %s:%d (ifname=%s, streams=%d, race=%d/%d, ttl=%ds, obfs=%s, ecmp_guard=%d)\n",
+                g_remote_ip, g_port, g_ifname, g_num_streams, g_race_data, g_race_small, g_stream_ttl,
+                g_obfs_mode == OBFS_XOR ? "xor" : "none", g_ecmp_guard);
         for (int i = 0; i < g_num_streams; i++) {
             client_connect_stream(i, i, 1);
         }
     }
 
     struct epoll_event events[64];
-    int wait_ms = (g_stream_ttl > 0) ? 500 : 1000;
+    int wait_ms = (g_stream_ttl > 0 || (g_ecmp_guard && g_mode == MODE_CLIENT)) ? 500 : 1000;
     while (g_running) {
         int nfds = epoll_wait(g_epoll_fd, events, 64, wait_ms);
         if (nfds < 0) {
@@ -883,12 +1101,17 @@ int main(int argc, char **argv) {
                     }
                     st->connecting = 0;
                     st->authed = 1;
+                    st->slow_ecmp = 0;
+                    st->rtt_us = 0;
+                    st->established_at = now;
                     st->auth_seq = ++g_auth_seq;
                     st->rotate_at = compute_rotate_deadline(now, st->slot_group, 0);
                     set_epoll_out(st, 0);
                     send_auth_frame(st);
                     if (st->fd >= 0) {
                         drain_other_lane_streams(st, now);
+                        g_last_rtt_check = 0;
+                        refresh_stream_rtts(now);
                     }
                 }
                 if (st->fd >= 0 && (ev & EPOLLIN)) {

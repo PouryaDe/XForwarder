@@ -15,6 +15,9 @@ sys.dont_write_bytecode = True
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+import check_c_syntax  # noqa: E402
 
 
 def get_modified_py_files(repo_root: str) -> List[str]:
@@ -82,18 +85,22 @@ def main() -> None:
             sys.exit(0)
 
     files = get_modified_py_files(REPO_ROOT)
-    if not files:
+    c_files = check_c_syntax.discover_c_files(REPO_ROOT, modified_only=True)
+    if not files and not c_files:
         if is_stop_check:
             print("{}")
         elif not is_pre_check:
-            print("[OK] No modified Python files to verify.")
+            print("[OK] No modified Python or C files to verify.")
         sys.exit(0)
 
     errors = check_syntax(files)
+    if c_files:
+        c_res = check_c_syntax.check_c_files(c_files, run_analyzer=True)
+        errors.extend(c_res["errors"])  # type: ignore[arg-type]
 
     if is_stop_check:
         if errors:
-            reason = "Python syntax error(s) detected: " + "; ".join(errors)
+            reason = "Syntax error(s) detected: " + "; ".join(errors)
             print(json.dumps({"decision": "continue", "reason": reason}))
         else:
             print("{}")
@@ -101,7 +108,7 @@ def main() -> None:
 
     if errors:
         print("\n=======================================================", file=sys.stderr)
-        print("  [ERROR] Python Syntax Errors Detected!", file=sys.stderr)
+        print("  [ERROR] Python/C Syntax Errors Detected!", file=sys.stderr)
         print("=======================================================", file=sys.stderr)
         for err in errors:
             print(f"  * {err}", file=sys.stderr)
@@ -109,7 +116,7 @@ def main() -> None:
         sys.exit(1 if not is_pre_check else 0)
 
     if not is_pre_check:
-        print(f"[OK] Python syntax verified cleanly across {len(files)} file(s).")
+        print(f"[OK] Syntax verified cleanly across {len(files)} Python and {len(c_files)} C file(s).")
     sys.exit(0)
 
 

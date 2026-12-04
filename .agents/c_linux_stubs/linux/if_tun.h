@@ -1,0 +1,8 @@
+#ifndef XFWD_STUB_LINUX_IF_TUN_H
+#define XFWD_STUB_LINUX_IF_TUN_H
+
+#define IFF_TUN 0x0001
+#define IFF_NO_PI 0x1000
+#define TUNSETIFF 0x400454caUL
+
+#endif /* XFWD_STUB_LINUX_IF_TUN_H */

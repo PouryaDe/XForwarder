@@ -6,7 +6,7 @@
 #  Interface: tcptun<ID> | Default Subnet: 10.88.<ID>.0/30
 # ==============================================================================
 
-VERSION="1.1.0"
+VERSION="1.2.0"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BLUE='\033[0;34m'; CYAN='\033[0;36m'; MAGENTA='\033[0;35m'
@@ -153,9 +153,9 @@ install_tunnel() {
 
     ensure_tcptun_binary || return 1
 
-    local TUN_ID ROLE PORT STREAMS RACE_DATA RACE_SMALL PSK LOCAL_REAL REMOTE_REAL SUBNET_PREFIX MTU
+    local TUN_ID ROLE PORT STREAMS RACE_DATA RACE_SMALL STREAM_TTL OBFS ECMP_GUARD PSK LOCAL_REAL REMOTE_REAL SUBNET_PREFIX MTU LOCAL_SPOOF REMOTE_SPOOF IF_WAN
     read_input "Tunnel ID (e.g. 1, 10)" "10" TUN_ID
-    [[ "$TUN_ID" =~ ^[0-9]+$ ]] || { msg_err "Invalid Tunnel ID."; return 1; }
+    [[ "$TUN_ID" =~ ^[0-9]+$ ]] && [ "$TUN_ID" -ge 1 ] && [ "$TUN_ID" -le 254 ] || { msg_err "Invalid Tunnel ID (1-254)."; return 1; }
 
     local IFNAME="tcptun${TUN_ID}"
     if systemctl is-active --quiet "tcptun-tunnel-${TUN_ID}.service" 2>/dev/null; then
@@ -173,6 +173,8 @@ install_tunnel() {
 
     local DEFAULT_LOCAL_IP
     DEFAULT_LOCAL_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1); exit}')
+    IF_WAN=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}')
+    [ -z "$IF_WAN" ] && IF_WAN=$(ip route 2>/dev/null | awk '/default/ {print $5; exit}')
 
     read_input "Local Public IPv4" "$DEFAULT_LOCAL_IP" LOCAL_REAL
     validate_ipv4 "$LOCAL_REAL" || { msg_err "Invalid IPv4: $LOCAL_REAL"; return 1; }
@@ -181,14 +183,38 @@ install_tunnel() {
         read_input "Remote Kharej Public IPv4" "" REMOTE_REAL
         validate_ipv4 "$REMOTE_REAL" || { msg_err "Invalid IPv4: $REMOTE_REAL"; return 1; }
     else
-        REMOTE_REAL="0.0.0.0"
+        read_input "Remote Iran Public IPv4 (0.0.0.0 if no Spoof)" "0.0.0.0" REMOTE_REAL
+        if [ "$REMOTE_REAL" != "0.0.0.0" ]; then
+            validate_ipv4 "$REMOTE_REAL" || { msg_err "Invalid IPv4: $REMOTE_REAL"; return 1; }
+        fi
     fi
 
     read_input "TCP Transport Port" "443" PORT
-    read_input "Parallel TCP Streams (1-16)" "8" STREAMS
-    read_input "Data Packet Racing Copies (1=off, 2=dual)" "2" RACE_DATA
-    read_input "Small/Control Packet Racing Copies (1-6)" "3" RACE_SMALL
+    read_input "Parallel TCP Streams (1-16)" "4" STREAMS
+    read_input "Data Packet Racing Copies (1=off, 2=dual)" "1" RACE_DATA
+    read_input "Small/Control Packet Racing Copies (1-6)" "2" RACE_SMALL
+    read_input "Stream Rotation TTL seconds (0=off, e.g. 12)" "0" STREAM_TTL
+    read_input "DPI Obfuscation mode (xor / none)" "xor" OBFS
+    read_input "ECMP Slow-RTT Guard (1=on, 0=off)" "1" ECMP_GUARD
     read_input "Pre-Shared Key (PSK)" "xmanager-tcptun-${TUN_ID}" PSK
+
+    LOCAL_SPOOF="$LOCAL_REAL"
+    REMOTE_SPOOF="$REMOTE_REAL"
+    local USE_HALF_SPOOF="n"
+    read_input "Enable Half-Spoof / White IP (e.g. 194.225.152.${TUN_ID})? (y/n)" "n" USE_HALF_SPOOF
+    if [[ "$USE_HALF_SPOOF" =~ ^[Yy]$ ]]; then
+        local WHITE_IP="194.225.152.${TUN_ID}"
+        if [ "$ROLE" = "1" ]; then
+            LOCAL_SPOOF="$LOCAL_REAL"
+            read_input "Kharej White Spoof IP (Remote Spoof on Iran)" "$WHITE_IP" REMOTE_SPOOF
+            validate_ipv4 "$REMOTE_SPOOF" || { msg_err "Invalid spoof IPv4: $REMOTE_SPOOF"; return 1; }
+        else
+            validate_ipv4 "$REMOTE_REAL" && [ "$REMOTE_REAL" != "0.0.0.0" ] || { msg_err "Half-Spoof on Kharej requires valid Iran Remote IPv4"; return 1; }
+            read_input "Kharej White Spoof IP (Local Spoof on Kharej)" "$WHITE_IP" LOCAL_SPOOF
+            validate_ipv4 "$LOCAL_SPOOF" || { msg_err "Invalid spoof IPv4: $LOCAL_SPOOF"; return 1; }
+            REMOTE_SPOOF="$REMOTE_REAL"
+        fi
+    fi
 
     local SUGGESTED_SUBNET
     SUGGESTED_SUBNET=$(find_free_tunnel_subnet "$TUN_ID")
@@ -212,9 +238,9 @@ install_tunnel() {
     print_line
     echo -e "  Tunnel ID      : ${CYAN}${TUN_ID}${NC} (${IFNAME})"
     echo -e "  Role / Mode    : ${CYAN}${MODE_STR}${NC}"
-    echo -e "  Local IP       : ${CYAN}${LOCAL_REAL}${NC}"
-    echo -e "  Remote IP      : ${CYAN}${REMOTE_REAL}${NC}"
-    echo -e "  TCP Port       : ${CYAN}${PORT}${NC} (Streams: ${STREAMS})"
+    echo -e "  Local IP       : ${CYAN}${LOCAL_REAL}${NC} (Spoof: ${MAGENTA}${LOCAL_SPOOF}${NC})"
+    echo -e "  Remote IP      : ${CYAN}${REMOTE_REAL}${NC} (Spoof: ${MAGENTA}${REMOTE_SPOOF}${NC})"
+    echo -e "  TCP Port       : ${CYAN}${PORT}${NC} (Streams: ${STREAMS}, Obfs: ${OBFS}, ECMP Guard: ${ECMP_GUARD})"
     echo -e "  Local Tun IP   : ${CYAN}${LOCAL_TUN}${NC}"
     echo -e "  Remote Tun IP  : ${CYAN}${REMOTE_TUN}${NC}"
     echo -e "  MTU            : ${CYAN}${MTU}${NC}"
@@ -224,6 +250,46 @@ install_tunnel() {
     read_input "Proceed with installation? (y/n)" "y" CONFIRM
     [[ "$CONFIRM" =~ ^[Yy]$ ]] || { msg_warn "Cancelled."; return 0; }
 
+    _write_and_start_tcptun_service \
+        "$TUN_ID" "$IFNAME" "$MODE_STR" "$LOCAL_REAL" "$REMOTE_REAL" "$IF_WAN" \
+        "$PORT" "$STREAMS" "$RACE_DATA" "$RACE_SMALL" "${STREAM_TTL:-0}" "${OBFS:-none}" "${ECMP_GUARD:-1}" \
+        "$LOCAL_SPOOF" "$REMOTE_SPOOF" "$PSK" "$LOCAL_TUN" "$REMOTE_TUN" "$MTU" || return 1
+
+    msg_ok "TCP-TUN ${IFNAME} installed and started!"
+}
+
+_write_and_start_tcptun_service() {
+    local TUN_ID="$1" IFNAME="$2" MODE_STR="$3" LOCAL_REAL="$4" REMOTE_REAL="$5" IF_WAN="$6"
+    local PORT="$7" STREAMS="$8" RACE_DATA="$9" RACE_SMALL="${10}" STREAM_TTL="${11:-0}" OBFS="${12:-none}" ECMP_GUARD="${13:-1}"
+    local LOCAL_SPOOF="${14:-$LOCAL_REAL}" REMOTE_SPOOF="${15:-$REMOTE_REAL}" PSK="${16}" LOCAL_TUN="${17}" REMOTE_TUN="${18}" MTU="${19:-1400}"
+
+    [[ "$PORT" =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || { msg_err "Invalid TCP port: ${PORT}"; return 1; }
+    [[ "$STREAMS" =~ ^[0-9]+$ ]] && [ "$STREAMS" -ge 1 ] && [ "$STREAMS" -le 16 ] || STREAMS=8
+    [[ "$RACE_DATA" =~ ^[0-9]+$ ]] && [ "$RACE_DATA" -ge 1 ] && [ "$RACE_DATA" -le 4 ] || RACE_DATA=2
+    [[ "$RACE_SMALL" =~ ^[0-9]+$ ]] && [ "$RACE_SMALL" -ge 1 ] && [ "$RACE_SMALL" -le 6 ] || RACE_SMALL=3
+    [[ "$STREAM_TTL" =~ ^[0-9]+$ ]] && [ "$STREAM_TTL" -ge 0 ] && [ "$STREAM_TTL" -le 3600 ] || STREAM_TTL=0
+    [ "$OBFS" = "xor" ] || OBFS="none"
+    [ "$ECMP_GUARD" = "0" ] || ECMP_GUARD="1"
+    [[ "$MTU" =~ ^[0-9]+$ ]] && [ "$MTU" -ge 1200 ] && [ "$MTU" -le 1460 ] || MTU=1400
+    [ -z "$PSK" ] && PSK="xmanager-tcptun-${TUN_ID}"
+    LOCAL_SPOOF="${LOCAL_SPOOF:-$LOCAL_REAL}"
+    REMOTE_SPOOF="${REMOTE_SPOOF:-$REMOTE_REAL}"
+
+    if [ -z "$IF_WAN" ]; then
+        IF_WAN=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}')
+        [ -z "$IF_WAN" ] && IF_WAN=$(ip route 2>/dev/null | awk '/default/ {print $5; exit}')
+    fi
+
+    local DO_IN_SPOOF=0 DO_OUT_SPOOF=0
+    [ -n "$REMOTE_SPOOF" ] && [ "$REMOTE_SPOOF" != "$REMOTE_REAL" ] && [ "$REMOTE_REAL" != "0.0.0.0" ] && DO_IN_SPOOF=1
+    [ -n "$LOCAL_SPOOF" ] && [ "$LOCAL_SPOOF" != "$LOCAL_REAL" ] && DO_OUT_SPOOF=1
+    if [ "$DO_IN_SPOOF" -eq 1 ] || [ "$DO_OUT_SPOOF" -eq 1 ]; then
+        validate_ipv4 "$REMOTE_REAL" && [ "$REMOTE_REAL" != "0.0.0.0" ] || { msg_err "Half-Spoof requires valid peer public IPv4 (got '${REMOTE_REAL}')"; return 1; }
+        [ -n "$IF_WAN" ] || { msg_err "Half-Spoof could not determine WAN interface"; return 1; }
+        command -v nft >/dev/null 2>&1 || { msg_err "nftables ('nft') is required for Half-Spoof"; return 1; }
+    fi
+
+    systemctl stop "tcptun-watchdog-${TUN_ID}.timer" "tcptun-keepalive-${TUN_ID}.service" "tcptun-tunnel-${TUN_ID}.service" 2>/dev/null || true
     apply_kernel_tuning
     mkdir -p "$CFG_DIR"
 
@@ -234,8 +300,16 @@ IFNAME=${IFNAME}
 MODE=${MODE_STR}
 LOCAL_REAL=${LOCAL_REAL}
 REMOTE_REAL=${REMOTE_REAL}
+IF_WAN=${IF_WAN}
 PORT=${PORT}
 STREAMS=${STREAMS}
+RACE_DATA=${RACE_DATA}
+RACE_SMALL=${RACE_SMALL}
+STREAM_TTL=${STREAM_TTL}
+OBFS=${OBFS}
+ECMP_GUARD=${ECMP_GUARD}
+LOCAL_SPOOF=${LOCAL_SPOOF}
+REMOTE_SPOOF=${REMOTE_SPOOF}
 PSK=${PSK}
 LOCAL_TUN=${LOCAL_TUN}
 REMOTE_TUN=${REMOTE_TUN}
@@ -243,13 +317,48 @@ MTU=${MTU}
 EOF
     chmod 600 "$CONF_FILE"
 
+    local NFT_SPOOF_TABLE="xfwd_tcptun_${TUN_ID}_spoof"
     local UP_SCRIPT="${SCRIPTS_DIR}/tcptun-up-${TUN_ID}.sh"
+    local DOWN_SCRIPT="${SCRIPTS_DIR}/tcptun-down-${TUN_ID}.sh"
+    local IN_PORT_MATCH="tcp dport ${PORT}"
+    local OUT_PORT_MATCH="tcp sport ${PORT}"
+    if [ "$MODE_STR" = "client" ]; then
+        IN_PORT_MATCH="tcp sport ${PORT}"
+        OUT_PORT_MATCH="tcp dport ${PORT}"
+    fi
+
     cat <<EOF >"$UP_SCRIPT"
 #!/bin/bash
 set -e
 ip link set dev ${IFNAME} mtu ${MTU} up
 ip addr replace ${LOCAL_TUN} dev ${IFNAME}
 sysctl -w net.ipv4.conf.${IFNAME}.rp_filter=0 >/dev/null 2>&1 || true
+nft delete table ip ${NFT_SPOOF_TABLE} 2>/dev/null || true
+if [ "${DO_IN_SPOOF}" -eq 1 ] || [ "${DO_OUT_SPOOF}" -eq 1 ]; then
+    if [ "${DO_OUT_SPOOF}" -eq 1 ]; then
+        ethtool -K "${IF_WAN}" tx off >/dev/null 2>&1 || true
+    fi
+    nft -f - <<'NFTEOF'
+table ip ${NFT_SPOOF_TABLE}
+delete table ip ${NFT_SPOOF_TABLE}
+table ip ${NFT_SPOOF_TABLE} {
+    chain prerouting {
+        type filter hook prerouting priority -300; policy accept;
+        $( [ "$DO_IN_SPOOF" -eq 1 ] && echo "${IN_PORT_MATCH} iifname \"${IF_WAN}\" ip saddr ${REMOTE_SPOOF} ip daddr ${LOCAL_REAL} ip saddr set ${REMOTE_REAL} notrack" || echo "${IN_PORT_MATCH} iifname \"${IF_WAN}\" ip saddr ${REMOTE_REAL} ip daddr ${LOCAL_REAL} notrack" )
+    }
+    chain output {
+        type filter hook output priority -300; policy accept;
+        ${OUT_PORT_MATCH} oifname "${IF_WAN}" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} notrack
+    }
+$( if [ "$DO_OUT_SPOOF" -eq 1 ]; then
+    echo "    chain postrouting {"
+    echo "        type filter hook postrouting priority 300; policy accept;"
+    echo "        ${OUT_PORT_MATCH} oifname \"${IF_WAN}\" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} ip saddr set ${LOCAL_SPOOF}"
+    echo "    }"
+fi )
+}
+NFTEOF
+fi
 if [ -f /run/xforwarder/dsr_direct_routes.json ]; then
     XFWD_TID=\$(python3 -c "import json; d=json.load(open('/run/xforwarder/dsr_direct_routes.json')); print(next((s['table_id'] for s in d.get('slots',[]) if s.get('iface')=='${IFNAME}'), ''))" 2>/dev/null || true)
     if [ -n "\$XFWD_TID" ]; then
@@ -259,7 +368,16 @@ fi
 EOF
     chmod +x "$UP_SCRIPT"
 
+    cat <<EOF >"$DOWN_SCRIPT"
+#!/bin/bash
+nft delete table ip ${NFT_SPOOF_TABLE} 2>/dev/null || true
+EOF
+    chmod +x "$DOWN_SCRIPT"
+
     local EXEC_ARGS="--mode ${MODE_STR} --ifname ${IFNAME} --port ${PORT} --streams ${STREAMS} --race ${RACE_DATA} --race-small ${RACE_SMALL} --psk ${PSK}"
+    [ "$STREAM_TTL" -gt 0 ] && EXEC_ARGS="${EXEC_ARGS} --stream-ttl ${STREAM_TTL}"
+    [ "$OBFS" = "xor" ] && EXEC_ARGS="${EXEC_ARGS} --obfs xor"
+    [ "$ECMP_GUARD" = "0" ] && EXEC_ARGS="${EXEC_ARGS} --ecmp-guard 0"
     if [ "$MODE_STR" = "client" ]; then
         EXEC_ARGS="${EXEC_ARGS} --remote ${REMOTE_REAL}"
     fi
@@ -274,6 +392,7 @@ Wants=network-online.target
 Type=simple
 ExecStart=${TCPTUN_BIN} ${EXEC_ARGS}
 ExecStartPost=/bin/bash -c 'sleep 1 && ${UP_SCRIPT}'
+ExecStopPost=-${DOWN_SCRIPT}
 Restart=always
 RestartSec=2
 LimitNOFILE=65535
@@ -321,11 +440,10 @@ WantedBy=timers.target
 EOF
 
     systemctl daemon-reload
-    systemctl enable --now "tcptun-tunnel-${TUN_ID}.service"
-    systemctl enable --now "tcptun-keepalive-${TUN_ID}.service"
-    systemctl enable --now "tcptun-watchdog-${TUN_ID}.timer"
-
-    msg_ok "TCP-TUN ${IFNAME} installed and started!"
+    systemctl enable --now "tcptun-tunnel-${TUN_ID}.service" || return 1
+    systemctl enable --now "tcptun-keepalive-${TUN_ID}.service" || true
+    systemctl enable --now "tcptun-watchdog-${TUN_ID}.timer" || true
+    return 0
 }
 
 status_tunnel() {
@@ -413,7 +531,7 @@ cli_tcptun_list_json() {
     local first=1 f st link_up role
     for f in "${files[@]}"; do
         [ -f "$f" ] || continue
-        local TUN_ID="" IFNAME="" MODE="" LOCAL_REAL="" REMOTE_REAL="" PORT="" STREAMS="" RACE_DATA="2" RACE_SMALL="3" STREAM_TTL="0" PSK="" LOCAL_TUN="" REMOTE_TUN="" MTU="1400"
+        local TUN_ID="" IFNAME="" MODE="" LOCAL_REAL="" REMOTE_REAL="" PORT="" STREAMS="" RACE_DATA="2" RACE_SMALL="3" STREAM_TTL="0" OBFS="none" ECMP_GUARD="1" LOCAL_SPOOF="" REMOTE_SPOOF="" PSK="" LOCAL_TUN="" REMOTE_TUN="" MTU="1400"
         # shellcheck disable=SC1090
         source "$f"
         [ -n "$TUN_ID" ] || continue
@@ -424,11 +542,13 @@ cli_tcptun_list_json() {
         ip link show dev "${IFNAME}" 2>/dev/null | grep -q "UP" && link_up="true"
         [ $first -eq 0 ] && printf ','
         first=0
-        printf '{"id":%s,"protocol":"tcp_tun","ifname":"%s","role":"%s","mode":"%s","local_real":"%s","remote_real":"%s","local_tun":"%s","remote_tun":"%s","mtu":%s,"port":%s,"streams":%s,"race":%s,"race_small":%s,"stream_ttl":%s,"service":"tcptun-tunnel-%s.service","status":"%s","link_up":%s}' \
+        printf '{"id":%s,"protocol":"tcp_tun","ifname":"%s","role":"%s","mode":"%s","local_real":"%s","remote_real":"%s","local_tun":"%s","remote_tun":"%s","mtu":%s,"port":%s,"streams":%s,"race":%s,"race_small":%s,"stream_ttl":%s,"obfs":"%s","ecmp_guard":%s,"local_spoof":"%s","remote_spoof":"%s","service":"tcptun-tunnel-%s.service","status":"%s","link_up":%s}' \
             "$TUN_ID" "$(tcptun_json_escape "$IFNAME")" "$role" "$(tcptun_json_escape "$MODE")" \
             "$(tcptun_json_escape "$LOCAL_REAL")" "$(tcptun_json_escape "$REMOTE_REAL")" \
             "$(tcptun_json_escape "$LOCAL_TUN")" "$(tcptun_json_escape "$REMOTE_TUN")" \
             "${MTU:-1400}" "${PORT:-443}" "${STREAMS:-8}" "${RACE_DATA:-2}" "${RACE_SMALL:-3}" "${STREAM_TTL:-0}" \
+            "$(tcptun_json_escape "${OBFS:-none}")" "${ECMP_GUARD:-1}" \
+            "$(tcptun_json_escape "${LOCAL_SPOOF:-}")" "$(tcptun_json_escape "${REMOTE_SPOOF:-}")" \
             "$TUN_ID" "$(tcptun_json_escape "$st")" "$link_up"
     done
     printf ']\n'
@@ -438,6 +558,8 @@ cli_tcptun_install() {
     local TUN_ID="$1" ROLE_IN="$2" LOCAL_REAL="$3" REMOTE_REAL="$4"
     local PORT="${5:-443}" STREAMS="${6:-8}" RACE_DATA="${7:-2}" RACE_SMALL="${8:-3}"
     local PSK="${9:-}" SUBNET_PREFIX="${10:-}" MTU="${11:-1400}" STREAM_TTL="${12:-0}"
+    local OBFS="${13:-none}" ECMP_GUARD="${14:-1}" LOCAL_SPOOF="${15:-}" REMOTE_SPOOF="${16:-}"
+    local IF_WAN="${17:-}" HALF_SPOOF="${18:-0}"
 
     [[ "$TUN_ID" =~ ^[0-9]+$ ]] && [ "$TUN_ID" -ge 1 ] && [ "$TUN_ID" -le 254 ] || { msg_err "Invalid Tunnel ID: ${TUN_ID}"; return 1; }
     [ "$ROLE_IN" = "iran" ] || [ "$ROLE_IN" = "kharej" ] || [ "$ROLE_IN" = "client" ] || [ "$ROLE_IN" = "server" ] || { msg_err "Invalid role: ${ROLE_IN}"; return 1; }
@@ -457,17 +579,27 @@ cli_tcptun_install() {
         validate_ipv4 "$REMOTE_REAL" || { msg_err "Invalid remote_real IPv4: ${REMOTE_REAL}"; return 1; }
     else
         [ -z "$REMOTE_REAL" ] && REMOTE_REAL="0.0.0.0"
+        if [ "$REMOTE_REAL" != "0.0.0.0" ]; then
+            validate_ipv4 "$REMOTE_REAL" || { msg_err "Invalid remote_real IPv4: ${REMOTE_REAL}"; return 1; }
+        fi
     fi
 
-    [[ "$PORT" =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || { msg_err "Invalid TCP port: ${PORT}"; return 1; }
-    [[ "$STREAMS" =~ ^[0-9]+$ ]] && [ "$STREAMS" -ge 1 ] && [ "$STREAMS" -le 16 ] || STREAMS=8
-    [[ "$RACE_DATA" =~ ^[0-9]+$ ]] && [ "$RACE_DATA" -ge 1 ] && [ "$RACE_DATA" -le 4 ] || RACE_DATA=2
-    [[ "$RACE_SMALL" =~ ^[0-9]+$ ]] && [ "$RACE_SMALL" -ge 1 ] && [ "$RACE_SMALL" -le 6 ] || RACE_SMALL=3
-    [[ "$STREAM_TTL" =~ ^[0-9]+$ ]] && [ "$STREAM_TTL" -ge 0 ] && [ "$STREAM_TTL" -le 3600 ] || STREAM_TTL=0
-    [ -z "$PSK" ] && PSK="xmanager-tcptun-${TUN_ID}"
-    [ -z "$SUBNET_PREFIX" ] && SUBNET_PREFIX=$(find_free_tunnel_subnet "$TUN_ID")
-    [[ "$MTU" =~ ^[0-9]+$ ]] && [ "$MTU" -ge 1200 ] && [ "$MTU" -le 1460 ] || MTU=1400
+    if [ "$HALF_SPOOF" = "1" ]; then
+        local WHITE_IP="194.225.152.${TUN_ID}"
+        if [ "$IS_IRAN" -eq 1 ]; then
+            LOCAL_SPOOF="${LOCAL_SPOOF:-$LOCAL_REAL}"
+            REMOTE_SPOOF="${REMOTE_SPOOF:-$WHITE_IP}"
+        else
+            LOCAL_SPOOF="${LOCAL_SPOOF:-$WHITE_IP}"
+            REMOTE_SPOOF="${REMOTE_SPOOF:-$REMOTE_REAL}"
+        fi
+    fi
+    LOCAL_SPOOF="${LOCAL_SPOOF:-$LOCAL_REAL}"
+    REMOTE_SPOOF="${REMOTE_SPOOF:-$REMOTE_REAL}"
+    validate_ipv4 "$LOCAL_SPOOF" || { msg_err "Invalid local_spoof IPv4: ${LOCAL_SPOOF}"; return 1; }
+    [ "$REMOTE_SPOOF" = "0.0.0.0" ] || validate_ipv4 "$REMOTE_SPOOF" || { msg_err "Invalid remote_spoof IPv4: ${REMOTE_SPOOF}"; return 1; }
 
+    [ -z "$SUBNET_PREFIX" ] && SUBNET_PREFIX=$(find_free_tunnel_subnet "$TUN_ID")
     local LOCAL_TUN REMOTE_TUN MODE_STR
     if [ "$IS_IRAN" -eq 1 ]; then
         LOCAL_TUN="${SUBNET_PREFIX}.1/30"
@@ -479,110 +611,11 @@ cli_tcptun_install() {
         MODE_STR="server"
     fi
 
-    systemctl stop "tcptun-watchdog-${TUN_ID}.timer" "tcptun-keepalive-${TUN_ID}.service" "tcptun-tunnel-${TUN_ID}.service" 2>/dev/null || true
-
-    apply_kernel_tuning
-    mkdir -p "$CFG_DIR"
-    local CONF_FILE="${CFG_DIR}/tcptun-${TUN_ID}.conf"
-    cat <<EOF >"$CONF_FILE"
-TUN_ID=${TUN_ID}
-IFNAME=${IFNAME}
-MODE=${MODE_STR}
-LOCAL_REAL=${LOCAL_REAL}
-REMOTE_REAL=${REMOTE_REAL}
-PORT=${PORT}
-STREAMS=${STREAMS}
-RACE_DATA=${RACE_DATA}
-RACE_SMALL=${RACE_SMALL}
-STREAM_TTL=${STREAM_TTL}
-PSK=${PSK}
-LOCAL_TUN=${LOCAL_TUN}
-REMOTE_TUN=${REMOTE_TUN}
-MTU=${MTU}
-EOF
-    chmod 600 "$CONF_FILE"
-
-    local UP_SCRIPT="${SCRIPTS_DIR}/tcptun-up-${TUN_ID}.sh"
-    cat <<EOF >"$UP_SCRIPT"
-#!/bin/bash
-set -e
-ip link set dev ${IFNAME} mtu ${MTU} up
-ip addr replace ${LOCAL_TUN} dev ${IFNAME}
-sysctl -w net.ipv4.conf.${IFNAME}.rp_filter=0 >/dev/null 2>&1 || true
-if [ -f /run/xforwarder/dsr_direct_routes.json ]; then
-    XFWD_TID=\$(python3 -c "import json; d=json.load(open('/run/xforwarder/dsr_direct_routes.json')); print(next((s['table_id'] for s in d.get('slots',[]) if s.get('iface')=='${IFNAME}'), ''))" 2>/dev/null || true)
-    if [ -n "\$XFWD_TID" ]; then
-        ip route replace default dev ${IFNAME} table "\$XFWD_TID" >/dev/null 2>&1 || true
-    fi
-fi
-EOF
-    chmod +x "$UP_SCRIPT"
-
-    local EXEC_ARGS="--mode ${MODE_STR} --ifname ${IFNAME} --port ${PORT} --streams ${STREAMS} --race ${RACE_DATA} --race-small ${RACE_SMALL} --psk ${PSK}"
-    [ "$STREAM_TTL" -gt 0 ] && EXEC_ARGS="${EXEC_ARGS} --stream-ttl ${STREAM_TTL}"
-    [ "$MODE_STR" = "client" ] && EXEC_ARGS="${EXEC_ARGS} --remote ${REMOTE_REAL}"
-
-    cat <<EOF >"${SYSTEMD_DIR}/tcptun-tunnel-${TUN_ID}.service"
-[Unit]
-Description=XManager TCP-TUN Tunnel (${IFNAME})
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart=${TCPTUN_BIN} ${EXEC_ARGS}
-ExecStartPost=/bin/bash -c 'sleep 1 && ${UP_SCRIPT}'
-Restart=always
-RestartSec=2
-LimitNOFILE=65535
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-    cat <<EOF >"${SYSTEMD_DIR}/tcptun-keepalive-${TUN_ID}.service"
-[Unit]
-Description=XManager TCP-TUN Keepalive (${IFNAME})
-After=tcptun-tunnel-${TUN_ID}.service
-Requires=tcptun-tunnel-${TUN_ID}.service
-
-[Service]
-Type=simple
-ExecStart=/bin/bash -c 'while true; do ping -c 1 -W 2 ${REMOTE_TUN} >/dev/null 2>&1 || true; sleep 5; done'
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-    cat <<EOF >"${SYSTEMD_DIR}/tcptun-watchdog-${TUN_ID}.service"
-[Unit]
-Description=XManager TCP-TUN Watchdog Check (${IFNAME})
-
-[Service]
-Type=oneshot
-ExecStart=/bin/bash -c 'if ! ip link show ${IFNAME} >/dev/null 2>&1; then systemctl restart tcptun-tunnel-${TUN_ID}.service; elif ! ping -c 5 -i 0.4 -W 3 ${REMOTE_TUN} >/dev/null 2>&1; then sleep 3; if ! ping -c 5 -i 0.4 -W 3 ${REMOTE_TUN} >/dev/null 2>&1; then systemctl restart tcptun-tunnel-${TUN_ID}.service; fi; fi'
-EOF
-
-    cat <<EOF >"${SYSTEMD_DIR}/tcptun-watchdog-${TUN_ID}.timer"
-[Unit]
-Description=XManager TCP-TUN Watchdog Timer (${IFNAME})
-
-[Timer]
-OnBootSec=20s
-OnUnitActiveSec=10s
-AccuracySec=2s
-
-[Install]
-WantedBy=timers.target
-EOF
-
-    systemctl daemon-reload
-    systemctl enable --now "tcptun-tunnel-${TUN_ID}.service" || return 1
-    systemctl enable --now "tcptun-keepalive-${TUN_ID}.service" || true
-    systemctl enable --now "tcptun-watchdog-${TUN_ID}.timer" || true
-    return 0
+    _write_and_start_tcptun_service \
+        "$TUN_ID" "$IFNAME" "$MODE_STR" "$LOCAL_REAL" "$REMOTE_REAL" "$IF_WAN" \
+        "$PORT" "$STREAMS" "$RACE_DATA" "$RACE_SMALL" "$STREAM_TTL" "$OBFS" "$ECMP_GUARD" \
+        "$LOCAL_SPOOF" "$REMOTE_SPOOF" "$PSK" "$LOCAL_TUN" "$REMOTE_TUN" "$MTU"
+    return $?
 }
 
 cli_tcptun_uninstall() {
@@ -594,11 +627,13 @@ cli_tcptun_uninstall() {
         systemctl kill -s SIGKILL "tcptun-watchdog-${TUN_ID}.service" "tcptun-keepalive-${TUN_ID}.service" "tcptun-tunnel-${TUN_ID}.service" 2>/dev/null || true
     fi
     pkill -9 -f "tcptun.*--ifname tcptun${TUN_ID}([[:space:]]|$)" 2>/dev/null || true
+    nft delete table ip "xfwd_tcptun_${TUN_ID}_spoof" 2>/dev/null || true
     rm -f "${SYSTEMD_DIR}/tcptun-watchdog-${TUN_ID}.timer" \
           "${SYSTEMD_DIR}/tcptun-watchdog-${TUN_ID}.service" \
           "${SYSTEMD_DIR}/tcptun-keepalive-${TUN_ID}.service" \
           "${SYSTEMD_DIR}/tcptun-tunnel-${TUN_ID}.service" \
           "${SCRIPTS_DIR}/tcptun-up-${TUN_ID}.sh" \
+          "${SCRIPTS_DIR}/tcptun-down-${TUN_ID}.sh" \
           "${SCRIPTS_DIR}/tcptun${TUN_ID}-up.sh" \
           "${CFG_DIR}/tcptun-${TUN_ID}.conf"
     ip link set dev "tcptun${TUN_ID}" down 2>/dev/null || true
@@ -619,11 +654,14 @@ check_root
 if [ $# -gt 0 ]; then
     CLI_ACTION="" CLI_NONINTERACTIVE=0 CLI_JSON=0 CLI_ID="" CLI_ROLE=""
     CLI_LOCAL_IP="" CLI_REMOTE_IP="" CLI_PORT="443" CLI_STREAMS="8"
-    CLI_RACE="2" CLI_RACE_SMALL="3" CLI_STREAM_TTL="0" CLI_PSK="" CLI_SUBNET="" CLI_MTU="1400"
+    CLI_RACE="2" CLI_RACE_SMALL="3" CLI_STREAM_TTL="0" CLI_OBFS="none" CLI_ECMP_GUARD="1"
+    CLI_LOCAL_SPOOF="" CLI_REMOTE_SPOOF="" CLI_HALF_SPOOF="0" CLI_WAN=""
+    CLI_PSK="" CLI_SUBNET="" CLI_MTU="1400"
     while [ $# -gt 0 ]; do
         case "$1" in
             --non-interactive) CLI_NONINTERACTIVE=1; shift ;;
             --json) CLI_JSON=1; shift ;;
+            --half-spoof) CLI_HALF_SPOOF="1"; shift ;;
             --action) CLI_ACTION="${2:-}"; shift 2 ;;
             --id) CLI_ID="${2:-}"; shift 2 ;;
             --role) CLI_ROLE="${2:-}"; shift 2 ;;
@@ -634,10 +672,14 @@ if [ $# -gt 0 ]; then
             --race) CLI_RACE="${2:-}"; shift 2 ;;
             --race-small) CLI_RACE_SMALL="${2:-}"; shift 2 ;;
             --stream-ttl) CLI_STREAM_TTL="${2:-0}"; shift 2 ;;
+            --obfs) CLI_OBFS="${2:-none}"; shift 2 ;;
+            --ecmp-guard) CLI_ECMP_GUARD="${2:-1}"; shift 2 ;;
+            --local-spoof) CLI_LOCAL_SPOOF="${2:-}"; shift 2 ;;
+            --remote-spoof) CLI_REMOTE_SPOOF="${2:-}"; shift 2 ;;
             --psk) CLI_PSK="${2:-}"; shift 2 ;;
             --subnet) CLI_SUBNET="${2:-}"; shift 2 ;;
             --mtu) CLI_MTU="${2:-}"; shift 2 ;;
-            --wan) shift 2 ;;
+            --wan) CLI_WAN="${2:-}"; shift 2 ;;
             *) msg_err "Unknown argument: $1"; exit 2 ;;
         esac
     done
@@ -646,7 +688,7 @@ if [ $# -gt 0 ]; then
             cli_tcptun_list_json
             exit 0 ;;
         install)
-            cli_tcptun_install "$CLI_ID" "$CLI_ROLE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_PORT" "$CLI_STREAMS" "$CLI_RACE" "$CLI_RACE_SMALL" "$CLI_PSK" "$CLI_SUBNET" "$CLI_MTU" "$CLI_STREAM_TTL"
+            cli_tcptun_install "$CLI_ID" "$CLI_ROLE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_PORT" "$CLI_STREAMS" "$CLI_RACE" "$CLI_RACE_SMALL" "$CLI_PSK" "$CLI_SUBNET" "$CLI_MTU" "$CLI_STREAM_TTL" "$CLI_OBFS" "$CLI_ECMP_GUARD" "$CLI_LOCAL_SPOOF" "$CLI_REMOTE_SPOOF" "$CLI_WAN" "$CLI_HALF_SPOOF"
             rc=$?
             [ "$CLI_JSON" -eq 1 ] && [ $rc -eq 0 ] && cli_tcptun_list_json
             exit $rc ;;

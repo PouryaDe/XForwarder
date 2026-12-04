@@ -169,7 +169,7 @@ def parse_tcptun_tokens(tokens):
     i = 0
     while i < len(tokens):
         tok = tokens[i]
-        if tok in ("--mode", "--ifname", "--remote", "--port", "--streams", "--race", "--race-small", "--stream-ttl") and i + 1 < len(tokens):
+        if tok in ("--mode", "--ifname", "--remote", "--port", "--streams", "--race", "--race-small", "--stream-ttl", "--obfs", "--ecmp-guard") and i + 1 < len(tokens):
             parsed[tok] = tokens[i + 1]
             i += 2
             continue
@@ -328,6 +328,8 @@ for cfg in sorted(glob.glob("/etc/tcptun/tcptun-*.conf")):
         "mtu": int(v.get("MTU") or live_mtu or 1400), "port": int(v.get("PORT") or 4433),
         "streams": int(v.get("STREAMS") or 8), "race": int(v.get("RACE_DATA") or 2), "race_small": int(v.get("RACE_SMALL") or 3),
         "stream_ttl": int(v.get("STREAM_TTL") or 0),
+        "obfs": (v.get("OBFS") or "none").lower(), "ecmp_guard": int(v.get("ECMP_GUARD") if v.get("ECMP_GUARD") not in (None, "") else 1),
+        "local_spoof": v.get("LOCAL_SPOOF", ""), "remote_spoof": v.get("REMOTE_SPOOF", ""),
         "service": f"tcptun-tunnel-{tid}.service", "status": svc_active(f"tcptun-tunnel-{tid}.service"), "link_up": up_ok,
     })
 
@@ -407,6 +409,8 @@ for unit in sorted(set(unit_files)):
         "race": int(args.get("--race") or 2),
         "race_small": int(args.get("--race-small") or 3),
         "stream_ttl": int(args.get("--stream-ttl") or 0),
+        "obfs": (args.get("--obfs") or "none").lower(),
+        "ecmp_guard": int(args.get("--ecmp-guard") if args.get("--ecmp-guard") not in (None, "") else 1),
         "service": svc_name, "status": svc_active(svc_name), "link_up": up_ok,
     })
 
@@ -436,6 +440,8 @@ for net_path in sorted(glob.glob("/sys/class/net/tcptun*")):
         "race": int(args.get("--race") or 2),
         "race_small": int(args.get("--race-small") or 3),
         "stream_ttl": int(args.get("--stream-ttl") or 0),
+        "obfs": (args.get("--obfs") or "none").lower(),
+        "ecmp_guard": int(args.get("--ecmp-guard") if args.get("--ecmp-guard") not in (None, "") else 1),
         "service": f"tcptun-tunnel-{tid}.service",
         "status": svc_active(f"tcptun-tunnel-{tid}.service"),
         "link_up": up_ok,
@@ -507,6 +513,8 @@ def parse_node_tunnels_output(stdout: str, node_id: str, node_label: str = "") -
             "race": entry.get("race"),
             "race_small": entry.get("race_small"),
             "stream_ttl": entry.get("stream_ttl"),
+            "obfs": entry.get("obfs"),
+            "ecmp_guard": entry.get("ecmp_guard"),
             "local_spoof": entry.get("local_spoof", ""),
             "remote_spoof": entry.get("remote_spoof", ""),
             "service": str(entry.get("service", "")),
@@ -592,6 +600,27 @@ def pair_discovered_tunnels(
             score += 10
         return score
 
+    def _attach_protocol_pair_fields(pair_rec: Dict[str, Any], ir_ep: Dict[str, Any], mrec_row: Optional[Dict[str, Any]]) -> None:
+        p = ir_ep["protocol"]
+        if p == "esp_direct":
+            pair_rec["encap"] = ir_ep.get("encap") or (mrec_row or {}).get("encap") or "no"
+            if ir_ep.get("local_port") or (mrec_row or {}).get("local_port"):
+                pair_rec["local_port"] = ir_ep.get("local_port") or (mrec_row or {}).get("local_port")
+            if ir_ep.get("remote_port") or (mrec_row or {}).get("remote_port"):
+                pair_rec["remote_port"] = ir_ep.get("remote_port") or (mrec_row or {}).get("remote_port")
+        elif p == "tcp_tun":
+            pair_rec["streams"] = ir_ep.get("streams") or (mrec_row or {}).get("streams")
+            pair_rec["race"] = ir_ep.get("race") or (mrec_row or {}).get("race")
+            pair_rec["race_small"] = ir_ep.get("race_small") or (mrec_row or {}).get("race_small")
+            pair_rec["stream_ttl"] = ir_ep.get("stream_ttl") if ir_ep.get("stream_ttl") is not None else (mrec_row or {}).get("stream_ttl", 0)
+            pair_rec["obfs"] = ir_ep.get("obfs") or (mrec_row or {}).get("obfs") or "none"
+            pair_rec["ecmp_guard"] = ir_ep.get("ecmp_guard") if ir_ep.get("ecmp_guard") is not None else (mrec_row or {}).get("ecmp_guard", 1)
+        if p in ("gre_fou", "ipip_fou", "tcp_tun"):
+            if ir_ep.get("local_spoof") or (mrec_row or {}).get("local_spoof"):
+                pair_rec["local_spoof"] = ir_ep.get("local_spoof") or (mrec_row or {}).get("local_spoof")
+            if ir_ep.get("remote_spoof") or (mrec_row or {}).get("remote_spoof"):
+                pair_rec["remote_spoof"] = ir_ep.get("remote_spoof") or (mrec_row or {}).get("remote_spoof")
+
     for ir in irans:
         best_kh = None
         best_score = -1
@@ -619,12 +648,7 @@ def pair_discovered_tunnels(
                 "mtu": ir.get("mtu"), "port": ir.get("port"), "subnet_prefix": ir.get("subnet_prefix"),
                 "iran": ir, "kharej": best_kh, "created_at": (mrec or {}).get("created_at"),
             }
-            if ir["protocol"] == "esp_direct":
-                pair_rec["encap"] = ir.get("encap") or (mrec or {}).get("encap") or "no"
-                if ir.get("local_port") or (mrec or {}).get("local_port"):
-                    pair_rec["local_port"] = ir.get("local_port") or (mrec or {}).get("local_port")
-                if ir.get("remote_port") or (mrec or {}).get("remote_port"):
-                    pair_rec["remote_port"] = ir.get("remote_port") or (mrec or {}).get("remote_port")
+            _attach_protocol_pair_fields(pair_rec, ir, mrec)
             paired_list.append(pair_rec)
         else:
             mrec = next(
@@ -641,12 +665,7 @@ def pair_discovered_tunnels(
                 "mtu": ir.get("mtu"), "port": ir.get("port"), "subnet_prefix": ir.get("subnet_prefix"),
                 "iran": ir, "kharej": None, "created_at": (mrec or {}).get("created_at"),
             }
-            if ir["protocol"] == "esp_direct":
-                pair_rec["encap"] = ir.get("encap") or (mrec or {}).get("encap") or "no"
-                if ir.get("local_port") or (mrec or {}).get("local_port"):
-                    pair_rec["local_port"] = ir.get("local_port") or (mrec or {}).get("local_port")
-                if ir.get("remote_port") or (mrec or {}).get("remote_port"):
-                    pair_rec["remote_port"] = ir.get("remote_port") or (mrec or {}).get("remote_port")
+            _attach_protocol_pair_fields(pair_rec, ir, mrec)
             paired_list.append(pair_rec)
 
     for kh in kharejs:

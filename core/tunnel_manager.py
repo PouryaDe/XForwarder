@@ -405,9 +405,17 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
             return False, "gre_key must be between 1 and 4294967295", {}
         clean["gre_key"] = gkey
 
-    if proto in ("gre_fou", "ipip_fou"):
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun"):
         ls = str(raw.get("local_spoof", "") or "").strip()
         rs = str(raw.get("remote_spoof", "") or "").strip()
+        half_spoof = bool(raw.get("half_spoof", False))
+        if half_spoof:
+            ls = ls or clean["iran_public_ip"]
+            rs = rs or f"194.225.152.{tid}"
+        elif ls and not rs:
+            rs = clean["kharej_public_ip"]
+        elif rs and not ls:
+            ls = clean["iran_public_ip"]
         if ls and not _is_valid_ipv4(ls):
             return False, "Invalid local_spoof IPv4", {}
         if rs and not _is_valid_ipv4(rs):
@@ -464,10 +472,22 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
             return False, "streams, race, race_small, and stream_ttl must be integers", {}
         if not (1 <= streams <= 16) or not (1 <= race <= 4) or not (1 <= race_small <= 6) or not (0 <= stream_ttl <= 3600):
             return False, "Invalid TCP-TUN stream/race/ttl counts", {}
+        raw_obfs = str(raw.get("obfs", "none") or "none").strip().lower()
+        if raw_obfs not in ("none", "xor"):
+            return False, "TCP-TUN obfs must be 'none' or 'xor'", {}
+        raw_ecmp = raw.get("ecmp_guard", 1)
+        if isinstance(raw_ecmp, bool):
+            ecmp_guard = 1 if raw_ecmp else 0
+        else:
+            try:
+                ecmp_guard = 1 if int(raw_ecmp) != 0 else 0
+            except (TypeError, ValueError):
+                return False, "TCP-TUN ecmp_guard must be 0 or 1", {}
         psk = str(raw.get("psk", "") or "").strip() or f"xfwd-{secrets.token_hex(8)}"
         if not _PSK_SAFE_REGEX.fullmatch(psk):
             return False, "TCP-TUN PSK must be 4-64 alphanumeric, '-' or '_' characters", {}
         clean["streams"], clean["race"], clean["race_small"], clean["stream_ttl"], clean["psk"] = streams, race, race_small, stream_ttl, psk
+        clean["obfs"], clean["ecmp_guard"] = raw_obfs, ecmp_guard
 
     return True, "", clean
 
@@ -517,6 +537,13 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
         ])
         if int(cfg.get("stream_ttl", 0) or 0) > 0:
             args.extend(["--stream-ttl", str(int(cfg["stream_ttl"]))])
+        if str(cfg.get("obfs", "none") or "none").lower() == "xor":
+            args.extend(["--obfs", "xor"])
+        if int(cfg.get("ecmp_guard", 1)) == 0:
+            args.extend(["--ecmp-guard", "0"])
+        ls, rs = cfg.get("local_spoof", ""), cfg.get("remote_spoof", "")
+        if ls and rs and (ls != cfg["iran_public_ip"] or rs != cfg["kharej_public_ip"]):
+            args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
     return " ".join(shlex.quote(a) for a in args)
 
 
@@ -714,6 +741,18 @@ def deploy_tunnel_pair_sync(
             record["local_port"] = int(deploy_cfg["local_port"])
         if deploy_cfg.get("remote_port"):
             record["remote_port"] = int(deploy_cfg["remote_port"])
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun"):
+        if deploy_cfg.get("local_spoof"):
+            record["local_spoof"] = deploy_cfg["local_spoof"]
+        if deploy_cfg.get("remote_spoof"):
+            record["remote_spoof"] = deploy_cfg["remote_spoof"]
+    if proto == "tcp_tun":
+        record["streams"] = int(deploy_cfg["streams"])
+        record["race"] = int(deploy_cfg["race"])
+        record["race_small"] = int(deploy_cfg["race_small"])
+        record["stream_ttl"] = int(deploy_cfg.get("stream_ttl", 0) or 0)
+        record["obfs"] = str(deploy_cfg.get("obfs", "none") or "none")
+        record["ecmp_guard"] = int(deploy_cfg.get("ecmp_guard", 1))
     with _TUNNELS_LOCK:
         managed = [m for m in load_managed_tunnels(tunnels_path_override) if m.get("pair_id") != pair_id]
         managed.append(record)
@@ -1052,7 +1091,8 @@ def _read_endpoint_rebuild_metadata(
         "'local_tun':c.get('LOCAL_TUN',''),'remote_tun':c.get('REMOTE_TUN',''),'mtu':c.get('MTU') or c.get('TUN_MTU',''),"
         "'port':c.get('PORT') or c.get('SERVER_PORT',''),'psk':c.get('PSK',''),'streams':c.get('STREAMS',''),"
         "'race':c.get('RACE_DATA') or c.get('RACE',''),'race_small':c.get('RACE_SMALL',''),"
-        "'stream_ttl':c.get('STREAM_TTL','')}\n"
+        "'stream_ttl':c.get('STREAM_TTL',''),'obfs':c.get('OBFS',''),'ecmp_guard':c.get('ECMP_GUARD',''),"
+        "'local_spoof':c.get('LOCAL_SPOOF',''),'remote_spoof':c.get('REMOTE_SPOOF','')}\n"
         "else:\n"
         " v=kv(f'/usr/local/bin/{ifn}-up.sh')\n"
         " d={'local_real':v.get('LOCAL_REAL',''),'remote_real':v.get('REMOTE_REAL',''),'wan_iface':v.get('IF_WAN',''),"
@@ -1193,10 +1233,19 @@ def _collect_rebuild_cfg(
 
     if proto == "gre_fou":
         raw_cfg["gre_key"] = _pick(ir_meta.get("gre_key"), kh_meta.get("gre_key"), ir_ep.get("gre_key"), (mrec or {}).get("gre_key"), iran_tid)
-    if proto in ("gre_fou", "ipip_fou"):
-        raw_cfg["local_spoof"] = str(_pick(ir_meta.get("local_spoof"), ir_ep.get("local_spoof"), "") or "")
-        raw_cfg["remote_spoof"] = str(_pick(ir_meta.get("remote_spoof"), ir_ep.get("remote_spoof"), "") or "")
-    elif proto == "esp_direct":
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun"):
+        # Honor explicit override keys (including "" to clear spoofing back to real IPs)
+        if "half_spoof" in overrides:
+            raw_cfg["half_spoof"] = bool(overrides["half_spoof"])
+        if "local_spoof" in overrides:
+            raw_cfg["local_spoof"] = str(overrides["local_spoof"] or "").strip()
+        else:
+            raw_cfg["local_spoof"] = str(_pick(ir_meta.get("local_spoof"), ir_ep.get("local_spoof"), (mrec or {}).get("local_spoof"), "") or "")
+        if "remote_spoof" in overrides:
+            raw_cfg["remote_spoof"] = str(overrides["remote_spoof"] or "").strip()
+        else:
+            raw_cfg["remote_spoof"] = str(_pick(ir_meta.get("remote_spoof"), ir_ep.get("remote_spoof"), (mrec or {}).get("remote_spoof"), "") or "")
+    if proto == "esp_direct":
         old_encap = str(_pick(ir_meta.get("encap"), ir_ep.get("encap"), (mrec or {}).get("encap"), "no") or "no").lower()
         new_encap = str(_pick(overrides.get("encap"), old_encap) or "no").lower()
         raw_cfg["mode"] = str(_pick(ir_meta.get("mode"), ir_ep.get("mode"), "xforwarder") or "xforwarder")
@@ -1214,10 +1263,24 @@ def _collect_rebuild_cfg(
             raw_cfg["remote_port"] = overrides["remote_port"]
         raw_cfg["auto_probe_ports"] = bool(overrides.get("auto_probe_ports", "remote_port" not in overrides))
     elif proto == "tcp_tun":
-        raw_cfg["streams"] = _pick(ir_meta.get("streams"), kh_meta.get("streams"), ir_ep.get("streams"), 6)
-        raw_cfg["race"] = _pick(ir_meta.get("race"), kh_meta.get("race"), ir_ep.get("race"), 2)
-        raw_cfg["race_small"] = _pick(ir_meta.get("race_small"), kh_meta.get("race_small"), ir_ep.get("race_small"), 3)
-        raw_cfg["stream_ttl"] = _pick(ir_meta.get("stream_ttl"), kh_meta.get("stream_ttl"), ir_ep.get("stream_ttl"), 0)
+        raw_cfg["streams"] = _pick(overrides.get("streams"), (mrec or {}).get("streams"), ir_meta.get("streams"), kh_meta.get("streams"), ir_ep.get("streams"), 6)
+        raw_cfg["race"] = _pick(overrides.get("race"), (mrec or {}).get("race"), ir_meta.get("race"), kh_meta.get("race"), ir_ep.get("race"), 2)
+        raw_cfg["race_small"] = _pick(overrides.get("race_small"), (mrec or {}).get("race_small"), ir_meta.get("race_small"), kh_meta.get("race_small"), ir_ep.get("race_small"), 3)
+        raw_cfg["stream_ttl"] = (
+            overrides["stream_ttl"]
+            if "stream_ttl" in overrides
+            else _pick(ir_meta.get("stream_ttl"), kh_meta.get("stream_ttl"), ir_ep.get("stream_ttl"), (mrec or {}).get("stream_ttl"), 0)
+        )
+        raw_cfg["obfs"] = str(
+            overrides["obfs"]
+            if "obfs" in overrides
+            else (_pick(ir_meta.get("obfs"), kh_meta.get("obfs"), ir_ep.get("obfs"), (mrec or {}).get("obfs"), "none") or "none")
+        )
+        raw_cfg["ecmp_guard"] = (
+            overrides["ecmp_guard"]
+            if "ecmp_guard" in overrides
+            else _pick(ir_meta.get("ecmp_guard"), kh_meta.get("ecmp_guard"), ir_ep.get("ecmp_guard"), (mrec or {}).get("ecmp_guard"), 1)
+        )
         raw_cfg["psk"] = str(_pick(ir_meta.get("psk"), kh_meta.get("psk"), f"xfwd-{secrets.token_hex(8)}"))
 
     return validate_create_tunnel_payload(raw_cfg)
@@ -1335,7 +1398,7 @@ def _parse_tunnel_action_spec(payload: Any) -> Tuple[bool, str, Dict[str, Any]]:
             if isinstance(ev, bool) or str(ev).strip().lower() not in ("yes", "no"):
                 return False, "Rebuild encap override must be 'yes' or 'no'", {}
             overrides["encap"] = str(ev).strip().lower()
-        for ik in ("mtu", "port", "local_port", "remote_port"):
+        for ik in ("mtu", "port", "local_port", "remote_port", "streams", "race", "race_small", "stream_ttl"):
             if payload.get(ik) not in (None, ""):
                 if isinstance(payload.get(ik), bool):
                     return False, f"Rebuild {ik} override must be an integer", {}
@@ -1343,6 +1406,27 @@ def _parse_tunnel_action_spec(payload: Any) -> Tuple[bool, str, Dict[str, Any]]:
                     overrides[ik] = int(payload[ik])
                 except (TypeError, ValueError):
                     return False, f"Rebuild {ik} override must be an integer", {}
+        if payload.get("obfs") not in (None, ""):
+            ov_obfs = str(payload["obfs"]).strip().lower()
+            if isinstance(payload.get("obfs"), bool) or ov_obfs not in ("none", "xor"):
+                return False, "Rebuild obfs override must be 'none' or 'xor'", {}
+            overrides["obfs"] = ov_obfs
+        if payload.get("ecmp_guard") not in (None, ""):
+            eg_v = payload["ecmp_guard"]
+            if isinstance(eg_v, bool):
+                overrides["ecmp_guard"] = 1 if eg_v else 0
+            else:
+                try:
+                    overrides["ecmp_guard"] = 1 if int(eg_v) != 0 else 0
+                except (TypeError, ValueError):
+                    return False, "Rebuild ecmp_guard override must be 0 or 1", {}
+        for sk in ("local_spoof", "remote_spoof"):
+            if sk in payload and payload[sk] is not None:
+                if not isinstance(payload[sk], str):
+                    return False, f"Rebuild {sk} override must be a string", {}
+                overrides[sk] = payload[sk].strip()
+        if "half_spoof" in payload:
+            overrides["half_spoof"] = bool(payload.get("half_spoof"))
         if "auto_probe_ports" in payload:
             overrides["auto_probe_ports"] = bool(payload.get("auto_probe_ports"))
 

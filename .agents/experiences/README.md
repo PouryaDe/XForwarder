@@ -37,3 +37,4 @@ Records of architectural decisions, critical invariants, and lessons learned dur
 | `031` | [DSR Direct 3-Hop Hybrid UDP Probe and Exit Target Metrics](031-dsr-direct-3-hop-hybrid-udp-probe-and-exit-target-metrics.md) | `Networking & Routing` | 2026-12-03 |
 | `032` | [Resilient Tunnel Job Polling and ESP Deployment Error Handling](032-resilient-tunnel-job-polling-and-esp-deployment-error-handling.md) | `Networking & UI` | 2026-12-03 |
 | `033` | [TCP-TUN Batched TX, Cached EPOLLOUT, and Make-Before-Break Stream TTL](033-tcp-tun-batched-tx-cached-epollout-and-make-before-break-stream-ttl.md) | `Performance & Networking` | 2026-12-04 |
+| `034` | [Tunnel Half-Spoof White-IP Support and TCP-TUN ECMP-RTT Guard](034-tunnel-half-spoof-white-ip-support-and-tcp-tun-ecmp-rtt-guard.md) | `Networking & Security` | 2026-12-04 |

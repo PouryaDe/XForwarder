@@ -564,6 +564,24 @@ function renderTunnelsGrid(tunnelEntries = getTunnelEntriesSorted()) {
             portBadge = tun.encap === "yes"
                 ? (lp && rp ? `ESP-UDP ${lp}↔${rp}` : "ESP-UDP")
                 : "ESP · Proto 50";
+        } else if (tun.protocol === "tcp_tun") {
+            const tcpTags = [portBadge];
+            const obfsMode = tun.obfs || ir?.obfs || "none";
+            const ttlSec = parseInt(tun.stream_ttl ?? ir?.stream_ttl ?? "0", 10);
+            if (obfsMode === "xor") tcpTags.push("XOR");
+            if (ttlSec > 0) tcpTags.push(`TTL ${ttlSec}s`);
+            const ls = tun.local_spoof || ir?.local_spoof || "";
+            const rs = tun.remote_spoof || ir?.remote_spoof || "";
+            if ((ls && ir?.local_real && ls !== ir.local_real) || (rs && ir?.remote_real && rs !== ir.remote_real)) {
+                tcpTags.push("Half-Spoof");
+            }
+            portBadge = tcpTags.join(" · ");
+        } else if (tun.protocol === "gre_fou" || tun.protocol === "ipip_fou") {
+            const ls = tun.local_spoof || ir?.local_spoof || "";
+            const rs = tun.remote_spoof || ir?.remote_spoof || "";
+            if ((ls && ir?.local_real && ls !== ir.local_real) || (rs && ir?.remote_real && rs !== ir.remote_real)) {
+                portBadge = `${portBadge} · Spoof`;
+            }
         }
         const rawLabel = String(tun.label || "").trim();
         const protoDisplay = tun.protocol_name || tun.protocol;
@@ -995,6 +1013,17 @@ export function openCreateTunnelModal(opts = {}) {
     document.getElementById("wizProgressPane").style.display = "none";
     document.getElementById("wizErrorBox").style.display = "none";
     document.getElementById("wizLabel").value = "";
+    const resetVals = {
+        wizLocalSpoof: "",
+        wizRemoteSpoof: "",
+        wizStreamTtl: "0",
+        wizTcpObfs: "xor",
+        wizEcmpGuard: "1",
+    };
+    Object.entries(resetVals).forEach(([elId, val]) => {
+        const el = document.getElementById(elId);
+        if (el) el.value = val;
+    });
     selectWizardProtocol("ipip_fou");
     modal.classList.add("show");
 }
@@ -1019,11 +1048,11 @@ export function selectWizardProtocol(proto) {
     const isGre = proto === "gre_fou";
     const isEsp = proto === "esp_direct";
     const isTcp = proto === "tcp_tun";
-    const isFou = proto === "gre_fou" || proto === "ipip_fou";
+    const isSpoofable = proto === "gre_fou" || proto === "ipip_fou" || isTcp;
 
     document.getElementById("wizPortGroup").style.display = isEsp ? "none" : "block";
     document.getElementById("wizGreKeyGroup").style.display = isGre ? "block" : "none";
-    document.getElementById("wizSpoofGroup").style.display = isFou ? "grid" : "none";
+    document.getElementById("wizSpoofGroup").style.display = isSpoofable ? "block" : "none";
     document.getElementById("wizEspEncapGroup").style.display = isEsp ? "block" : "none";
     document.getElementById("wizEspModeGroup").style.display = isEsp ? "block" : "none";
     syncWizardEspEncapVisibility();
@@ -1083,6 +1112,11 @@ async function refreshTunnelRecommendation() {
         if (rec.streams) document.getElementById("wizStreams").value = String(rec.streams);
         if (rec.race) document.getElementById("wizRace").value = String(rec.race);
         if (rec.race_small) document.getElementById("wizRaceSmall").value = String(rec.race_small);
+        const wizRsEl = document.getElementById("wizRemoteSpoof");
+        if (wizRsEl) {
+            const tidNum = Math.min(254, Math.max(1, parseInt(rec.tunnel_id || "1", 10) || 1));
+            wizRsEl.placeholder = `e.g. 194.225.152.${tidNum}`;
+        }
 
         const bn = rec.bottleneck || {};
         const hwInfo = document.getElementById("wizHardwareSummary");
@@ -1143,6 +1177,9 @@ async function handleDeployTunnelSubmit(e) {
         streams: parseInt(document.getElementById("wizStreams")?.value || "6", 10),
         race: parseInt(document.getElementById("wizRace")?.value || "2", 10),
         race_small: parseInt(document.getElementById("wizRaceSmall")?.value || "3", 10),
+        stream_ttl: parseInt(document.getElementById("wizStreamTtl")?.value || "0", 10),
+        obfs: document.getElementById("wizTcpObfs")?.value || "none",
+        ecmp_guard: parseInt(document.getElementById("wizEcmpGuard")?.value || "1", 10),
     };
     if (wizardProto === "esp_direct") {
         payload.encap = document.getElementById("wizEspEncap")?.value || "no";
@@ -1309,6 +1346,15 @@ function pollTunnelDeploymentJob(jobId, prevTunnelKeys = null, pollToken = "") {
     });
 }
 
+function applyHalfSpoofInputs(lsId, rsId, iranIp, rawTunnelId) {
+    const tidRaw = parseInt(rawTunnelId || "1", 10);
+    const octet = (Number.isFinite(tidRaw) && tidRaw >= 1 && tidRaw <= 254) ? tidRaw : 1;
+    const lsEl = document.getElementById(lsId);
+    const rsEl = document.getElementById(rsId);
+    if (lsEl && iranIp) lsEl.value = String(iranIp).trim();
+    if (rsEl) rsEl.value = `194.225.152.${octet}`;
+}
+
 function syncRebuildEspEncapVisibility() {
     const encapGroup = document.getElementById("rebEspEncapGroup");
     const isEsp = encapGroup && encapGroup.style.display !== "none";
@@ -1335,6 +1381,8 @@ export function openRebuildTunnelModal(idx) {
     const kh = tun.kharej;
     const isPaired = Boolean(ir && kh);
     const isEsp = tun.protocol === "esp_direct";
+    const isTcp = tun.protocol === "tcp_tun";
+    const isSpoofable = tun.protocol === "gre_fou" || tun.protocol === "ipip_fou" || isTcp;
 
     document.getElementById("rebFormPane").style.display = "block";
     document.getElementById("rebProgressPane").style.display = "none";
@@ -1355,6 +1403,10 @@ export function openRebuildTunnelModal(idx) {
     document.getElementById("rebPort").value = String(tun.port || 4501);
     document.getElementById("rebPortGroup").style.display = isEsp ? "none" : (tun.port ? "block" : "none");
     document.getElementById("rebEspEncapGroup").style.display = isEsp ? "block" : "none";
+    const rebSpoofGroup = document.getElementById("rebSpoofGroup");
+    if (rebSpoofGroup) rebSpoofGroup.style.display = isSpoofable ? "block" : "none";
+    const rebTcpGroup = document.getElementById("rebTcpTunGroup");
+    if (rebTcpGroup) rebTcpGroup.style.display = isTcp ? "grid" : "none";
 
     if (isEsp) {
         const curEncap = (tun.encap || ir?.encap) === "yes" ? "yes" : "no";
@@ -1364,6 +1416,35 @@ export function openRebuildTunnelModal(idx) {
         syncRebuildEspEncapVisibility();
     } else {
         document.getElementById("rebEspPortsGroup").style.display = "none";
+    }
+
+    if (isSpoofable) {
+        const curLs = String(tun.local_spoof || ir?.local_spoof || "").trim();
+        const curRs = String(tun.remote_spoof || ir?.remote_spoof || "").trim();
+        const irReal = String(ir?.local_real || "").trim();
+        const khReal = String(kh?.local_real || ir?.remote_real || "").trim();
+        const hasCustomSpoof = Boolean((curLs && irReal && curLs !== irReal) || (curRs && khReal && curRs !== khReal));
+        const lsEl = document.getElementById("rebLocalSpoof");
+        const rsEl = document.getElementById("rebRemoteSpoof");
+        if (lsEl) lsEl.value = hasCustomSpoof ? curLs : "";
+        if (rsEl) {
+            const tidNum = Math.min(254, Math.max(1, parseInt(ir?.id || "1", 10) || 1));
+            rsEl.placeholder = `e.g. 194.225.152.${tidNum}`;
+            rsEl.value = hasCustomSpoof ? curRs : "";
+        }
+    }
+
+    if (isTcp) {
+        const setVal = (id, v) => {
+            const el = document.getElementById(id);
+            if (el) el.value = String(v);
+        };
+        setVal("rebStreams", tun.streams ?? ir?.streams ?? 4);
+        setVal("rebRace", tun.race ?? ir?.race ?? 1);
+        setVal("rebRaceSmall", tun.race_small ?? ir?.race_small ?? 2);
+        setVal("rebStreamTtl", tun.stream_ttl ?? ir?.stream_ttl ?? 0);
+        setVal("rebTcpObfs", tun.obfs || ir?.obfs || "none");
+        setVal("rebEcmpGuard", tun.ecmp_guard ?? ir?.ecmp_guard ?? 1);
     }
 
     const submitBtn = document.getElementById("btnConfirmRebuildTunnel");
@@ -1400,6 +1481,22 @@ async function handleRebuildTunnelSubmit(e) {
             if (lp >= 1 && lp <= 65535) payload.local_port = lp;
             if (rp >= 1 && rp <= 65535) payload.remote_port = rp;
         }
+    }
+    if (tun.protocol === "gre_fou" || tun.protocol === "ipip_fou" || tun.protocol === "tcp_tun") {
+        payload.local_spoof = (document.getElementById("rebLocalSpoof")?.value || "").trim();
+        payload.remote_spoof = (document.getElementById("rebRemoteSpoof")?.value || "").trim();
+    }
+    if (tun.protocol === "tcp_tun") {
+        const sVal = parseInt(document.getElementById("rebStreams")?.value || "0", 10);
+        const rVal = parseInt(document.getElementById("rebRace")?.value || "0", 10);
+        const rsVal = parseInt(document.getElementById("rebRaceSmall")?.value || "0", 10);
+        const ttlVal = parseInt(document.getElementById("rebStreamTtl")?.value || "0", 10);
+        if (sVal >= 1 && sVal <= 16) payload.streams = sVal;
+        if (rVal >= 1 && rVal <= 4) payload.race = rVal;
+        if (rsVal >= 1 && rsVal <= 6) payload.race_small = rsVal;
+        if (Number.isFinite(ttlVal) && ttlVal >= 0 && ttlVal <= 3600) payload.stream_ttl = ttlVal;
+        payload.obfs = document.getElementById("rebTcpObfs")?.value || "none";
+        payload.ecmp_guard = parseInt(document.getElementById("rebEcmpGuard")?.value || "1", 10);
     }
 
     const submitBtn = document.getElementById("btnConfirmRebuildTunnel");
@@ -1687,6 +1784,21 @@ export function initTunnelsSection() {
     document.getElementById("btnWizDone")?.addEventListener("click", closeTunnelWizardModal);
     document.getElementById("tunnelWizardForm")?.addEventListener("submit", handleDeployTunnelSubmit);
     document.getElementById("wizEspEncap")?.addEventListener("change", syncWizardEspEncapVisibility);
+    document.getElementById("btnWizHalfSpoof")?.addEventListener("click", () => {
+        applyHalfSpoofInputs(
+            "wizLocalSpoof",
+            "wizRemoteSpoof",
+            document.getElementById("wizIranIp")?.value,
+            document.getElementById("wizTunnelId")?.value
+        );
+    });
+    document.getElementById("wizTunnelId")?.addEventListener("input", () => {
+        const rsEl = document.getElementById("wizRemoteSpoof");
+        if (rsEl) {
+            const tidNum = Math.min(254, Math.max(1, parseInt(document.getElementById("wizTunnelId")?.value || "1", 10) || 1));
+            rsEl.placeholder = `e.g. 194.225.152.${tidNum}`;
+        }
+    });
     document.getElementById("wizIranNode")?.addEventListener("change", refreshTunnelRecommendation);
     document.getElementById("wizKharejNode")?.addEventListener("change", refreshTunnelRecommendation);
 
@@ -1694,6 +1806,18 @@ export function initTunnelsSection() {
     document.getElementById("btnCancelRebuildTunnel")?.addEventListener("click", closeRebuildTunnelModal);
     document.getElementById("btnRebDone")?.addEventListener("click", closeRebuildTunnelModal);
     document.getElementById("rebEncap")?.addEventListener("change", syncRebuildEspEncapVisibility);
+    document.getElementById("btnRebHalfSpoof")?.addEventListener("click", () => {
+        const tun = cachedTunnels[rebuildTargetIdx];
+        if (!tun || !tun.iran) return;
+        const iranIp = tun.iran.local_real || getNodeById(tun.iran.node_id)?.host || "";
+        applyHalfSpoofInputs("rebLocalSpoof", "rebRemoteSpoof", iranIp, tun.iran.id);
+    });
+    document.getElementById("btnRebClearSpoof")?.addEventListener("click", () => {
+        const lsEl = document.getElementById("rebLocalSpoof");
+        const rsEl = document.getElementById("rebRemoteSpoof");
+        if (lsEl) lsEl.value = "";
+        if (rsEl) rsEl.value = "";
+    });
     document.getElementById("rebuildTunnelForm")?.addEventListener("submit", handleRebuildTunnelSubmit);
 
     document.querySelectorAll(".wiz-proto-card").forEach(card => {

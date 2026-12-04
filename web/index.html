@@ -287,7 +287,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.17.5</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.17.6</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2082,7 +2082,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.17.5</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.17.6</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3554,14 +3554,19 @@
                                 <label for="wizGreKey">GRE Key</label>
                                 <input type="number" id="wizGreKey" class="form-control font-mono ltr-mono" min="1" value="1">
                             </div>
-                            <div class="form-row-2" id="wizSpoofGroup" style="display:none;">
-                                <div class="form-group">
-                                    <label for="wizLocalSpoof" data-i18n="tunnels.wiz_local_spoof">Iran Spoof IP (optional)</label>
-                                    <input type="text" id="wizLocalSpoof" class="form-control font-mono ltr-mono" placeholder="Leave empty for Real IP">
+                            <div id="wizSpoofGroup" style="display:none;">
+                                <div class="form-row-2">
+                                    <div class="form-group">
+                                        <label for="wizLocalSpoof" data-i18n="tunnels.wiz_local_spoof">Iran Spoof IP (optional)</label>
+                                        <input type="text" id="wizLocalSpoof" class="form-control font-mono ltr-mono" placeholder="Leave empty for Real IP">
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="wizRemoteSpoof" data-i18n="tunnels.wiz_remote_spoof">Kharej Spoof IP (optional)</label>
+                                        <input type="text" id="wizRemoteSpoof" class="form-control font-mono ltr-mono" placeholder="e.g. 194.225.152.10">
+                                    </div>
                                 </div>
-                                <div class="form-group">
-                                    <label for="wizRemoteSpoof" data-i18n="tunnels.wiz_remote_spoof">Kharej Spoof IP (optional)</label>
-                                    <input type="text" id="wizRemoteSpoof" class="form-control font-mono ltr-mono" placeholder="Leave empty for Real IP">
+                                <div style="margin:-4px 0 10px 0;">
+                                    <button type="button" class="btn btn-secondary btn-sm" id="btnWizHalfSpoof" data-i18n="tunnels.wiz_fill_half_spoof">Auto-Fill Half-Spoof (White IP 194.225.152.X)</button>
                                 </div>
                             </div>
                             <div class="form-group" id="wizEspModeGroup" style="display:none;">
@@ -3593,6 +3598,24 @@
                                 <div class="form-group">
                                     <label for="wizRaceSmall" data-i18n="tunnels.wiz_race_small">Small Race</label>
                                     <input type="number" id="wizRaceSmall" class="form-control font-mono ltr-mono" min="1" max="6" value="3">
+                                </div>
+                                <div class="form-group">
+                                    <label for="wizStreamTtl" data-i18n="tunnels.wiz_stream_ttl">Stream Rotation TTL (s)</label>
+                                    <input type="number" id="wizStreamTtl" class="form-control font-mono ltr-mono" min="0" max="3600" value="0" placeholder="0 = Off">
+                                </div>
+                                <div class="form-group">
+                                    <label for="wizTcpObfs" data-i18n="tunnels.wiz_tcp_obfs">DPI Obfuscation</label>
+                                    <select id="wizTcpObfs" class="form-control">
+                                        <option value="xor" data-i18n="tunnels.tcp_obfs_xor">PSK Stream Mask (Recommended)</option>
+                                        <option value="none" data-i18n="tunnels.tcp_obfs_none">None (Legacy XMTUN2)</option>
+                                    </select>
+                                </div>
+                                <div class="form-group">
+                                    <label for="wizEcmpGuard" data-i18n="tunnels.wiz_ecmp_guard">ECMP Slow-RTT Guard</label>
+                                    <select id="wizEcmpGuard" class="form-control">
+                                        <option value="1" data-i18n="tunnels.ecmp_guard_on">Enabled (Avoid slow ~250ms legs)</option>
+                                        <option value="0" data-i18n="tunnels.ecmp_guard_off">Disabled</option>
+                                    </select>
                                 </div>
                             </div>
                             <div class="form-group" id="wizPskGroup" style="display:none;">
@@ -3676,6 +3699,54 @@
                         <div class="form-group">
                             <label for="rebRemotePort" data-i18n="tunnels.wiz_esp_remote_port">Kharej UDP Port (optional)</label>
                             <input type="number" id="rebRemotePort" class="form-control font-mono ltr-mono" min="1" max="65535" placeholder="Auto-probe clean port">
+                        </div>
+                    </div>
+                    <div id="rebSpoofGroup" style="display:none;">
+                        <div class="form-row-2">
+                            <div class="form-group">
+                                <label for="rebLocalSpoof" data-i18n="tunnels.wiz_local_spoof">Iran Spoof IP (optional)</label>
+                                <input type="text" id="rebLocalSpoof" class="form-control font-mono ltr-mono" placeholder="Leave empty for Real IP">
+                            </div>
+                            <div class="form-group">
+                                <label for="rebRemoteSpoof" data-i18n="tunnels.wiz_remote_spoof">Kharej Spoof IP (optional)</label>
+                                <input type="text" id="rebRemoteSpoof" class="form-control font-mono ltr-mono" placeholder="e.g. 194.225.152.10">
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:-4px 0 10px 0;">
+                            <button type="button" class="btn btn-secondary btn-sm" id="btnRebHalfSpoof" data-i18n="tunnels.wiz_fill_half_spoof">Auto-Fill Half-Spoof (White IP 194.225.152.X)</button>
+                            <button type="button" class="btn btn-ghost-subtle btn-sm" id="btnRebClearSpoof" data-i18n="tunnels.reb_clear_spoof">Clear Spoof (Use Real IP)</button>
+                        </div>
+                    </div>
+                    <div class="form-row-3" id="rebTcpTunGroup" style="display:none;">
+                        <div class="form-group">
+                            <label for="rebStreams" data-i18n="tunnels.wiz_streams">TCP Streams</label>
+                            <input type="number" id="rebStreams" class="form-control font-mono ltr-mono" min="1" max="16" value="4">
+                        </div>
+                        <div class="form-group">
+                            <label for="rebRace" data-i18n="tunnels.wiz_race">Data Race</label>
+                            <input type="number" id="rebRace" class="form-control font-mono ltr-mono" min="1" max="4" value="1">
+                        </div>
+                        <div class="form-group">
+                            <label for="rebRaceSmall" data-i18n="tunnels.wiz_race_small">Small Race</label>
+                            <input type="number" id="rebRaceSmall" class="form-control font-mono ltr-mono" min="1" max="6" value="2">
+                        </div>
+                        <div class="form-group">
+                            <label for="rebStreamTtl" data-i18n="tunnels.wiz_stream_ttl">Stream Rotation TTL (s)</label>
+                            <input type="number" id="rebStreamTtl" class="form-control font-mono ltr-mono" min="0" max="3600" value="0" placeholder="0 = Off">
+                        </div>
+                        <div class="form-group">
+                            <label for="rebTcpObfs" data-i18n="tunnels.wiz_tcp_obfs">DPI Obfuscation</label>
+                            <select id="rebTcpObfs" class="form-control">
+                                <option value="xor" data-i18n="tunnels.tcp_obfs_xor">PSK Stream Mask (Recommended)</option>
+                                <option value="none" data-i18n="tunnels.tcp_obfs_none">None (Legacy XMTUN2)</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="rebEcmpGuard" data-i18n="tunnels.wiz_ecmp_guard">ECMP Slow-RTT Guard</label>
+                            <select id="rebEcmpGuard" class="form-control">
+                                <option value="1" data-i18n="tunnels.ecmp_guard_on">Enabled (Avoid slow ~250ms legs)</option>
+                                <option value="0" data-i18n="tunnels.ecmp_guard_off">Disabled</option>
+                            </select>
                         </div>
                     </div>
                     <div id="rebErrorBox" class="login-error" style="display:none;margin-top:12px;"></div>

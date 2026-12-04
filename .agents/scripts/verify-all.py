@@ -74,6 +74,11 @@ def main() -> None:
     if not run_step("Python Syntax Verification", [*py, os.path.join(SCRIPT_DIR, "syntax-check.py")]):
         success = False
 
+    c_check = os.path.join(SCRIPT_DIR, "check_c_syntax.py")
+    if os.path.exists(c_check):
+        if not run_step("C Syntax, Warnings & Static Analysis", [*py, c_check, "--analyze"]):
+            success = False
+
     if not run_step("Anti-Pattern & Architectural Rules", [*py, os.path.join(SCRIPT_DIR, "check-anti-patterns.py")]):
         success = False
 

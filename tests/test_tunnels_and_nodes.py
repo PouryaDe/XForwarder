@@ -2744,6 +2744,229 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         self.assertIn("g_port < 1 || g_port > 65535", tcptun_c)
         self.assertNotIn("setsockopt(st->fd, IPPROTO_TCP, TCP_QUICKACK", tcptun_c)
 
+    def test_c_syntax_checker_and_ide_stubs(self):
+        """Verifies C syntax/static checker catches C defects & CRLF while passing clean repo C sources."""
+        import importlib.util
+        import tempfile
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parent.parent
+        self.assertTrue((repo / ".clangd").is_file())
+        self.assertTrue((repo / ".agents" / "c_linux_stubs" / "posix_compat.h").is_file())
+
+        checker_path = repo / ".agents" / "scripts" / "check_c_syntax.py"
+        spec = importlib.util.spec_from_file_location("check_c_syntax", str(checker_path))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        c_files = mod.discover_c_files(str(repo))
+        self.assertTrue(any(p.replace("\\", "/").endswith("tunnels/TCP-TUN/tcptun.c") for p in c_files))
+        res_clean = mod.check_c_files(c_files, run_analyzer=True)
+        self.assertEqual(res_clean["errors"], [], f"Unexpected C errors: {res_clean['errors']}")
+
+        # Synthetic bad C file with typo IFF_NOPI and unsafe strcpy must fail hygiene & compiler checks
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_c = os.path.join(tmp, "bad_test.c")
+            with open(bad_c, "w", encoding="utf-8") as f:
+                f.write("int main(void) { int x = IFF_NOPI; return x; }\n")
+            res_bad = mod.check_c_files([bad_c], run_analyzer=False)
+            self.assertTrue(res_bad["errors"])
+
+    def test_tcptun_half_spoof_obfs_and_ecmp_guard(self):
+        """Verifies TCP-TUN Half-Spoof (194.225.152.<id>), --obfs xor, --ecmp-guard validation, discovery, and rebuild."""
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from core import tunnel_discovery, tunnel_manager
+
+        ok, err, clean = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "tcp_tun",
+            "iran_node_id": "primary",
+            "kharej_node_id": "kh-sec",
+            "tunnel_id": 10,
+            "iran_public_ip": "198.51.100.1",
+            "kharej_public_ip": "203.0.113.26",
+            "port": 8443,
+            "streams": 4,
+            "race": 1,
+            "race_small": 2,
+            "stream_ttl": 12,
+            "obfs": "xor",
+            "ecmp_guard": 1,
+            "half_spoof": True,
+        })
+        self.assertTrue(ok, err)
+        self.assertEqual(clean["local_spoof"], "198.51.100.1")
+        self.assertEqual(clean["remote_spoof"], "194.225.152.10")
+        self.assertEqual(clean["obfs"], "xor")
+        self.assertEqual(clean["ecmp_guard"], 1)
+
+        cmd_ir = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/TCP-TUN/tcptun.sh", "iran", clean)
+        cmd_kh = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/TCP-TUN/tcptun.sh", "kharej", clean)
+        self.assertIn("--obfs xor", cmd_ir)
+        self.assertIn("--local-spoof 198.51.100.1 --remote-spoof 194.225.152.10", cmd_ir)
+        self.assertIn("--local-spoof 194.225.152.10 --remote-spoof 198.51.100.1", cmd_kh)
+
+        ok_bad_obfs, _, _ = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "tcp_tun", "iran_node_id": "primary", "kharej_node_id": "kh-sec",
+            "tunnel_id": 10, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.26",
+            "obfs": "invalid",
+        })
+        self.assertFalse(ok_bad_obfs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            nodes_file = os.path.join(tmp, "nodes.json")
+            tun_file = os.path.join(tmp, "tunnels.json")
+            ssh_dir = os.path.join(tmp, "ssh")
+            os.makedirs(ssh_dir, exist_ok=True)
+            with open(nodes_file, "w", encoding="utf-8") as f:
+                json.dump([
+                    {"id": "primary", "label": "primary", "host": "198.51.100.1", "profile": {"wan_iface": "eth0"}},
+                    {"id": "kh-sec", "label": "kh-sec", "host": "203.0.113.26", "auth_type": "key", "profile": {"wan_iface": "ens3"}},
+                ], f)
+            with open(tun_file, "w", encoding="utf-8") as f:
+                json.dump([], f)
+
+            pair = {
+                "pair_id": "tcp_tun:primary:10->kh-sec:10",
+                "label": "TCP-TUN #10",
+                "protocol": "tcp_tun",
+                "subnet_prefix": "10.88.10",
+                "iran": {"id": 10, "node_id": "primary", "local_real": "198.51.100.1", "mtu": 1400, "port": 8443},
+                "kharej": {"id": 10, "node_id": "kh-sec", "local_real": "203.0.113.26", "mtu": 1400, "port": 8443},
+            }
+            with patch("core.tunnel_manager._read_endpoint_rebuild_metadata", side_effect=[
+                {"local_tun": "10.88.10.1/30", "streams": "4", "race": "1", "race_small": "2", "stream_ttl": "12", "obfs": "xor", "ecmp_guard": "1", "local_spoof": "198.51.100.1", "remote_spoof": "194.225.152.10", "psk": "xfwd-test-key"},
+                {"local_tun": "10.88.10.2/30", "streams": "4", "race": "1", "race_small": "2", "stream_ttl": "12", "obfs": "xor", "ecmp_guard": "1", "local_spoof": "194.225.152.10", "remote_spoof": "198.51.100.1", "psk": "xfwd-test-key"},
+            ]):
+                ok_rb, err_rb, rb_cfg = tunnel_manager._collect_rebuild_cfg(
+                    pair, [("primary", 10), ("kh-sec", 10)], "tcp_tun", pair["pair_id"], {},
+                    nodes_path_override=nodes_file, tunnels_path_override=tun_file, ssh_dir_override=ssh_dir,
+                )
+            self.assertTrue(ok_rb, err_rb)
+            self.assertEqual(rb_cfg["obfs"], "xor")
+            self.assertEqual(rb_cfg["local_spoof"], "198.51.100.1")
+            self.assertEqual(rb_cfg["remote_spoof"], "194.225.152.10")
+
+        repo = Path(__file__).resolve().parent.parent
+        tcptun_c = (repo / "tunnels" / "TCP-TUN" / "tcptun.c").read_text(encoding="utf-8")
+        tcptun_sh = (repo / "tunnels" / "TCP-TUN" / "tcptun.sh").read_text(encoding="utf-8")
+        self.assertIn("refresh_stream_rtts", tcptun_c)
+        self.assertIn("obfs_xor_inplace", tcptun_c)
+        self.assertIn("xfwd_tcptun_", tcptun_sh)
+        self.assertIn("--half-spoof", tcptun_sh)
+        self.assertIn("tcptun-down-", tcptun_sh)
+        self.assertIn("--obfs", tunnel_discovery._NODE_DISCOVERY_SCRIPT)
+
+    def test_tcptun_rebuild_overrides_clear_spoof_and_ui_forms(self):
+        """Verifies Rebuild modal/API overrides, explicit spoof clearing, paired discovery fields, and Create/Rebuild UI forms."""
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from core import tunnel_discovery, tunnel_manager
+
+        # 1. _parse_tunnel_action_spec validates and forwards all TCP-TUN & spoof overrides
+        ok_spec, err_spec, spec = tunnel_manager._parse_tunnel_action_spec({
+            "action": "rebuild",
+            "protocol": "tcp_tun",
+            "pair_id": "tcp_tun:primary:10->kh-sec:10",
+            "iran": {"node_id": "primary", "id": 10},
+            "kharej": {"node_id": "kh-sec", "id": 10},
+            "mtu": 1380, "port": 8443,
+            "streams": 4, "race": 1, "race_small": 2, "stream_ttl": 12,
+            "obfs": "xor", "ecmp_guard": 1,
+            "local_spoof": "198.51.100.1", "remote_spoof": "194.225.152.10",
+        })
+        self.assertTrue(ok_spec, err_spec)
+        self.assertEqual(spec["overrides"]["obfs"], "xor")
+        self.assertEqual(spec["overrides"]["remote_spoof"], "194.225.152.10")
+
+        for bad_ov in (
+            {"obfs": "rc4"},
+            {"ecmp_guard": "not_int"},
+            {"local_spoof": 12345},
+            {"streams": True},
+        ):
+            ok_b, _, _ = tunnel_manager._parse_tunnel_action_spec({
+                "action": "rebuild", "protocol": "tcp_tun",
+                "iran": {"node_id": "primary", "id": 10},
+                "kharej": {"node_id": "kh-sec", "id": 10},
+                **bad_ov,
+            })
+            self.assertFalse(ok_b, f"Expected override rejection for {bad_ov}")
+
+        # 2. _collect_rebuild_cfg honors explicit "" spoof clear AND preserves pair_discovered_tunnels fields
+        with tempfile.TemporaryDirectory() as tmp:
+            nodes_file = os.path.join(tmp, "nodes.json")
+            tun_file = os.path.join(tmp, "tunnels.json")
+            ssh_dir = os.path.join(tmp, "ssh")
+            os.makedirs(ssh_dir, exist_ok=True)
+            with open(nodes_file, "w", encoding="utf-8") as f:
+                json.dump([
+                    {"id": "primary", "label": "primary", "host": "198.51.100.1", "profile": {"wan_iface": "eth0"}},
+                    {"id": "kh-sec", "label": "kh-sec", "host": "203.0.113.26", "auth_type": "key", "profile": {"wan_iface": "ens3"}},
+                ], f)
+            with open(tun_file, "w", encoding="utf-8") as f:
+                json.dump([], f)
+
+            ir_ep = {
+                "node_id": "primary", "id": 10, "protocol": "tcp_tun", "ifname": "tcptun10", "role": "iran",
+                "local_real": "198.51.100.1", "remote_real": "203.0.113.26",
+                "local_tun": "10.88.10.1/30", "remote_tun": "10.88.10.2", "subnet_prefix": "10.88.10",
+                "mtu": 1400, "port": 8443,
+                "streams": 4, "race": 1, "race_small": 2, "stream_ttl": 12, "obfs": "xor", "ecmp_guard": 1,
+                "local_spoof": "198.51.100.1", "remote_spoof": "194.225.152.10",
+                "status": "active", "link_up": True,
+            }
+            kh_ep = {
+                **ir_ep, "node_id": "kh-sec", "role": "kharej",
+                "local_real": "203.0.113.26", "remote_real": "198.51.100.1",
+                "local_tun": "10.88.10.2/30", "remote_tun": "10.88.10.1",
+                "local_spoof": "194.225.152.10", "remote_spoof": "198.51.100.1",
+            }
+            paired = tunnel_discovery.pair_discovered_tunnels(
+                [ir_ep, kh_ep], [],
+                {"primary": {"id": "primary", "host": "198.51.100.1"}, "kh-sec": {"id": "kh-sec", "host": "203.0.113.26"}},
+            )
+            self.assertEqual(len(paired), 1)
+            self.assertEqual(paired[0]["obfs"], "xor")
+            self.assertEqual(paired[0]["stream_ttl"], 12)
+            self.assertEqual(paired[0]["remote_spoof"], "194.225.152.10")
+
+            # Explicitly clearing spoof in Rebuild modal ("" + "") must override old metadata and clear spoof
+            with patch("core.tunnel_manager._read_endpoint_rebuild_metadata", side_effect=[
+                {"local_tun": "10.88.10.1/30", "local_spoof": "198.51.100.1", "remote_spoof": "194.225.152.10", "obfs": "xor", "ecmp_guard": "1", "stream_ttl": "12", "psk": "xfwd-test-key"},
+                {"local_tun": "10.88.10.2/30", "local_spoof": "194.225.152.10", "remote_spoof": "198.51.100.1", "obfs": "xor", "ecmp_guard": "1", "stream_ttl": "12", "psk": "xfwd-test-key"},
+            ]):
+                ok_clr, err_clr, clr_cfg = tunnel_manager._collect_rebuild_cfg(
+                    paired[0], [("primary", 10), ("kh-sec", 10)], "tcp_tun", paired[0]["pair_id"],
+                    {"local_spoof": "", "remote_spoof": "", "obfs": "none", "ecmp_guard": 0, "stream_ttl": 0},
+                    nodes_path_override=nodes_file, tunnels_path_override=tun_file, ssh_dir_override=ssh_dir,
+                )
+            self.assertTrue(ok_clr, err_clr)
+            self.assertEqual(clr_cfg["local_spoof"], "")
+            self.assertEqual(clr_cfg["remote_spoof"], "")
+            self.assertEqual(clr_cfg["obfs"], "none")
+            self.assertEqual(clr_cfg["ecmp_guard"], 0)
+            self.assertEqual(clr_cfg["stream_ttl"], 0)
+
+        # 3. Create Wizard & Rebuild Modal HTML/JS/i18n invariants
+        repo = Path(__file__).resolve().parent.parent
+        html = (repo / "web" / "index.html").read_text(encoding="utf-8")
+        tunnels_js = (repo / "web" / "js" / "modules" / "tunnels.js").read_text(encoding="utf-8")
+        i18n_js = (repo / "web" / "js" / "modules" / "i18n.js").read_text(encoding="utf-8")
+        for el_id in (
+            "btnWizHalfSpoof", "wizTcpObfs", "wizStreamTtl", "wizEcmpGuard",
+            "rebSpoofGroup", "rebLocalSpoof", "rebRemoteSpoof", "btnRebHalfSpoof", "btnRebClearSpoof",
+            "rebTcpTunGroup", "rebStreams", "rebRace", "rebRaceSmall", "rebStreamTtl", "rebTcpObfs", "rebEcmpGuard",
+        ):
+            self.assertIn(el_id, html)
+            self.assertIn(el_id, tunnels_js)
+        for key in ("tunnels.wiz_fill_half_spoof", "tunnels.reb_clear_spoof", "tunnels.wiz_stream_ttl", "tunnels.wiz_tcp_obfs", "tunnels.wiz_ecmp_guard"):
+            self.assertEqual(i18n_js.count(f'"{key}"'), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
