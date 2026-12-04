@@ -179,10 +179,15 @@ export function initDiagPacketLossTool() {
 // ── Network Quality & Disruption Timeline Subsystem ──
 let currentMetricsRange = "24h";
 let currentMetricsTarget = "all";
+let currentMetricsActiveOnly = true;
+let currentDisruptionsSeverity = "all";
 let isMetricsLoading = false;
 
 export function initNetworkQualityMonitor() {
     const targetSelect = document.getElementById("metricsTargetSelect");
+    const activeOnlyBtn = document.getElementById("btnMetricsActiveOnly");
+    const resetTargetBtn = document.getElementById("btnResetMetricsTarget");
+    const sevSelect = document.getElementById("disruptionsSeverityFilter");
     const rangeTabs = document.querySelectorAll("#metricsRangeTabs .btn-range-tab");
     const btnTrigger = document.getElementById("btnTriggerMetricsRound");
 
@@ -190,6 +195,34 @@ export function initNetworkQualityMonitor() {
         targetSelect.addEventListener("change", (e) => {
             currentMetricsTarget = e.target.value;
             loadNetworkQualityMetrics();
+        });
+    }
+
+    if (activeOnlyBtn && !activeOnlyBtn._bound) {
+        activeOnlyBtn._bound = true;
+        activeOnlyBtn.addEventListener("click", () => {
+            currentMetricsActiveOnly = !currentMetricsActiveOnly;
+            activeOnlyBtn.classList.toggle("active", currentMetricsActiveOnly);
+            activeOnlyBtn.setAttribute("data-active", currentMetricsActiveOnly ? "1" : "0");
+            loadNetworkQualityMetrics();
+        });
+    }
+
+    if (resetTargetBtn && !resetTargetBtn._bound) {
+        resetTargetBtn._bound = true;
+        resetTargetBtn.addEventListener("click", () => {
+            currentMetricsTarget = "all";
+            if (targetSelect) targetSelect.value = "all";
+            loadNetworkQualityMetrics();
+        });
+    }
+
+    if (sevSelect && !sevSelect._bound) {
+        sevSelect._bound = true;
+        sevSelect.addEventListener("change", (e) => {
+            currentDisruptionsSeverity = e.target.value || "all";
+            disruptionsPage = 1;
+            renderDisruptionsCurrentPage();
         });
     }
 
@@ -264,27 +297,41 @@ export async function loadNetworkQualityMetrics() {
     isMetricsLoading = true;
 
     try {
-        const query = `?target=${encodeURIComponent(currentMetricsTarget)}&range=${currentMetricsRange}`;
+        const activeParam = currentMetricsActiveOnly ? "1" : "0";
+        const query = `?target=${encodeURIComponent(currentMetricsTarget)}&range=${currentMetricsRange}&active_only=${activeParam}`;
         const res = await fetch(`${API_BASE}/metrics/loss-history${query}`);
         if (!res.ok) return;
         const data = await res.json();
         if (!data.ok) return;
 
-        // 1. Populate Target Dropdown
+        // 1. Populate Target Dropdown with interface metadata
         const targetSelect = document.getElementById("metricsTargetSelect");
+        const targetMeta = data.target_meta || {};
         if (targetSelect && data.targets) {
-            const prevVal = targetSelect.value || currentMetricsTarget;
+            const prevVal = currentMetricsTarget || targetSelect.value || "all";
             let optionsHtml = '<option value="all">All Tracked Targets</option>';
             data.targets.forEach(t => {
+                const m = targetMeta[t] || {};
+                if (currentMetricsActiveOnly && m.active === false && t !== prevVal) {
+                    return;
+                }
                 const sel = (t === prevVal) ? 'selected' : '';
-                optionsHtml += `<option value="${escapeHtml(t)}" ${sel}>${escapeHtml(t)}</option>`;
+                const ifaceTag = m.iface ? `[${m.iface}] ` : (m.active === false ? '[Legacy] ' : '');
+                const ruleTag = m.rule_count ? ` (${m.rule_count})` : '';
+                optionsHtml += `<option value="${escapeHtml(t)}" ${sel}>${escapeHtml(ifaceTag + t + ruleTag)}</option>`;
             });
             targetSelect.innerHTML = optionsHtml;
+        }
+
+        const resetTargetBtn = document.getElementById("btnResetMetricsTarget");
+        if (resetTargetBtn) {
+            resetTargetBtn.style.display = (currentMetricsTarget && currentMetricsTarget !== "all") ? "inline-flex" : "none";
         }
 
         // 2. Render KPIs
         const sum = data.summary || {};
         const qEl = document.getElementById("metricKpiQuality");
+        const helpEl = document.getElementById("metricQualityHelpBtn");
         const probEl = document.getElementById("metricKpiProbes");
         const latEl = document.getElementById("metricKpiLatency");
         const lossEl = document.getElementById("metricKpiLoss");
@@ -297,7 +344,10 @@ export async function loadNetworkQualityMetrics() {
             qEl.innerText = `${q}%`;
             qEl.className = "kpi-value font-mono " + (q >= 98 ? "text-emerald" : (q >= 85 ? "text-amber" : "text-rose"));
         }
-        if (probEl) probEl.innerText = `${sum.total_probes || 0} probes analyzed`;
+        if (helpEl) {
+            helpEl.title = `Formula: 100% − Avg Loss (${sum.avg_loss_pct || 0}%) − Outage Penalty (${sum.outage_probes || 0}/${sum.total_probes || 0} >=50% loss)\nClean: ${sum.clean_probes || 0} | Degraded (1-20%): ${sum.degraded_probes || 0} | Severe (>20%): ${sum.severe_disruption_count || 0}`;
+        }
+        if (probEl) probEl.innerText = `${sum.clean_probes || 0}/${sum.total_probes || 0} clean probes`;
         if (latEl) latEl.innerText = `${sum.avg_latency_ms || 0} ms`;
         if (lossEl) lossEl.innerText = `${sum.avg_loss_pct || 0}%`;
         if (peakEl) peakEl.innerText = `Peak: ${sum.peak_loss_pct || 0}%`;
@@ -307,7 +357,9 @@ export async function loadNetworkQualityMetrics() {
             disEl.className = "kpi-value font-mono " + (dCount === 0 ? "text-emerald" : (dCount <= 3 ? "text-amber" : "text-rose"));
         }
         if (disSubEl) {
-            disSubEl.innerText = `${sum.disrupted_probes || 0} disrupted event(s)`;
+            const sev = sum.severe_disruption_count || 0;
+            const deg = sum.degraded_probes || 0;
+            disSubEl.innerText = `${sev} severe (>20%) · ${deg} degraded (1-20%)`;
         }
 
         // Top Stats Grid Card Sync
@@ -329,7 +381,10 @@ export async function loadNetworkQualityMetrics() {
         // 3. Render Timeline Bar
         renderTimelineBar(data.timeline || [], currentMetricsRange);
 
-        // 4. Render Disruption Incidents Table
+        // 4. Render Per-Interface Health Matrix
+        renderInterfaceHealthMatrix(data.per_target || []);
+
+        // 5. Render Disruption Incidents Table
         renderDisruptionsTable(data.recent_disruptions || []);
     } catch (err) {
         console.warn("Failed to load network quality metrics:", err);
@@ -350,9 +405,11 @@ export function renderTimelineBar(timeline, range) {
     let slotsHtml = "";
     timeline.forEach(slot => {
         let slotClass = "slot-clean";
-        if (slot.is_disrupted || slot.peak_loss_pct > 20) {
+        if (slot.status === "empty" || (slot.probe_count || 0) <= 0) {
+            slotClass = "slot-empty";
+        } else if (slot.status === "disrupted" || (!slot.status && (slot.is_disrupted || slot.peak_loss_pct > 20))) {
             slotClass = "slot-disrupted";
-        } else if (slot.peak_loss_pct > 0) {
+        } else if (slot.status === "degraded" || (!slot.status && slot.peak_loss_pct > 0)) {
             slotClass = "slot-degraded";
         }
 
@@ -361,7 +418,9 @@ export function renderTimelineBar(timeline, range) {
                 ? formatPanelTime(slot.timestamp, { hour: "2-digit", minute: "2-digit", second: undefined })
                 : formatPanelDateTime(slot.timestamp, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }))
             : (slot.time_str || "");
-        const tooltip = `${slotTimeStr} · Avg Loss: ${slot.avg_loss_pct || 0}% (Peak: ${slot.peak_loss_pct || 0}%) · Latency: ${slot.avg_latency_ms !== null && slot.avg_latency_ms !== undefined ? slot.avg_latency_ms + 'ms' : 'Timeout'} (${slot.probe_count || 0} probes)`;
+        const tooltip = slotClass === "slot-empty"
+            ? `${slotTimeStr} · No probe data recorded`
+            : `${slotTimeStr} · Avg Loss: ${slot.avg_loss_pct || 0}% (Peak: ${slot.peak_loss_pct || 0}%) · Latency: ${slot.avg_latency_ms !== null && slot.avg_latency_ms !== undefined ? slot.avg_latency_ms + 'ms' : 'Timeout'}${slot.total_targets ? ` · ${slot.affected_targets || 0}/${slot.total_targets} target(s) had loss` : ''} (${slot.probe_count || 0} probes)`;
         slotsHtml += `<div class="timeline-slot ${slotClass}" title="${escapeHtml(tooltip)}"></div>`;
     });
 
@@ -378,6 +437,77 @@ export function renderTimelineBar(timeline, range) {
             ticks.innerHTML = "<span>24h ago</span><span>18h ago</span><span>12h ago</span><span>6h ago</span><span>Now</span>";
         }
     }
+}
+
+export function renderInterfaceHealthMatrix(perTarget) {
+    const grid = document.getElementById("metricsInterfaceMatrix");
+    const section = document.getElementById("metricsInterfaceMatrixSection");
+    if (!grid) return;
+
+    if (!Array.isArray(perTarget) || perTarget.length === 0) {
+        if (section) section.style.display = "none";
+        return;
+    }
+    if (section) section.style.display = "";
+
+    let html = "";
+    perTarget.forEach(item => {
+        const isSelected = currentMetricsTarget === item.target;
+        const status = item.status || "clean";
+        const statusLabel = status === "disrupted"
+            ? (item.latest_loss_pct >= 100 ? "OFFLINE" : `${item.latest_loss_pct}% LOSS`)
+            : (status === "degraded" ? `${item.latest_loss_pct}% LOSS` : "CLEAN");
+        const badgeClass = status === "disrupted"
+            ? "latency-pill latency-bad"
+            : (status === "degraded" ? "latency-pill latency-warn" : "latency-pill latency-good");
+        const qColor = item.quality_pct >= 98 ? "text-emerald" : (item.quality_pct >= 85 ? "text-amber" : "text-rose");
+        const latText = (item.latest_latency_ms !== null && item.latest_latency_ms !== undefined)
+            ? `${item.latest_latency_ms} ms`
+            : (item.avg_latency_ms !== null && item.avg_latency_ms !== undefined ? `${item.avg_latency_ms} ms` : "Timeout");
+        const ifaceBadge = item.iface
+            ? `<span class="iface-chip font-mono">${escapeHtml(item.iface)}</span>`
+            : `<span class="iface-chip iface-chip-muted font-mono">${item.active ? "WAN" : "Legacy"}</span>`;
+        const ruleBadge = item.rule_count > 0
+            ? `<span class="text-muted" style="font-size:0.7rem;">${item.rule_count} rule${item.rule_count > 1 ? "s" : ""}</span>`
+            : `<span class="text-muted" style="font-size:0.7rem;">unused</span>`;
+
+        let sparkHtml = "";
+        (item.sparkline || []).forEach(sp => {
+            const spCls = sp.status === "disrupted" ? "slot-disrupted" : (sp.status === "degraded" ? "slot-degraded" : "slot-clean");
+            const spTime = sp.timestamp ? formatPanelTime(sp.timestamp, { hour: "2-digit", minute: "2-digit", second: undefined }) : "";
+            sparkHtml += `<span class="mini-spark-slot ${spCls}" title="${escapeHtml(spTime + ' · ' + sp.loss + '% loss')}"></span>`;
+        });
+
+        html += `
+            <button type="button" class="iface-health-card${isSelected ? " is-selected" : ""}" data-target="${escapeHtml(item.target)}">
+                <div class="iface-health-top">
+                    <div class="iface-health-id">
+                        ${ifaceBadge}
+                        <span class="font-mono font-bold iface-target-ip">${escapeHtml(item.target)}</span>
+                        ${ruleBadge}
+                    </div>
+                    <span class="${badgeClass}">${escapeHtml(statusLabel)}</span>
+                </div>
+                <div class="iface-health-metrics font-mono">
+                    <span>Quality: <b class="${qColor}">${item.quality_pct}%</b></span>
+                    <span>Ping: <b class="text-cyan">${escapeHtml(latText)}</b></span>
+                    <span>Avg Loss: <b>${item.avg_loss_pct}%</b></span>
+                </div>
+                <div class="iface-mini-sparkline">${sparkHtml}</div>
+            </button>
+        `;
+    });
+
+    grid.innerHTML = html;
+    grid.querySelectorAll(".iface-health-card").forEach(card => {
+        card.addEventListener("click", () => {
+            const t = card.getAttribute("data-target") || "all";
+            currentMetricsTarget = (currentMetricsTarget === t) ? "all" : t;
+            const targetSelect = document.getElementById("metricsTargetSelect");
+            if (targetSelect) targetSelect.value = currentMetricsTarget;
+            loadNetworkQualityMetrics();
+        });
+    });
 }
 
 let currentDisruptions = [];
@@ -402,11 +532,18 @@ export function renderDisruptionsCurrentPage() {
 
     if (!tbody) return;
 
-    if (!currentDisruptions || currentDisruptions.length === 0) {
+    const filteredDisruptions = (currentDisruptions || []).filter(d => {
+        const loss = d.packet_loss !== undefined ? d.packet_loss : 100;
+        if (currentDisruptionsSeverity === "disrupted") return loss > 20;
+        if (currentDisruptionsSeverity === "degraded") return loss > 0 && loss <= 20;
+        return true;
+    });
+
+    if (filteredDisruptions.length === 0) {
         tbody.innerHTML = `
             <tr>
                 <td colspan="6" class="text-center text-emerald" style="padding:18px; font-weight:600;">
-                    ✓ All network targets operating with 0% packet loss in this period. No disruptions detected.
+                    ✓ All network targets operating with 0% packet loss in this period. No matching disruptions detected.
                 </td>
             </tr>
         `;
@@ -414,34 +551,35 @@ export function renderDisruptionsCurrentPage() {
         return;
     }
 
-    const total = currentDisruptions.length;
+    const total = filteredDisruptions.length;
     const totalPages = Math.max(1, Math.ceil(total / DISRUPTIONS_PAGE_SIZE));
     if (disruptionsPage > totalPages) disruptionsPage = totalPages;
     if (disruptionsPage < 1) disruptionsPage = 1;
 
     const startIdx = (disruptionsPage - 1) * DISRUPTIONS_PAGE_SIZE;
     const endIdx = Math.min(startIdx + DISRUPTIONS_PAGE_SIZE, total);
-    const pageItems = currentDisruptions.slice(startIdx, endIdx);
+    const pageItems = filteredDisruptions.slice(startIdx, endIdx);
 
     let rowsHtml = "";
     pageItems.forEach(d => {
         const loss = d.packet_loss !== undefined ? d.packet_loss : 100;
-        const lossBadge = loss >= 50
+        const lossBadge = loss > 20
             ? `<span class="disruption-badge-alert font-mono">${loss}% LOSS</span>`
             : `<span class="disruption-badge-warn font-mono">${loss}% LOSS</span>`;
         const latStr = (d.latency_ms !== null && d.latency_ms !== undefined) ? `${d.latency_ms} ms` : `<span class="text-rose font-mono">Timeout</span>`;
-        const statusBadge = loss >= 50
+        const statusBadge = loss > 20
             ? `<span class="latency-pill latency-bad">DISRUPTED</span>`
             : `<span class="latency-pill latency-warn">DEGRADED</span>`;
 
         const encodedTarget = encodeURIComponent(d.target || "").replace(/'/g, "%27");
         const disTimeStr = d.timestamp ? formatPanelDateTime(d.timestamp) : (d.time_str || "");
+        const ifaceChip = d.iface ? `<span class="iface-chip font-mono" style="margin-right:6px;">${escapeHtml(d.iface)}</span>` : "";
 
         rowsHtml += `
             <tr>
                 <td class="font-mono text-muted" style="white-space:nowrap;">${escapeHtml(disTimeStr)}</td>
                 <td>
-                    <span class="font-mono font-bold">[${escapeHtml(d.target)}]</span>
+                    ${ifaceChip}<span class="font-mono font-bold">[${escapeHtml(d.target)}]</span>
                     <button class="btn-copy" onclick="copyText(decodeURIComponent('${encodedTarget}'))" title="Copy IP" style="margin-left:4px;">
                         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                     </button>

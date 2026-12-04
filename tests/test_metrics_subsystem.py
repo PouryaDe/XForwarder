@@ -502,6 +502,119 @@ rtt min/avg/max/mdev = 15.1/16.2/19.4/0.6 ms
             run_scheduled_ping_round(cfg_shadow, db_path=self.db_path)
             self.assertEqual(mock_m2.call_args.kwargs.get("iface"), "gre2")
 
+    def test_per_interface_breakdown_degraded_status_and_active_filter(self):
+        """Verifies degraded (1-20%) amber status, weighted quality %, per_target metadata, and active_only filtering."""
+        cfg = {
+            "rules": [
+                {
+                    "port": 9111,
+                    "enabled": True,
+                    "destinations": [
+                        {"priority": 1, "type": "nftables_dsr_synack", "target": "10.88.20.2", "tunnel_iface": "tcptun20", "enabled": True}
+                    ],
+                },
+                {
+                    "port": 2021,
+                    "enabled": False,
+                    "destinations": [
+                        {"priority": 1, "type": "nftables", "target": "10.80.1.2", "enabled": True}
+                    ],
+                },
+            ]
+        }
+        # Disabled rule target must be skipped by get_unique_targets_from_config
+        self.assertEqual(get_unique_targets_from_config(cfg), ["10.88.20.2"])
+
+        now = time.time()
+        # 2% loss on active tcptun20 (degraded, not disrupted) + 100% loss on inactive 10.80.1.2
+        record_ping_result("10.88.20.2", {
+            "timestamp": now - 60,
+            "latency_ms": 89.7,
+            "packet_loss": 2.0,
+            "packets_sent": 50,
+            "packets_received": 49,
+            "is_disrupted": 1,
+        }, db_path=self.db_path)
+        record_ping_result("10.80.1.2", {
+            "timestamp": now - 60,
+            "latency_ms": None,
+            "packet_loss": 100.0,
+            "packets_sent": 50,
+            "packets_received": 0,
+            "is_disrupted": 1,
+        }, db_path=self.db_path)
+
+        # With active_only=True, dead 10.80.1.2 does not poison tcptun20; 2% loss -> degraded (amber) & quality=98.0%
+        hist_active = get_metrics_history(target="all", time_range_hours=24, db_path=self.db_path, cfg=cfg, active_only=True)
+        self.assertEqual(hist_active["summary"]["quality_pct"], 98.0)
+        self.assertEqual(hist_active["summary"]["degraded_probes"], 1)
+        self.assertEqual(hist_active["summary"]["severe_disruption_count"], 0)
+        self.assertEqual(len(hist_active["timeline"]), 1)
+        self.assertEqual(hist_active["timeline"][0]["status"], "degraded")
+        self.assertFalse(hist_active["timeline"][0]["is_disrupted"])
+
+        self.assertEqual(len(hist_active["per_target"]), 1)
+        pt = hist_active["per_target"][0]
+        self.assertEqual(pt["target"], "10.88.20.2")
+        self.assertEqual(pt["iface"], "tcptun20")
+        self.assertEqual(pt["rule_count"], 1)
+        self.assertEqual(pt["status"], "degraded")
+        self.assertTrue(len(pt["sparkline"]) >= 1)
+
+        # With active_only=False, both targets are visible in per_target with worst-health first
+        hist_all = get_metrics_history(target="all", time_range_hours=24, db_path=self.db_path, cfg=cfg, active_only=False)
+        self.assertEqual(len(hist_all["per_target"]), 2)
+        self.assertEqual(hist_all["per_target"][0]["target"], "10.80.1.2")
+        self.assertFalse(hist_all["per_target"][0]["active"])
+
+    def test_quality_formula_boundaries_gap_filling_and_all_disabled_active_only(self):
+        """Covers weighted quality boundaries, loss status tiers, timeline gap-filling, and all-disabled active_only."""
+        from core.metrics import _compute_weighted_quality, _classify_loss_status
+
+        self.assertEqual(_compute_weighted_quality(0, 0.0, 0), 100.0)
+        self.assertEqual(_compute_weighted_quality(10, 2.0, 0), 98.0)
+        self.assertEqual(_compute_weighted_quality(10, 100.0, 10), 0.0)
+
+        self.assertEqual(_classify_loss_status(0.0, 0), "empty")
+        self.assertEqual(_classify_loss_status(0.0, 1), "clean")
+        self.assertEqual(_classify_loss_status(0.1, 1), "degraded")
+        self.assertEqual(_classify_loss_status(20.0, 1), "degraded")
+        self.assertEqual(_classify_loss_status(20.1, 1), "disrupted")
+
+        now = time.time()
+        # Two samples 45 minutes apart -> gap-filled with an "empty" slot in between
+        record_ping_result("10.88.20.2", {
+            "timestamp": now - 2700,
+            "latency_ms": 50.0,
+            "packet_loss": 0.0,
+            "packets_sent": 50,
+            "packets_received": 50,
+            "is_disrupted": 0,
+        }, db_path=self.db_path)
+        record_ping_result("10.88.20.2", {
+            "timestamp": now,
+            "latency_ms": 55.0,
+            "packet_loss": 0.0,
+            "packets_sent": 50,
+            "packets_received": 50,
+            "is_disrupted": 0,
+        }, db_path=self.db_path)
+
+        hist_gap = get_metrics_history(target="10.88.20.2", time_range_hours=24, db_path=self.db_path)
+        statuses = [s["status"] for s in hist_gap["timeline"]]
+        self.assertIn("empty", statuses)
+
+        # When all rules are disabled and active_only=True, return empty metrics without leaking inactive targets
+        cfg_disabled = {
+            "rules": [
+                {"port": 443, "enabled": False, "destinations": [{"priority": 1, "type": "nftables", "target": "10.88.20.2"}]}
+            ]
+        }
+        hist_empty = get_metrics_history(target="all", time_range_hours=24, db_path=self.db_path, cfg=cfg_disabled, active_only=True)
+        self.assertEqual(hist_empty["summary"]["total_probes"], 0)
+        self.assertEqual(hist_empty["per_target"], [])
+        self.assertIn("10.88.20.2", hist_empty["targets"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1126,9 +1126,12 @@
                             <div class="metrics-header-controls" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                                 <div class="metrics-filter-group" style="display:flex; align-items:center; gap:6px;">
                                     <label for="metricsTargetSelect" style="font-size:0.75rem; color:var(--text-muted); margin:0;" data-i18n="overview.target_ip">Target IP:</label>
-                                    <select id="metricsTargetSelect" class="form-control" style="height:34px; font-size:0.8rem; padding:2px 10px; width:auto; min-width:140px; border-radius:8px;">
+                                    <select id="metricsTargetSelect" class="form-control" style="height:34px; font-size:0.8rem; padding:2px 10px; width:auto; min-width:160px; border-radius:8px;">
                                         <option value="all" data-i18n="overview.all_targets">All Tracked Targets</option>
                                     </select>
+                                    <button type="button" class="btn btn-secondary btn-sm active" id="btnMetricsActiveOnly" data-active="1" title="Show only targets currently active in enabled rules">
+                                        <span data-i18n="overview.active_only">Active Only</span>
+                                    </button>
                                 </div>
                                 <div class="metrics-range-tabs" id="metricsRangeTabs">
                                     <button type="button" class="btn-range-tab active" data-range="24h" data-i18n="overview.24h">24 Hours</button>
@@ -1147,7 +1150,10 @@
                             <!-- KPI Summary Stats Row -->
                             <div class="metrics-kpi-grid">
                                 <div class="metrics-kpi-card">
-                                    <span class="kpi-label" data-i18n="overview.quality_label">Network Quality</span>
+                                    <span class="kpi-label" style="display:inline-flex;align-items:center;gap:5px;">
+                                        <span data-i18n="overview.quality_label">Network Quality</span>
+                                        <span class="kpi-help-badge" id="metricQualityHelpBtn" title="Quality = 100% − Avg Loss% − (15% × Outage Rate)">?</span>
+                                    </span>
                                     <span class="kpi-value text-emerald font-mono" id="metricKpiQuality">--%</span>
                                     <span class="kpi-sub" id="metricKpiProbes">0 probes analyzed</span>
                                 </div>
@@ -1190,11 +1196,32 @@
                                 </div>
                             </div>
 
+                            <!-- Per-Interface / Per-Target Health Matrix -->
+                            <div class="metrics-interface-section" id="metricsInterfaceMatrixSection" style="margin-top:20px;">
+                                <div class="metrics-interface-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                                    <div>
+                                        <h4 style="font-size:0.88rem; font-weight:600; margin:0 0 2px 0;" data-i18n="overview.interface_matrix_title">Per-Interface &amp; Tunnel Health</h4>
+                                        <span style="font-size:0.75rem; color:var(--text-muted);" data-i18n="overview.interface_matrix_sub">Click any interface to isolate its timeline and disruption log</span>
+                                    </div>
+                                    <button type="button" class="btn btn-secondary btn-xs" id="btnResetMetricsTarget" style="display:none;" data-i18n="overview.show_all_interfaces">Show All Interfaces</button>
+                                </div>
+                                <div class="metrics-interface-grid" id="metricsInterfaceMatrix">
+                                    <!-- Populated dynamically -->
+                                </div>
+                            </div>
+
                             <!-- Disruption Incidents Log Table -->
                             <div class="metrics-disruptions-section" style="margin-top:20px;">
-                                <div class="metrics-disruptions-header" style="margin-bottom:8px;">
-                                    <h4 style="font-size:0.88rem; font-weight:600; margin:0 0 2px 0;" data-i18n="overview.disruptions_log">Network Disruption Incidents Log</h4>
-                                    <span class="disruptions-sub" style="font-size:0.75rem; color:var(--text-muted);" data-i18n="overview.disruptions_sub">Timestamps where packet loss &gt; 0% or connection failures occurred</span>
+                                <div class="metrics-disruptions-header" style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                                    <div>
+                                        <h4 style="font-size:0.88rem; font-weight:600; margin:0 0 2px 0;" data-i18n="overview.disruptions_log">Network Disruption Incidents Log</h4>
+                                        <span class="disruptions-sub" style="font-size:0.75rem; color:var(--text-muted);" data-i18n="overview.disruptions_sub">Timestamps where packet loss &gt; 0% or connection failures occurred</span>
+                                    </div>
+                                    <select id="disruptionsSeverityFilter" class="form-control" style="height:28px; font-size:0.74rem; padding:2px 8px; width:auto; border-radius:6px;">
+                                        <option value="all" data-i18n="overview.sev_all">All Severities</option>
+                                        <option value="disrupted" data-i18n="overview.sev_disrupted">Disrupted (&gt;20%)</option>
+                                        <option value="degraded" data-i18n="overview.sev_degraded">Degraded (1–20%)</option>
+                                    </select>
                                 </div>
                                 <div class="table-responsive" style="overflow-x:auto;">
                                     <table class="table-disruptions" id="tableDisruptions" style="width:100%; border-collapse:collapse; font-size:0.8rem;">

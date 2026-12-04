@@ -20,6 +20,7 @@ import sqlite3
 import threading
 import subprocess
 import ipaddress
+import concurrent.futures
 from typing import Dict, List, Any, Optional, Tuple, Set
 
 
@@ -559,9 +560,91 @@ def _resolve_dest_probe_target(dest: Dict[str, Any]) -> Tuple[Optional[str], Opt
     return clean, raw_iface
 
 
+def _infer_iface_label(iface: Optional[str]) -> str:
+    """Produces a concise human-readable label for a tunnel/network interface."""
+    if not iface:
+        return "WAN"
+    low = iface.lower().strip()
+    m = re.match(r"^([a-z]+)(\d+)$", low)
+    if m:
+        prefix, num = m.group(1), m.group(2)
+        names = {
+            "tcptun": "TCP-TUN",
+            "esp": "ESP",
+            "gre": "GRE",
+            "ipip": "IPIP",
+            "awg": "AWG",
+            "wg": "WG",
+            "ftcp": "FakeTCP",
+        }
+        return f"{names.get(prefix, prefix.upper())} #{num}"
+    return iface
+
+
+def get_target_metadata_map(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
+    """
+    Maps each configured destination target IP to its tunnel interface, friendly label,
+    active rule count, and whether at least one enabled rule/destination uses it.
+    """
+    meta: Dict[str, Dict[str, Any]] = {}
+    if not isinstance(cfg, dict):
+        return meta
+
+    rules = cfg.get("rules", [])
+    if not isinstance(rules, list):
+        return meta
+
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+        rule_enabled = rule.get("enabled", True) is not False
+        for dest in rule.get("destinations", []):
+            if not isinstance(dest, dict):
+                continue
+            dest_enabled = rule_enabled and (dest.get("enabled", True) is not False)
+            dest_iface = str(dest.get("tunnel_iface") or "").strip() or None
+            clean, resolved_iface = _resolve_dest_probe_target(dest)
+            if clean:
+                entry = meta.setdefault(clean, {
+                    "iface": resolved_iface or dest_iface or "",
+                    "label": _infer_iface_label(resolved_iface or dest_iface),
+                    "rule_count": 0,
+                    "active": False,
+                })
+                if (resolved_iface or dest_iface) and not entry["iface"]:
+                    entry["iface"] = resolved_iface or dest_iface or ""
+                    entry["label"] = _infer_iface_label(entry["iface"])
+                if dest_enabled:
+                    entry["rule_count"] += 1
+                    entry["active"] = True
+
+            if dest.get("lb_enabled") and isinstance(dest.get("lb_targets"), list):
+                for m in dest["lb_targets"]:
+                    if not isinstance(m, dict):
+                        continue
+                    m_enabled = dest_enabled and (m.get("enabled", True) is not False)
+                    m_clean = sanitize_target_host(m.get("target"))
+                    if m_clean:
+                        m_iface = str(m.get("tunnel_iface") or dest_iface or "").strip() or None
+                        m_entry = meta.setdefault(m_clean, {
+                            "iface": m_iface or "",
+                            "label": _infer_iface_label(m_iface),
+                            "rule_count": 0,
+                            "active": False,
+                        })
+                        if m_iface and not m_entry["iface"]:
+                            m_entry["iface"] = m_iface
+                            m_entry["label"] = _infer_iface_label(m_iface)
+                        if m_enabled:
+                            m_entry["rule_count"] += 1
+                            m_entry["active"] = True
+
+    return meta
+
+
 def get_unique_targets_from_config(cfg: Dict[str, Any]) -> List[str]:
     """
-    Extracts all unique destination targets across all forwarding rules (including LB pools).
+    Extracts all unique enabled destination targets across all forwarding rules (including LB pools).
     Guarantees that an IP referenced across multiple ports is tested only ONCE.
     """
     unique_targets: Set[str] = set()
@@ -570,20 +653,20 @@ def get_unique_targets_from_config(cfg: Dict[str, Any]) -> List[str]:
         return []
 
     for rule in rules:
-        if not isinstance(rule, dict):
+        if not isinstance(rule, dict) or rule.get("enabled", True) is False:
             continue
         destinations = rule.get("destinations", [])
         if not isinstance(destinations, list):
             continue
         for dest in destinations:
-            if not isinstance(dest, dict):
+            if not isinstance(dest, dict) or dest.get("enabled", True) is False:
                 continue
             clean, _ = _resolve_dest_probe_target(dest)
             if clean:
                 unique_targets.add(clean)
             if dest.get("lb_enabled") and isinstance(dest.get("lb_targets"), list):
                 for m in dest["lb_targets"]:
-                    if isinstance(m, dict):
+                    if isinstance(m, dict) and m.get("enabled", True) is not False:
                         m_clean = sanitize_target_host(m.get("target"))
                         if m_clean:
                             unique_targets.add(m_clean)
@@ -593,7 +676,7 @@ def get_unique_targets_from_config(cfg: Dict[str, Any]) -> List[str]:
 
 def run_scheduled_ping_round(cfg: Dict[str, Any], db_path: Optional[str] = None) -> List[Dict[str, Any]]:
     """
-    Executes one 15-minute scheduled round across all unique targets.
+    Executes one 15-minute scheduled round across all unique enabled targets in parallel.
     Automatically prunes entries older than 30 days.
     """
     targets = get_unique_targets_from_config(cfg)
@@ -603,10 +686,10 @@ def run_scheduled_ping_round(cfg: Dict[str, Any], db_path: Optional[str] = None)
     target_ifaces: Dict[str, Optional[str]] = {}
     rules = cfg.get("rules", []) if isinstance(cfg, dict) else []
     for rule in rules:
-        if not isinstance(rule, dict):
+        if not isinstance(rule, dict) or rule.get("enabled", True) is False:
             continue
         for dest in rule.get("destinations", []):
-            if not isinstance(dest, dict):
+            if not isinstance(dest, dict) or dest.get("enabled", True) is False:
                 continue
             dest_iface = dest.get("tunnel_iface")
             clean, resolved_iface = _resolve_dest_probe_target(dest)
@@ -617,7 +700,7 @@ def run_scheduled_ping_round(cfg: Dict[str, Any], db_path: Optional[str] = None)
                     target_ifaces[clean] = None
             if dest.get("lb_enabled") and isinstance(dest.get("lb_targets"), list):
                 for m in dest["lb_targets"]:
-                    if not isinstance(m, dict):
+                    if not isinstance(m, dict) or m.get("enabled", True) is False:
                         continue
                     m_clean = sanitize_target_host(m.get("target"))
                     if m_clean:
@@ -627,13 +710,20 @@ def run_scheduled_ping_round(cfg: Dict[str, Any], db_path: Optional[str] = None)
                         elif m_clean not in target_ifaces:
                             target_ifaces[m_clean] = None
 
-    for target in targets:
-        iface = target_ifaces.get(target)
+    def _probe_one(t: str) -> Optional[Dict[str, Any]]:
+        iface = target_ifaces.get(t)
         try:
-            res = measure_packet_loss_50(target, iface=iface, count=50, interval=0.2, save_to_db=True, db_path=db_path)
-            results.append(res)
+            return measure_packet_loss_50(t, iface=iface, count=50, interval=0.2, save_to_db=True, db_path=db_path)
         except Exception as e:
-            print(f"[ERROR] Error probing target {target} in scheduled round: {e}", file=sys.stderr)
+            print(f"[ERROR] Error probing target {t} in scheduled round: {e}", file=sys.stderr)
+            return None
+
+    if targets:
+        workers = min(4, len(targets))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            for res in pool.map(_probe_one, targets):
+                if res is not None:
+                    results.append(res)
 
     # Prune data older than 30 days
     prune_old_metrics(RETENTION_DAYS, db_path=db_path)
@@ -641,39 +731,80 @@ def run_scheduled_ping_round(cfg: Dict[str, Any], db_path: Optional[str] = None)
     return results
 
 
+def _compute_weighted_quality(total_probes: int, avg_loss_pct: float, outage_probes: int) -> float:
+    """
+    Computes a transparent, severity-weighted network quality percentage:
+    100 - avg_loss_pct - 15 * (outage_probes / total_probes), clamped to [0, 100].
+    """
+    if total_probes <= 0:
+        return 100.0
+    outage_penalty = 15.0 * (float(outage_probes) / float(total_probes))
+    score = 100.0 - float(avg_loss_pct) - outage_penalty
+    return round(max(0.0, min(100.0, score)), 1)
+
+
+def _classify_loss_status(loss_pct: float, probe_count: int = 1) -> str:
+    """Maps packet loss percentage to UI health tier: clean, degraded (1-20%), disrupted (>20%), or empty."""
+    if probe_count <= 0:
+        return "empty"
+    if loss_pct <= 0.0:
+        return "clean"
+    if loss_pct <= 20.0:
+        return "degraded"
+    return "disrupted"
+
+
+def _empty_metrics_response(time_range_hours: int, target: Optional[str] = None, error: Optional[str] = None) -> Dict[str, Any]:
+    resp: Dict[str, Any] = {
+        "targets": [],
+        "target_meta": {},
+        "per_target": [],
+        "summary": {
+            "total_probes": 0,
+            "disrupted_probes": 0,
+            "degraded_probes": 0,
+            "outage_probes": 0,
+            "clean_probes": 0,
+            "quality_pct": 100.0,
+            "avg_latency_ms": 0.0,
+            "avg_loss_pct": 0.0,
+            "peak_loss_pct": 0.0,
+            "disruption_count": 0,
+            "severe_disruption_count": 0,
+        },
+        "timeline": [],
+        "recent_disruptions": [],
+        "hours": time_range_hours,
+        "active_target": target or "all",
+    }
+    if error:
+        resp["error"] = error
+    return resp
+
+
 def get_metrics_history(
     target: Optional[str] = None,
     time_range_hours: int = 24,
-    db_path: Optional[str] = None
+    db_path: Optional[str] = None,
+    cfg: Optional[Dict[str, Any]] = None,
+    active_only: bool = False,
 ) -> Dict[str, Any]:
     """
     Queries historical metrics for visualization in dashboard.
     Returns:
-    - Tracked targets list
-    - High-level KPIs (quality score %, average latency, peak loss, disruption events count)
-    - 15-minute or hourly time-bucketed timeline slots
-    - Recent disruption events list with timestamps
+    - Tracked targets list & interface metadata (`target_meta`)
+    - Per-target / per-interface health breakdown (`per_target`) with mini-timelines
+    - Weighted KPIs (quality score %, average latency, avg/peak loss, true disruption counts)
+    - Time-bucketed timeline slots with gap filling & severity (`clean`, `degraded`, `disrupted`, `empty`)
+    - Recent disruption events list enriched with interface labels
     """
     path = db_path or get_metrics_db_path()
     if not os.path.exists(path):
-        return {
-            "targets": [],
-            "summary": {
-                "total_probes": 0,
-                "disrupted_probes": 0,
-                "clean_probes": 0,
-                "quality_pct": 100.0,
-                "avg_latency_ms": 0.0,
-                "avg_loss_pct": 0.0,
-                "peak_loss_pct": 0.0,
-                "disruption_count": 0
-            },
-            "timeline": [],
-            "recent_disruptions": [],
-            "hours": time_range_hours
-        }
+        return _empty_metrics_response(time_range_hours, target)
 
-    since_ts = time.time() - (time_range_hours * 3600)
+    now_ts = time.time()
+    since_ts = now_ts - (time_range_hours * 3600)
+    meta_map = get_target_metadata_map(cfg)
 
     try:
         conn = sqlite3.connect(path, timeout=10.0)
@@ -681,24 +812,53 @@ def get_metrics_history(
         try:
             cursor = conn.cursor()
 
-            # 1. Distinct targets
+            # 1. Distinct targets in DB
             cursor.execute("SELECT DISTINCT target FROM ping_history ORDER BY target;")
             all_targets = [row["target"] for row in cursor.fetchall()]
 
+            target_meta: Dict[str, Dict[str, Any]] = {}
+            for t in all_targets:
+                m = meta_map.get(t)
+                if m:
+                    target_meta[t] = dict(m)
+                else:
+                    target_meta[t] = {
+                        "iface": "",
+                        "label": "Legacy / Unassigned",
+                        "rule_count": 0,
+                        "active": False if cfg is not None else True,
+                    }
+
             # 2. Filter query
+            is_all_mode = not target or target == "all"
             query_base = "FROM ping_history WHERE timestamp >= ?"
             params: List[Any] = [since_ts]
-            if target and target != "all":
+            if not is_all_mode:
                 clean_target = sanitize_target_host(target)
                 if clean_target:
                     query_base += " AND target = ?"
                     params.append(clean_target)
+            elif active_only and cfg is not None:
+                active_targets = [t for t, m in meta_map.items() if m.get("active")]
+                if not active_targets:
+                    empty_resp = _empty_metrics_response(time_range_hours, target)
+                    empty_resp["targets"] = all_targets
+                    empty_resp["target_meta"] = target_meta
+                    empty_resp["active_only"] = True
+                    return empty_resp
+                placeholders = ",".join("?" for _ in active_targets)
+                query_base += f" AND target IN ({placeholders})"
+                params.extend(active_targets)
 
-            # 3. Overall Summary Stats
+            # 3. Overall Summary Stats (severity-aware)
             cursor.execute(f"""
                 SELECT
                     COUNT(*) as total_probes,
-                    SUM(CASE WHEN is_disrupted = 1 THEN 1 ELSE 0 END) as disrupted_probes,
+                    SUM(CASE WHEN packet_loss <= 0.0 AND is_disrupted = 0 THEN 1 ELSE 0 END) as clean_probes,
+                    SUM(CASE WHEN packet_loss > 0.0 AND packet_loss <= 20.0 THEN 1 ELSE 0 END) as degraded_probes,
+                    SUM(CASE WHEN packet_loss > 20.0 THEN 1 ELSE 0 END) as severe_probes,
+                    SUM(CASE WHEN packet_loss >= 50.0 THEN 1 ELSE 0 END) as outage_probes,
+                    SUM(CASE WHEN is_disrupted = 1 OR packet_loss > 0.0 THEN 1 ELSE 0 END) as any_loss_probes,
                     AVG(latency_ms) as avg_latency_ms,
                     AVG(packet_loss) as avg_loss_pct,
                     MAX(packet_loss) as peak_loss_pct
@@ -706,28 +866,36 @@ def get_metrics_history(
             """, params)
             sum_row = cursor.fetchone()
 
-            total_probes = sum_row["total_probes"] if sum_row and sum_row["total_probes"] else 0
-            disrupted_probes = sum_row["disrupted_probes"] if sum_row and sum_row["disrupted_probes"] else 0
-            clean_probes = total_probes - disrupted_probes
-            quality_pct = round((clean_probes / total_probes) * 100.0, 1) if total_probes > 0 else 100.0
+            total_probes = (sum_row["total_probes"] or 0) if sum_row else 0
+            clean_probes = (sum_row["clean_probes"] or 0) if sum_row else 0
+            degraded_probes = (sum_row["degraded_probes"] or 0) if sum_row else 0
+            severe_probes = (sum_row["severe_probes"] or 0) if sum_row else 0
+            outage_probes = (sum_row["outage_probes"] or 0) if sum_row else 0
+            any_loss_probes = (sum_row["any_loss_probes"] or 0) if sum_row else 0
+
             avg_lat = round(sum_row["avg_latency_ms"], 1) if sum_row and sum_row["avg_latency_ms"] is not None else 0.0
             avg_loss = round(sum_row["avg_loss_pct"], 1) if sum_row and sum_row["avg_loss_pct"] is not None else 0.0
             peak_loss = round(sum_row["peak_loss_pct"], 1) if sum_row and sum_row["peak_loss_pct"] is not None else 0.0
+            quality_pct = _compute_weighted_quality(total_probes, avg_loss, outage_probes)
 
-            # 4. Recent Disruption Events (latest 50)
+            # 4. Recent Disruption Events (latest 50, enriched with interface metadata)
             cursor.execute(f"""
                 SELECT id, target, timestamp, latency_ms, min_lat, max_lat,
                        packet_loss, packets_sent, packets_received, error
-                {query_base} AND is_disrupted = 1
+                {query_base} AND (is_disrupted = 1 OR packet_loss > 0.0)
                 ORDER BY timestamp DESC
                 LIMIT 50;
             """, params)
             disruptions = []
             for r in cursor.fetchall():
                 ts = r["timestamp"]
+                r_target = r["target"]
+                t_info = target_meta.get(r_target, {})
                 disruptions.append({
                     "id": r["id"],
-                    "target": r["target"],
+                    "target": r_target,
+                    "iface": t_info.get("iface", ""),
+                    "label": t_info.get("label", ""),
                     "timestamp": ts,
                     "time_str": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)),
                     "latency_ms": r["latency_ms"],
@@ -737,17 +905,17 @@ def get_metrics_history(
                     "error": r["error"] or ("Packet loss detected" if r["packet_loss"] > 0 else "Unreachable")
                 })
 
-            # 5. Timeline grouping
-            # If range <= 24h: group into 15-minute buckets (900s)
-            # If range <= 7d (168h): group into 1-hour buckets (3600s)
-            # If range > 7d: group into 6-hour buckets (21600s)
+            # 5. Timeline grouping + gap filling
             bucket_sec = 900 if time_range_hours <= 24 else (3600 if time_range_hours <= 168 else 21600)
 
             cursor.execute(f"""
                 SELECT
                     (CAST(timestamp / {bucket_sec} AS INTEGER) * {bucket_sec}) as bucket_ts,
                     COUNT(*) as count,
-                    SUM(CASE WHEN is_disrupted = 1 THEN 1 ELSE 0 END) as disrupted_count,
+                    SUM(CASE WHEN packet_loss > 20.0 THEN 1 ELSE 0 END) as severe_count,
+                    SUM(CASE WHEN packet_loss > 0.0 AND packet_loss <= 20.0 THEN 1 ELSE 0 END) as degraded_count,
+                    COUNT(DISTINCT CASE WHEN packet_loss > 0.0 THEN target END) as affected_targets,
+                    COUNT(DISTINCT target) as total_bucket_targets,
                     AVG(latency_ms) as avg_lat,
                     AVG(packet_loss) as avg_loss,
                     MAX(packet_loss) as peak_loss
@@ -756,100 +924,191 @@ def get_metrics_history(
                 ORDER BY bucket_ts ASC;
             """, params)
 
+            bucket_rows = {int(b["bucket_ts"]): b for b in cursor.fetchall()}
             timeline = []
-            for b in cursor.fetchall():
-                b_ts = b["bucket_ts"]
-                b_disrupted = (b["disrupted_count"] or 0) > 0
-                avg_b_loss = round(b["avg_loss"] or 0.0, 1)
-                peak_b_loss = round(b["peak_loss"] or 0.0, 1)
-                timeline.append({
-                    "timestamp": b_ts,
-                    "time_str": time.strftime("%H:%M" if time_range_hours <= 24 else "%m-%d %H:%M", time.localtime(b_ts)),
-                    "date_str": time.strftime("%Y-%m-%d", time.localtime(b_ts)),
-                    "probe_count": b["count"],
-                    "disrupted_count": b["disrupted_count"] or 0,
-                    "is_disrupted": b_disrupted,
-                    "avg_latency_ms": round(b["avg_lat"], 1) if b["avg_lat"] is not None else None,
-                    "avg_loss_pct": avg_b_loss,
-                    "peak_loss_pct": peak_b_loss
+            if bucket_rows:
+                first_b = min(bucket_rows.keys())
+                last_b = max(bucket_rows.keys())
+                # Cap gap-fill span to the requested window (max 144 slots)
+                max_slots = 144
+                step_count = int((last_b - first_b) // bucket_sec) + 1
+                if step_count <= max_slots:
+                    bucket_iter = range(first_b, last_b + bucket_sec, bucket_sec)
+                else:
+                    bucket_iter = sorted(bucket_rows.keys())
+
+                for b_ts in bucket_iter:
+                    b = bucket_rows.get(b_ts)
+                    if not b:
+                        timeline.append({
+                            "timestamp": b_ts,
+                            "time_str": time.strftime("%H:%M" if time_range_hours <= 24 else "%m-%d %H:%M", time.localtime(b_ts)),
+                            "date_str": time.strftime("%Y-%m-%d", time.localtime(b_ts)),
+                            "probe_count": 0,
+                            "disrupted_count": 0,
+                            "degraded_count": 0,
+                            "affected_targets": 0,
+                            "total_targets": 0,
+                            "is_disrupted": False,
+                            "status": "empty",
+                            "avg_latency_ms": None,
+                            "avg_loss_pct": 0.0,
+                            "peak_loss_pct": 0.0,
+                        })
+                        continue
+
+                    avg_b_loss = round(b["avg_loss"] or 0.0, 1)
+                    peak_b_loss = round(b["peak_loss"] or 0.0, 1)
+                    # In All-Targets view, use average loss across targets so 1 dead target doesn't paint everything red
+                    effective_loss = avg_b_loss if is_all_mode else peak_b_loss
+                    status = _classify_loss_status(effective_loss, b["count"])
+                    timeline.append({
+                        "timestamp": b_ts,
+                        "time_str": time.strftime("%H:%M" if time_range_hours <= 24 else "%m-%d %H:%M", time.localtime(b_ts)),
+                        "date_str": time.strftime("%Y-%m-%d", time.localtime(b_ts)),
+                        "probe_count": b["count"],
+                        "disrupted_count": b["severe_count"] or 0,
+                        "degraded_count": b["degraded_count"] or 0,
+                        "affected_targets": b["affected_targets"] or 0,
+                        "total_targets": b["total_bucket_targets"] or 0,
+                        "is_disrupted": status == "disrupted",
+                        "status": status,
+                        "avg_latency_ms": round(b["avg_lat"], 1) if b["avg_lat"] is not None else None,
+                        "avg_loss_pct": avg_b_loss,
+                        "peak_loss_pct": peak_b_loss,
+                    })
+
+            # 6. Per-Target / Per-Interface Health Breakdown (always across tracked targets)
+            per_target_query_base = "FROM ping_history WHERE timestamp >= ?"
+            per_target_params: List[Any] = [since_ts]
+            if active_only and cfg is not None:
+                active_targets = [t for t, m in meta_map.items() if m.get("active")]
+                if active_targets:
+                    placeholders = ",".join("?" for _ in active_targets)
+                    per_target_query_base += f" AND target IN ({placeholders})"
+                    per_target_params.extend(active_targets)
+
+            cursor.execute(f"""
+                SELECT
+                    target,
+                    COUNT(*) as total_probes,
+                    SUM(CASE WHEN packet_loss >= 50.0 THEN 1 ELSE 0 END) as outage_probes,
+                    AVG(latency_ms) as avg_lat,
+                    AVG(packet_loss) as avg_loss,
+                    MAX(packet_loss) as peak_loss
+                {per_target_query_base}
+                GROUP BY target;
+            """, per_target_params)
+            per_target_stats = {row["target"]: row for row in cursor.fetchall()}
+
+            # Latest sample per target
+            cursor.execute(f"""
+                SELECT p1.target, p1.packet_loss, p1.latency_ms, p1.timestamp
+                FROM ping_history p1
+                INNER JOIN (
+                    SELECT target, MAX(timestamp) as max_ts
+                    {per_target_query_base}
+                    GROUP BY target
+                ) p2 ON p1.target = p2.target AND p1.timestamp = p2.max_ts;
+            """, per_target_params)
+            latest_by_target = {row["target"]: row for row in cursor.fetchall()}
+
+            # Mini-timeline buckets per target (up to 32 recent buckets)
+            cursor.execute(f"""
+                SELECT
+                    target,
+                    (CAST(timestamp / {bucket_sec} AS INTEGER) * {bucket_sec}) as bucket_ts,
+                    AVG(packet_loss) as avg_loss,
+                    MAX(packet_loss) as peak_loss
+                {per_target_query_base}
+                GROUP BY target, bucket_ts
+                ORDER BY bucket_ts ASC;
+            """, per_target_params)
+            spark_by_target: Dict[str, List[Dict[str, Any]]] = {}
+            for sb in cursor.fetchall():
+                t_key = sb["target"]
+                s_loss = round(sb["peak_loss"] or 0.0, 1)
+                spark_by_target.setdefault(t_key, []).append({
+                    "timestamp": int(sb["bucket_ts"]),
+                    "loss": s_loss,
+                    "status": _classify_loss_status(s_loss, 1),
                 })
+
+            per_target_list: List[Dict[str, Any]] = []
+            for t_ip, row in per_target_stats.items():
+                t_total = row["total_probes"] or 0
+                t_outage = row["outage_probes"] or 0
+                t_avg_loss = round(row["avg_loss"] or 0.0, 1)
+                t_peak_loss = round(row["peak_loss"] or 0.0, 1)
+                t_avg_lat = round(row["avg_lat"], 1) if row["avg_lat"] is not None else None
+                t_qual = _compute_weighted_quality(t_total, t_avg_loss, t_outage)
+                lat_row = latest_by_target.get(t_ip)
+                latest_loss = round(lat_row["packet_loss"], 1) if lat_row and lat_row["packet_loss"] is not None else t_avg_loss
+                latest_lat = round(lat_row["latency_ms"], 1) if lat_row and lat_row["latency_ms"] is not None else t_avg_lat
+                t_status = _classify_loss_status(latest_loss, t_total)
+                t_info = target_meta.get(t_ip, {})
+                per_target_list.append({
+                    "target": t_ip,
+                    "iface": t_info.get("iface", ""),
+                    "label": t_info.get("label", "Unassigned"),
+                    "rule_count": t_info.get("rule_count", 0),
+                    "active": bool(t_info.get("active", True)),
+                    "total_probes": t_total,
+                    "quality_pct": t_qual,
+                    "avg_latency_ms": t_avg_lat,
+                    "avg_loss_pct": t_avg_loss,
+                    "peak_loss_pct": t_peak_loss,
+                    "latest_loss_pct": latest_loss,
+                    "latest_latency_ms": latest_lat,
+                    "status": t_status,
+                    "sparkline": spark_by_target.get(t_ip, [])[-32:],
+                })
+
+            # Sort worst-health first, then active, then target IP
+            severity_rank = {"disrupted": 3, "degraded": 2, "clean": 1, "empty": 0}
+            per_target_list.sort(
+                key=lambda item: (
+                    -severity_rank.get(item["status"], 0),
+                    -item["avg_loss_pct"],
+                    0 if item["active"] else 1,
+                    item["target"],
+                )
+            )
 
             return {
                 "targets": all_targets,
+                "target_meta": target_meta,
+                "per_target": per_target_list,
                 "summary": {
                     "total_probes": total_probes,
-                    "disrupted_probes": disrupted_probes,
+                    "disrupted_probes": any_loss_probes,
+                    "severe_disruption_count": severe_probes,
+                    "degraded_probes": degraded_probes,
+                    "outage_probes": outage_probes,
                     "clean_probes": clean_probes,
                     "quality_pct": quality_pct,
                     "avg_latency_ms": avg_lat,
                     "avg_loss_pct": avg_loss,
                     "peak_loss_pct": peak_loss,
-                    "disruption_count": len(disruptions)
+                    "disruption_count": any_loss_probes,
                 },
                 "timeline": timeline,
                 "recent_disruptions": disruptions,
                 "hours": time_range_hours,
-                "active_target": target or "all"
+                "active_target": target or "all",
+                "active_only": bool(active_only),
             }
         finally:
             conn.close()
     except sqlite3.OperationalError as e:
         if "no such table" in str(e).lower():
             init_metrics_db(path)
-            return {
-                "targets": [],
-                "summary": {
-                    "total_probes": 0,
-                    "disrupted_probes": 0,
-                    "clean_probes": 0,
-                    "quality_pct": 100.0,
-                    "avg_latency_ms": 0.0,
-                    "avg_loss_pct": 0.0,
-                    "peak_loss_pct": 0.0,
-                    "disruption_count": 0
-                },
-                "timeline": [],
-                "recent_disruptions": [],
-                "hours": time_range_hours,
-                "active_target": target or "all"
-            }
+            return _empty_metrics_response(time_range_hours, target)
         print(f"[ERROR] Failed to query metrics history: {e}", file=sys.stderr)
-        return {
-            "targets": [],
-            "summary": {
-                "total_probes": 0,
-                "disrupted_probes": 0,
-                "clean_probes": 0,
-                "quality_pct": 100.0,
-                "avg_latency_ms": 0.0,
-                "avg_loss_pct": 0.0,
-                "peak_loss_pct": 0.0,
-                "disruption_count": 0
-            },
-            "timeline": [],
-            "recent_disruptions": [],
-            "hours": time_range_hours,
-            "error": str(e)
-        }
+        return _empty_metrics_response(time_range_hours, target, error=str(e))
     except Exception as e:
         print(f"[ERROR] Failed to query metrics history: {e}", file=sys.stderr)
-        return {
-            "targets": [],
-            "summary": {
-                "total_probes": 0,
-                "disrupted_probes": 0,
-                "clean_probes": 0,
-                "quality_pct": 100.0,
-                "avg_latency_ms": 0.0,
-                "avg_loss_pct": 0.0,
-                "peak_loss_pct": 0.0,
-                "disruption_count": 0
-            },
-            "timeline": [],
-            "recent_disruptions": [],
-            "hours": time_range_hours,
-            "error": str(e)
-        }
+        return _empty_metrics_response(time_range_hours, target, error=str(e))
 
 
 class LossMonitorScheduler:

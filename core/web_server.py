@@ -1038,6 +1038,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 params = parse_qs(parsed_url.query)
                 target = params.get("target", ["all"])[0]
                 range_str = params.get("range", ["24h"])[0]
+                active_only = params.get("active_only", ["0"])[0] in ("1", "true", "yes")
                 hours = 24
                 if range_str == "7d":
                     hours = 168
@@ -1058,7 +1059,13 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                         get_metrics_history = None
 
                 if get_metrics_history:
-                    history = get_metrics_history(target=target, time_range_hours=hours)
+                    cfg = load_config()
+                    history = get_metrics_history(
+                        target=target,
+                        time_range_hours=hours,
+                        cfg=cfg,
+                        active_only=active_only,
+                    )
                     self.send_json({"ok": True, **history})
                 else:
                     self.send_json({"ok": False, "error": "Metrics module unavailable"}, 500)
