@@ -3281,6 +3281,16 @@ input:-webkit-autofill:active {
     border-color: color-mix(in srgb, var(--amber, #f59e0b) 28%, transparent);
 }
 
+.tunnel-ports-tag.is-clickable {
+    cursor: pointer;
+    transition: transform 0.14s ease, filter 0.14s ease, border-color 0.14s ease;
+}
+
+.tunnel-ports-tag.is-clickable:hover {
+    transform: translateY(-1px);
+    filter: brightness(1.12);
+}
+
 /* Empty State */
 .tunnel-empty-box {
     display: flex;

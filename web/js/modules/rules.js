@@ -4,7 +4,7 @@
 
 import { API_BASE } from "./api.js";
 import { escapeHtml, safeInlineArg, encodeInlineParam, getRuleId, formatLatencyBadge, formatLoss50Badge, formatLoss50Inline, formatConciseReason, formatProtoBadge, formatBytes, showToast, askConfirm, compareNatural, compareCategoryKeys, formatPanelTime, formatPanelDateTime } from "./utils.js";
-import { currentRules, lastRuntime, lastTrafficData, lastLatestLoss } from "./state.js";
+import { currentRules, lastRuntime, lastTrafficData, lastLatestLoss, lastNetwork } from "./state.js";
 import { t } from "./i18n.js";
 import { formatRulePolicyBadgeHtml } from "./failover_policies.js";
 
@@ -1346,6 +1346,18 @@ export function renderRules(rules, runtime) {
 
     const rulesState = (runtime && runtime.rules_state) ? runtime.rules_state : {};
 
+    const matchedTunnelIps = new Set();
+    if (searchQuery && lastNetwork && Array.isArray(lastNetwork.tunnels)) {
+        for (const tun of lastNetwork.tunnels) {
+            if (String((tun && tun.name) || "").toLowerCase().includes(searchQuery)) {
+                const lip = String(tun.ip || "").split("/")[0].trim();
+                const pip = String(tun.peer_ip || "").split("/")[0].trim();
+                if (lip && lip !== "-") matchedTunnelIps.add(lip);
+                if (pip && pip !== "-") matchedTunnelIps.add(pip);
+            }
+        }
+    }
+
     const filtered = rules.filter(rule => {
         const ruleId = getRuleId(rule).toLowerCase();
         const portStr = String(rule.port_range || rule.port || "");
@@ -1363,10 +1375,16 @@ export function renderRules(rules, runtime) {
                 String(d.target || "").toLowerCase().includes(searchQuery) ||
                 String(d.comment || "").toLowerCase().includes(searchQuery) ||
                 String(d.type || "").toLowerCase().includes(searchQuery) ||
+                String(d.tunnel_iface || "").toLowerCase().includes(searchQuery) ||
+                String(d.ingress_iface || "").toLowerCase().includes(searchQuery) ||
+                String(d.spoof_ip || "").toLowerCase().includes(searchQuery) ||
+                matchedTunnelIps.has(String(d.target || "").trim()) ||
                 (Array.isArray(d.lb_targets) && d.lb_targets.some(m =>
                     String(m.target || "").toLowerCase().includes(searchQuery) ||
                     String(m.comment || "").toLowerCase().includes(searchQuery) ||
-                    String(m.tunnel_iface || "").toLowerCase().includes(searchQuery)
+                    String(m.tunnel_iface || "").toLowerCase().includes(searchQuery) ||
+                    String(m.ingress_iface || "").toLowerCase().includes(searchQuery) ||
+                    matchedTunnelIps.has(String(m.target || "").trim())
                 ))
             );
             if (!matchesBasic && !matchesDest) return false;
@@ -1820,6 +1838,21 @@ export async function deleteRule(ruleId, fetchStatusCallback) {
         if (cardEl) cardEl.classList.remove("is-pending-delete");
         showToast("Error deleting rule", "error");
     }
+}
+
+/** Programmatically sets the rules search query, resets tab filter to All, and re-renders. */
+export function setRulesSearch(query) {
+    const raw = String(query || "").trim();
+    searchQuery = raw.toLowerCase();
+    activeFilter = "all";
+    document.querySelectorAll(".filter-tab").forEach(t => {
+        t.classList.toggle("active", t.dataset.filter === "all");
+    });
+    const searchInput = document.getElementById("searchInput") || document.getElementById("searchRulesInput");
+    const btnClearSearch = document.getElementById("btnClearSearch");
+    if (searchInput) searchInput.value = raw;
+    if (btnClearSearch) btnClearSearch.style.display = searchQuery ? "block" : "none";
+    renderRules(currentRules, lastRuntime);
 }
 
 export function initRulesViewControls(fetchStatusCallback) {

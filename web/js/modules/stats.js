@@ -7,6 +7,8 @@ import { formatBytes, formatTrafficMB, formatEngineVersion, formatLoss50Badge, e
 import { lastTrafficData, lastLatestLoss, setLastLatestLoss, lastRuntime, currentRules, lastNetwork, setLastNetwork } from "./state.js";
 import { t } from "./i18n.js";
 import { addLogEntry } from "./logs.js";
+import { switchSection } from "./navigation.js";
+import { setRulesSearch } from "./rules.js";
 
 const _pendingTunnelTests = new Set();
 const _recentTunnelTestResults = new Map();
@@ -914,7 +916,7 @@ export function renderNetworkTopology(network) {
                 const portTitle = portUsage.totalCount === 0
                     ? t("overview.tunnel_ports_none", {}, "No rules using this tunnel")
                     : `${portUsage.activeCount > 0 ? "Active" : "Standby"}: ${tipList}${tipMore} (${portUsage.activeCount}/${portUsage.totalCount})`;
-                const portsBadgeHtml = `<span class="tunnel-ports-tag ${portCls}" title="${escapeHtml(portTitle)}">${escapeHtml(portText)}</span>`;
+                const portsBadgeHtml = `<button type="button" class="tunnel-ports-tag ${portCls} is-clickable" onclick="openTunnelPorts(decodeURIComponent('${encodedTName}'))" title="${escapeHtml(portTitle)}">${escapeHtml(portText)}</button>`;
 
                 return `
                     <div class="tunnel-card ${isUp ? 'is-up' : 'is-down'}">
@@ -971,6 +973,17 @@ export function renderNetworkTopology(network) {
                 `;
             }).join("");
         }
+    }
+}
+
+/** Navigates to the Ports (Rules) section and filters rules by the clicked tunnel interface. */
+export function openTunnelPorts(ifaceName) {
+    const cleanIface = String(ifaceName || "").trim();
+    if (!cleanIface) return;
+    switchSection("rules");
+    setRulesSearch(cleanIface);
+    if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+        window.scrollTo({ top: 0, behavior: "smooth" });
     }
 }
 
