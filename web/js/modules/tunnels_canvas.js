@@ -630,8 +630,13 @@ function renderUnregisteredPeerNode(unreg, columnKind) {
 function renderTunnelCanvasNode(item, enteringTunnelKeys = null) {
     const { tun, isRegistered, key } = item;
     const meta = lastState.protoMeta[tun.protocol] || { nameKey: tun.protocol };
-    const protoTitle = t(meta.nameKey, {}, tun.protocol).replace(/\s*\(.*?\)\s*/g, "").trim() || tun.protocol;
-    const labelText = tun.label || protoTitle;
+    const dirMode = String(tun?.direction || tun?.iran?.direction || tun?.kharej?.direction || "direct").toLowerCase();
+    let protoTitle = t(meta.nameKey, {}, tun.protocol).replace(/\s*\(.*?\)\s*/g, "").trim() || tun.protocol;
+    let labelText = tun.label || protoTitle;
+    if (tun.protocol === "esp_direct" && dirMode === "reverse") {
+        protoTitle = protoTitle.replace(/ESP-Direct/i, "ESP-Reverse");
+        labelText = labelText.replace(/ESP-Direct/i, "ESP-Reverse");
+    }
     const isSel = selectedItem?.kind === "tunnel" && selectedItem.id === key;
     const isEntering = Boolean(enteringTunnelKeys && enteringTunnelKeys.has(key));
     const st = tun.status || "down";

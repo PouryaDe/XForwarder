@@ -777,7 +777,7 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
         modals_css = (web_dir / "css" / "modals.css").read_text(encoding="utf-8")
         style_css = (web_dir / "style.css").read_text(encoding="utf-8")
 
-        for helper in ("setModalLoading", "setNodeVisualState", "setNodeActionButtonBusy", "setTunnelVisualState", "animateSmoothExit"):
+        for helper in ("setModalLoading", "setNodeVisualState", "setNodeActionButtonBusy", "setTunnelVisualState", "animateSmoothExit", "setCanvasLoadingState"):
             self.assertIn(helper, tunnels_js)
         self.assertIn("wiz-step-spinner", tunnels_js)
         self.assertIn("xfwd-enter-pop", tunnels_js)
@@ -785,7 +785,7 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
         self.assertIn("enteringNodeIds", canvas_js)
         self.assertIn("enteringTunnelKeys", canvas_js)
 
-        for cls in (".node-card.is-busy", ".node-card.is-pending-delete", ".node-card.is-deleting", ".n8n-wire.is-deleting-wire", ".xfwd-enter-pop", ".modal-card.is-loading"):
+        for cls in (".node-card.is-busy", ".node-card.is-pending-delete", ".node-card.is-deleting", ".n8n-canvas-loading-pill", ".xfwd-enter-pop", ".modal-card.is-loading"):
             self.assertIn(cls, comp_css)
             self.assertIn(cls, style_css)
         self.assertIn(".wiz-step-spinner", modals_css)

@@ -12,6 +12,7 @@ import {
     renderTunnelsCanvas,
     renderTunnelsCanvasSkeleton,
     renderTunnelsCanvasError,
+    scheduleRedrawCanvasWires,
     classifyWorkspaceTunnel,
     buildTunnelSpecModel,
 } from "./tunnels_canvas.js";
@@ -92,26 +93,39 @@ function setTunnelVisualState(idx, actionKey, stateCls, active) {
         const esc = CSS.escape(String(actionKey));
         const node = document.querySelector(`.n8n-node-tunnel[data-entity-id="${esc}"]`);
         if (node) els.push(node);
-        if (stateCls === "is-pending-delete" || stateCls === "is-deleting") {
-            document.querySelectorAll(`path[data-wire-tun="${esc}"]`).forEach(w => {
-                w.classList.toggle("is-deleting-wire", Boolean(active));
-            });
-        }
     }
     els.forEach(el => el.classList.toggle(stateCls, Boolean(active)));
     return els;
 }
 
-async function animateSmoothExit(elements) {
+function setCanvasLoadingState(active, text = "") {
+    const pill = document.getElementById("n8nCanvasLoadingPill");
+    const txt = document.getElementById("n8nCanvasLoadingText");
+    if (!pill) return;
+    if (text && txt) txt.textContent = text;
+    pill.style.display = active ? "inline-flex" : "none";
+}
+
+async function animateSmoothExit(elements, wireSelector = "") {
     const valid = (elements || []).filter(Boolean);
-    if (valid.length === 0) return;
+    if (wireSelector) {
+        document.querySelectorAll(wireSelector).forEach(w => w.remove());
+    }
+    if (valid.length === 0) {
+        scheduleRedrawCanvasWires();
+        return;
+    }
     valid.forEach(el => {
         el.style.maxHeight = `${el.offsetHeight}px`;
         void el.offsetHeight;
         el.classList.remove("is-pending-delete", "is-busy");
         el.classList.add("is-deleting");
     });
-    await new Promise(resolve => setTimeout(resolve, 290));
+    await new Promise(resolve => setTimeout(resolve, 230));
+    valid.forEach(el => {
+        if (el.isConnected) el.remove();
+    });
+    scheduleRedrawCanvasWires();
 }
 
 /** Safely parses JSON responses without throwing on HTML proxy error pages. */
@@ -427,6 +441,7 @@ export async function loadTunnelsWorkspace(showFeedback = false, animOpts = {}) 
             }
             if (showFeedback) showToast(e.message, "error");
         } finally {
+            setCanvasLoadingState(false);
             if (inFlightTunnelsPromise === runPromise) {
                 inFlightTunnelsPromise = null;
             }
@@ -613,9 +628,13 @@ function renderTunnelsGrid(tunnelEntries = getTunnelEntriesSorted()) {
             }
         }
         const rawLabel = String(tun.label || "").trim();
-        const protoDisplay = tun.protocol_name || tun.protocol;
+        let protoDisplay = tun.protocol_name || tun.protocol;
+        const dirModeCard = (tun.direction || ir?.direction || kh?.direction || "direct").toLowerCase();
+        if (tun.protocol === "esp_direct" && dirModeCard === "reverse") {
+            protoDisplay = protoDisplay.replace(/ESP-Direct/i, "ESP-Reverse");
+        }
         const shortId = ir?.id || kh?.id || "";
-        const displayTitle = (!rawLabel || rawLabel.startsWith(protoDisplay))
+        const displayTitle = (!rawLabel || rawLabel.startsWith(protoDisplay) || (tun.protocol === "esp_direct" && rawLabel.startsWith("ESP-Direct")))
             ? `#${shortId || idx + 1}`
             : rawLabel;
 
@@ -908,6 +927,7 @@ async function handleSaveNodeForm(e) {
             : t("nodes.saved", {}, "Server node connected and saved");
         showToast(savedMsg, "success");
         if (data.warning) showToast(data.warning, "warning");
+        setCanvasLoadingState(true, t("tunnels.syncing_canvas", {}, "Syncing server & tunnels..."));
         await loadTunnelsWorkspace(false, { prevNodeIds, force: true });
     } catch (e) {
         if (errBox) {
@@ -987,8 +1007,9 @@ export async function deleteNodeItem(nodeId) {
         deleted = true;
         const esc = CSS.escape(String(nodeId));
         const els = Array.from(document.querySelectorAll(`.node-card[data-node-id="${esc}"], .n8n-node-server[data-entity-id="${esc}"]`));
-        await animateSmoothExit(els);
+        await animateSmoothExit(els, `path[data-wire-src="node:${esc}"], path[data-wire-dst="node:${esc}"]`);
         showToast(t("nodes.deleted", {}, "Server node removed"), "success");
+        setCanvasLoadingState(true, t("tunnels.syncing_canvas", {}, "Updating topology..."));
         await loadTunnelsWorkspace(false, { force: true });
     } catch (e) {
         setNodeVisualState(nodeId, "is-pending-delete", false);
@@ -1331,6 +1352,7 @@ async function pollModalJobProgress(opts) {
                 }
             }
             if (doneBtn) doneBtn.style.display = "inline-flex";
+            setCanvasLoadingState(true, t("tunnels.syncing_canvas", {}, "Syncing tunnels & topology..."));
             await loadTunnelsWorkspace(false, { prevTunnelKeys, force: true });
         }
     } catch (e) {
@@ -1692,7 +1714,9 @@ export async function triggerTunnelAction(idx, action) {
         }
         succeeded = true;
         if (action === "delete") {
-            await animateSmoothExit(visualEls);
+            const escKey = CSS.escape(String(actionKey));
+            await animateSmoothExit(visualEls, `path[data-wire-tun="${escKey}"]`);
+            setCanvasLoadingState(true, t("tunnels.syncing_canvas", {}, "Updating topology..."));
         }
         const extraNotes = [actionResult?.auto_port_note, actionResult?.auto_encap_note].filter(Boolean).join(" ");
         const doneMsg = extraNotes || t("tunnels.action_done", { action }, `Tunnel '${action}' completed`);

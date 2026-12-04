@@ -752,6 +752,10 @@ def pair_discovered_tunnels(
             pair_rec["obfs"] = ep.get("obfs") or (mrec_row or {}).get("obfs") or "xor"
         if p in ("esp_direct", "tcp_tun", "udp_rotate"):
             pair_rec["direction"] = ep.get("direction") or (mrec_row or {}).get("direction") or "direct"
+        if p == "esp_direct" and pair_rec.get("direction") == "reverse":
+            pair_rec["protocol_name"] = "ESP-Reverse (XFRM)"
+            if str(pair_rec.get("label") or "").startswith("ESP-Direct"):
+                pair_rec["label"] = str(pair_rec["label"]).replace("ESP-Direct", "ESP-Reverse", 1)
         if p in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate"):
             # Pair schema always stores Iran-side spoof in local_spoof and Kharej-side spoof in remote_spoof
             ls = ep.get("remote_spoof") if is_kh_only else (ep.get("local_spoof") or (mrec_row or {}).get("local_spoof"))
