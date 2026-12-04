@@ -36,6 +36,7 @@
 #include <unistd.h>
 
 #define MAX_STREAMS 16
+#define MAX_PORTS 16
 #define MAX_CONN 64
 #define MAX_PKT_SIZE 65535
 #define PKT_HDR_LEN 6 /* 2-byte length + 4-byte sequence */
@@ -50,6 +51,8 @@
 #define DRAIN_GRACE_SECS 3
 #define SERVER_EXCESS_GRACE_SECS 5
 #define CONNECT_TIMEOUT_SECS 10
+#define PORT_COOLDOWN_SECS 120
+#define PORT_HIGH_RTT_US 350000U
 #define OBFS_NONE 0
 #define OBFS_XOR 1
 #define OBFS_NONCE_LEN 16
@@ -83,6 +86,7 @@ typedef struct {
     int draining;
     int wr_shut;
     int slot_group;
+    int port_idx;
     int slow_ecmp;
     int nonce_done;
     uint32_t rtt_us;
@@ -105,17 +109,19 @@ typedef struct {
 typedef struct {
     int initialized;
     uint32_t max_seq;
+    int stale_streak;
     uint64_t bitmap[DEDUP_WORDS];
 } dedup_win_t;
 
 static volatile sig_atomic_t g_running = 1;
 static int g_epoll_fd = -1;
 static int g_tun_fd = -1;
-static int g_listen_fd = -1;
+static int g_listen_fds[MAX_PORTS];
 static run_mode_t g_mode = MODE_CLIENT;
 static char g_ifname[IFNAMSIZ] = "tcptun1";
 static char g_remote_ip[64] = "";
 static int g_port = 443;
+static int g_port_span = 1;
 static int g_num_streams = 8;
 static int g_race_data = 2;
 static int g_race_small = 3;
@@ -125,6 +131,8 @@ static int g_ecmp_guard = 1;
 static char g_psk[MAX_PSK_LEN] = "xmanager-default-psk";
 static tcp_stream_t g_streams[MAX_CONN];
 static time_t g_lane_last_attempt[MAX_STREAMS];
+static time_t g_port_bad_until[MAX_PORTS];
+static uint32_t g_port_cursor = 0;
 static dedup_win_t g_dedup;
 static uint32_t g_tx_seq = 0;
 static uint32_t g_rr_cursor = 0;
@@ -240,6 +248,7 @@ static int dedup_check_and_mark(uint32_t seq) {
 
     int32_t diff = (int32_t)(seq - g_dedup.max_seq);
     if (diff > 0) {
+        g_dedup.stale_streak = 0;
         if (diff >= DEDUP_WIN) {
             memset(g_dedup.bitmap, 0, sizeof(g_dedup.bitmap));
         } else {
@@ -257,14 +266,16 @@ static int dedup_check_and_mark(uint32_t seq) {
 
     int32_t age = -diff;
     if (age >= DEDUP_WIN) {
-        /* If peer restarted sequence counter near 1, re-sync */
-        if (seq < 64 && g_dedup.max_seq > 128) {
+        g_dedup.stale_streak++;
+        /* If peer restarted sequence counter (or re-synced cleanly), re-sync without blackholing post-restart traffic */
+        if ((seq < 16384U && g_dedup.max_seq > 32768U) || g_dedup.stale_streak >= 128) {
             dedup_reset();
             return dedup_check_and_mark(seq);
         }
         return 0;
     }
 
+    g_dedup.stale_streak = 0;
     uint32_t idx = seq & (DEDUP_WIN - 1);
     uint64_t mask = 1ULL << (idx & 63);
     if (g_dedup.bitmap[idx >> 6] & mask) {
@@ -372,6 +383,7 @@ static void close_stream(tcp_stream_t *st) {
     st->draining = 0;
     st->wr_shut = 0;
     st->slot_group = -1;
+    st->port_idx = -1;
     st->slow_ecmp = 0;
     st->nonce_done = 0;
     st->rtt_us = 0;
@@ -530,10 +542,39 @@ static int find_free_slot(void) {
     return -1;
 }
 
-static void client_connect_stream(int slot, int lane, int staggered) {
+static void mark_port_bad(int port_idx, time_t now) {
+    if (g_mode != MODE_CLIENT || port_idx < 0 || port_idx >= g_port_span) return;
+    g_port_bad_until[port_idx] = now + PORT_COOLDOWN_SECS;
+}
+
+static int pick_port_idx(time_t now, int avoid_idx) {
+    if (g_port_span <= 1) return 0;
+    uint32_t start = g_port_cursor++;
+    int fallback_ok = -1;
+    int earliest_idx = 0;
+    time_t earliest_ts = g_port_bad_until[0];
+    for (int off = 0; off < g_port_span; off++) {
+        int idx = (int)((start + (uint32_t)off) % (uint32_t)g_port_span);
+        if (g_port_bad_until[idx] <= now) {
+            if (idx != avoid_idx) return idx;
+            if (fallback_ok < 0) fallback_ok = idx;
+        }
+        if (g_port_bad_until[idx] < earliest_ts) {
+            earliest_ts = g_port_bad_until[idx];
+            earliest_idx = idx;
+        }
+    }
+    if (fallback_ok >= 0) return fallback_ok;
+    return earliest_idx;
+}
+
+static void client_connect_stream(int slot, int lane, int staggered, int avoid_port_idx) {
     struct sockaddr_in addr;
     time_t now = monotonic_secs();
     g_lane_last_attempt[lane] = now;
+
+    int pidx = pick_port_idx(now, avoid_port_idx);
+    int target_port = g_port + pidx;
 
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return;
@@ -543,7 +584,7 @@ static void client_connect_stream(int slot, int lane, int staggered) {
 
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_port = htons((uint16_t)g_port);
+    addr.sin_port = htons((uint16_t)target_port);
     if (inet_pton(AF_INET, g_remote_ip, &addr.sin_addr) != 1) {
         close(fd);
         return;
@@ -555,6 +596,7 @@ static void client_connect_stream(int slot, int lane, int staggered) {
     st->draining = 0;
     st->wr_shut = 0;
     st->slot_group = lane;
+    st->port_idx = pidx;
     st->slow_ecmp = 0;
     st->nonce_done = 0;
     st->rtt_us = 0;
@@ -582,9 +624,11 @@ static void client_connect_stream(int slot, int lane, int staggered) {
         st->rotate_at = 0;
         epoll_add(fd, EPOLLIN | EPOLLOUT, st);
     } else {
+        mark_port_bad(pidx, now);
         close(fd);
         st->fd = -1;
         st->slot_group = -1;
+        st->port_idx = -1;
     }
 }
 
@@ -759,6 +803,10 @@ static void handle_stream_read(tcp_stream_t *st) {
         ssize_t n = recv(st->fd, st->rx_buf + st->rx_len, avail, 0);
         if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            if (g_mode == MODE_CLIENT && !st->draining &&
+                (errno == ETIMEDOUT || errno == ECONNRESET || errno == EHOSTUNREACH || errno == ENETUNREACH)) {
+                mark_port_bad(st->port_idx, monotonic_secs());
+            }
             close_stream(st);
             return;
         }
@@ -856,11 +904,11 @@ static void handle_stream_read(tcp_stream_t *st) {
     }
 }
 
-static void handle_accept(void) {
+static void handle_accept(int lfd) {
     for (;;) {
         struct sockaddr_in cli;
         socklen_t clen = sizeof(cli);
-        int cfd = accept(g_listen_fd, (struct sockaddr *)&cli, &clen);
+        int cfd = accept(lfd, (struct sockaddr *)&cli, &clen);
         if (cfd < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;
             break;
@@ -900,6 +948,7 @@ static void handle_accept(void) {
         st->draining = 0;
         st->wr_shut = 0;
         st->slot_group = -1;
+        st->port_idx = -1;
         st->slow_ecmp = 0;
         st->nonce_done = 0;
         st->rtt_us = 0;
@@ -956,6 +1005,9 @@ static void refresh_stream_rtts(time_t now) {
         if (st->fd >= 0 && st->authed && !st->draining && (now - st->established_at) >= ECMP_MIN_AGE_SECS) {
             if (st->rtt_us > thresh) {
                 st->slow_ecmp = 1;
+                if (st->rtt_us >= PORT_HIGH_RTT_US) {
+                    mark_port_bad(st->port_idx, now);
+                }
             }
         }
     }
@@ -978,6 +1030,7 @@ static void maintain_streams(time_t now) {
             close_stream(st);
         } else if (st->connecting && (now - st->last_attempt) >= CONNECT_TIMEOUT_SECS) {
             /* Abort wedged SYN handshakes so lane retry/rotation recovers quickly */
+            mark_port_bad(st->port_idx, now);
             close_stream(st);
         }
     }
@@ -1018,6 +1071,7 @@ static void maintain_streams(time_t now) {
         int has_pending = 0;
         int needs_rotate = 0;
         int needs_ecmp_reroll = 0;
+        int active_port_idx = -1;
         for (int i = 0; i < MAX_CONN; i++) {
             tcp_stream_t *st = &g_streams[i];
             if (st->fd < 0 || st->slot_group != lane) continue;
@@ -1025,6 +1079,7 @@ static void maintain_streams(time_t now) {
                 has_pending = 1;
             } else if (st->authed && !st->draining) {
                 has_active = 1;
+                if (active_port_idx < 0) active_port_idx = st->port_idx;
                 if (g_stream_ttl > 0 && st->rotate_at > 0 && now >= st->rotate_at) {
                     needs_rotate = 1;
                 }
@@ -1037,13 +1092,13 @@ static void maintain_streams(time_t now) {
             if ((now - g_lane_last_attempt[lane]) >= 2) {
                 int slot = find_free_slot();
                 if (slot >= 0) {
-                    client_connect_stream(slot, lane, 1);
+                    client_connect_stream(slot, lane, 1, -1);
                 }
             }
         } else if (needs_rotate && !has_pending && (now - g_lane_last_attempt[lane]) >= 2) {
             int slot = find_free_slot();
             if (slot >= 0) {
-                client_connect_stream(slot, lane, 0);
+                client_connect_stream(slot, lane, 0, active_port_idx);
             }
         } else if (needs_ecmp_reroll && !has_pending &&
                    (now - g_lane_last_attempt[lane]) >= ECMP_REROLL_COOLDOWN &&
@@ -1051,7 +1106,7 @@ static void maintain_streams(time_t now) {
             int slot = find_free_slot();
             if (slot >= 0) {
                 g_ecmp_rerolls++;
-                client_connect_stream(slot, lane, 0);
+                client_connect_stream(slot, lane, 0, active_port_idx);
             }
         }
     }
@@ -1059,7 +1114,7 @@ static void maintain_streams(time_t now) {
 
 static void usage(const char *prog) {
     fprintf(stderr,
-        "Usage: %s --mode <server|client> --ifname <tun> --port <port> "
+        "Usage: %s --mode <server|client> --ifname <tun> --port <port> [--port-span <1-16>] "
         "[--remote <ip>] [--streams <1-16>] [--race <1-4>] [--race-small <1-6>] "
         "[--stream-ttl <0-3600>] [--obfs <none|xor>] [--ecmp-guard <0|1>] [--psk <secret>]\n",
         prog);
@@ -1076,6 +1131,10 @@ int main(int argc, char **argv) {
             snprintf(g_remote_ip, sizeof(g_remote_ip), "%s", argv[++i]);
         } else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
             g_port = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--port-span") == 0 && i + 1 < argc) {
+            g_port_span = atoi(argv[++i]);
+            if (g_port_span < 1) g_port_span = 1;
+            if (g_port_span > MAX_PORTS) g_port_span = MAX_PORTS;
         } else if (strcmp(argv[i], "--streams") == 0 && i + 1 < argc) {
             g_num_streams = atoi(argv[++i]);
             if (g_num_streams < 1) g_num_streams = 1;
@@ -1105,8 +1164,8 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (g_port < 1 || g_port > 65535) {
-        fprintf(stderr, "Error: --port must be between 1 and 65535 (got %d)\n", g_port);
+    if (g_port < 1 || g_port > 65535 || g_port + g_port_span - 1 > 65535) {
+        fprintf(stderr, "Error: --port (%d) with --port-span (%d) must stay within 1..65535\n", g_port, g_port_span);
         return 1;
     }
     if (g_mode == MODE_CLIENT && g_remote_ip[0] == '\0') {
@@ -1122,6 +1181,11 @@ int main(int argc, char **argv) {
     for (int i = 0; i < MAX_CONN; i++) {
         g_streams[i].fd = -1;
         g_streams[i].slot_group = -1;
+        g_streams[i].port_idx = -1;
+    }
+    for (int p = 0; p < MAX_PORTS; p++) {
+        g_listen_fds[p] = -1;
+        g_port_bad_until[p] = 0;
     }
     memset(g_lane_last_attempt, 0, sizeof(g_lane_last_attempt));
 
@@ -1137,18 +1201,27 @@ int main(int argc, char **argv) {
     epoll_add(g_tun_fd, EPOLLIN, &g_tun_fd);
 
     if (g_mode == MODE_SERVER) {
-        g_listen_fd = create_listener(g_port);
-        if (g_listen_fd < 0) return 1;
-        epoll_add(g_listen_fd, EPOLLIN, &g_listen_fd);
-        fprintf(stderr, "[INFO] tcptun server listening on 0.0.0.0:%d (ifname=%s, streams=%d, race=%d/%d, ttl=%ds, obfs=%s)\n",
-                g_port, g_ifname, g_num_streams, g_race_data, g_race_small, g_stream_ttl,
+        for (int p = 0; p < g_port_span; p++) {
+            g_listen_fds[p] = create_listener(g_port + p);
+            if (g_listen_fds[p] < 0) {
+                for (int k = 0; k < p; k++) {
+                    if (g_listen_fds[k] >= 0) close(g_listen_fds[k]);
+                }
+                close(g_tun_fd);
+                close(g_epoll_fd);
+                return 1;
+            }
+            epoll_add(g_listen_fds[p], EPOLLIN, &g_listen_fds[p]);
+        }
+        fprintf(stderr, "[INFO] tcptun server listening on 0.0.0.0:%d..%d (ifname=%s, streams=%d, race=%d/%d, ttl=%ds, obfs=%s)\n",
+                g_port, g_port + g_port_span - 1, g_ifname, g_num_streams, g_race_data, g_race_small, g_stream_ttl,
                 g_obfs_mode == OBFS_XOR ? "xor" : "none");
     } else {
-        fprintf(stderr, "[INFO] tcptun client connecting to %s:%d (ifname=%s, streams=%d, race=%d/%d, ttl=%ds, obfs=%s, ecmp_guard=%d)\n",
-                g_remote_ip, g_port, g_ifname, g_num_streams, g_race_data, g_race_small, g_stream_ttl,
+        fprintf(stderr, "[INFO] tcptun client connecting to %s:%d..%d (ifname=%s, streams=%d, race=%d/%d, ttl=%ds, obfs=%s, ecmp_guard=%d)\n",
+                g_remote_ip, g_port, g_port + g_port_span - 1, g_ifname, g_num_streams, g_race_data, g_race_small, g_stream_ttl,
                 g_obfs_mode == OBFS_XOR ? "xor" : "none", g_ecmp_guard);
         for (int i = 0; i < g_num_streams; i++) {
-            client_connect_stream(i, i, 1);
+            client_connect_stream(i, i, 1, -1);
         }
     }
 
@@ -1167,43 +1240,55 @@ int main(int argc, char **argv) {
 
             if (ptr == &g_tun_fd) {
                 if (ev & EPOLLIN) handle_tun_read();
-            } else if (ptr == &g_listen_fd) {
-                if (ev & EPOLLIN) handle_accept();
-            } else {
-                tcp_stream_t *st = (tcp_stream_t *)ptr;
-                if (ev & (EPOLLERR | EPOLLHUP)) {
+                continue;
+            }
+            int is_listen = 0;
+            for (int p = 0; p < g_port_span; p++) {
+                if (ptr == &g_listen_fds[p]) {
+                    if (ev & EPOLLIN) handle_accept(g_listen_fds[p]);
+                    is_listen = 1;
+                    break;
+                }
+            }
+            if (is_listen) continue;
+
+            tcp_stream_t *st = (tcp_stream_t *)ptr;
+            if (ev & (EPOLLERR | EPOLLHUP)) {
+                if ((ev & EPOLLERR) && g_mode == MODE_CLIENT && !st->draining) {
+                    mark_port_bad(st->port_idx, now);
+                }
+                close_stream(st);
+                continue;
+            }
+            if (st->connecting && (ev & EPOLLOUT)) {
+                int err = 0;
+                socklen_t elen = sizeof(err);
+                if (getsockopt(st->fd, SOL_SOCKET, SO_ERROR, &err, &elen) < 0 || err != 0) {
+                    mark_port_bad(st->port_idx, now);
                     close_stream(st);
                     continue;
                 }
-                if (st->connecting && (ev & EPOLLOUT)) {
-                    int err = 0;
-                    socklen_t elen = sizeof(err);
-                    if (getsockopt(st->fd, SOL_SOCKET, SO_ERROR, &err, &elen) < 0 || err != 0) {
-                        close_stream(st);
-                        continue;
-                    }
-                    st->connecting = 0;
-                    st->authed = 1;
-                    st->slow_ecmp = 0;
-                    st->rtt_us = 0;
-                    st->established_at = now;
-                    st->auth_seq = ++g_auth_seq;
-                    st->rotate_at = compute_rotate_deadline(now, st->slot_group, 0);
-                    set_epoll_out(st, 0);
-                    send_auth_frame(st);
-                    if (st->fd >= 0) {
-                        drain_other_lane_streams(st, now);
-                        g_last_rtt_check = 0;
-                        refresh_stream_rtts(now);
-                    }
+                st->connecting = 0;
+                st->authed = 1;
+                st->slow_ecmp = 0;
+                st->rtt_us = 0;
+                st->established_at = now;
+                st->auth_seq = ++g_auth_seq;
+                st->rotate_at = compute_rotate_deadline(now, st->slot_group, 0);
+                set_epoll_out(st, 0);
+                send_auth_frame(st);
+                if (st->fd >= 0) {
+                    drain_other_lane_streams(st, now);
+                    g_last_rtt_check = 0;
+                    refresh_stream_rtts(now);
                 }
-                if (st->fd >= 0 && (ev & EPOLLIN)) {
-                    handle_stream_read(st);
-                }
-                if (st->fd >= 0 && (ev & EPOLLOUT)) {
-                    if (flush_tx(st) < 0) {
-                        close_stream(st);
-                    }
+            }
+            if (st->fd >= 0 && (ev & EPOLLIN)) {
+                handle_stream_read(st);
+            }
+            if (st->fd >= 0 && (ev & EPOLLOUT)) {
+                if (flush_tx(st) < 0) {
+                    close_stream(st);
                 }
             }
         }
@@ -1213,7 +1298,9 @@ int main(int argc, char **argv) {
     for (int i = 0; i < MAX_CONN; i++) {
         close_stream(&g_streams[i]);
     }
-    if (g_listen_fd >= 0) close(g_listen_fd);
+    for (int p = 0; p < MAX_PORTS; p++) {
+        if (g_listen_fds[p] >= 0) close(g_listen_fds[p]);
+    }
     if (g_tun_fd >= 0) close(g_tun_fd);
     if (g_epoll_fd >= 0) close(g_epoll_fd);
     return 0;

@@ -3451,6 +3451,42 @@ class TestUdpRotateProtocol(unittest.TestCase):
         self.assertIn("uint8_t pad[40 * PKT_HDR_LEN];", tcptun_c)
         self.assertIn("static uint64_t g_jitter_seq = 0;", tcptun_c)
 
+    def test_tcptun_multiport_span_cooldown_and_dedup_resync(self):
+        """Verifies --port-span multi-port spreading, cooldown blacklisting, dedup stale_streak recovery, and tcptun.sh support."""
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        c_bytes = (root / "tunnels" / "TCP-TUN" / "tcptun.c").read_bytes()
+        sh_bytes = (root / "tunnels" / "TCP-TUN" / "tcptun.sh").read_bytes()
+        self.assertNotIn(b"\r\n", c_bytes, "tcptun.c must keep LF-only line endings")
+        self.assertNotIn(b"\r\n", sh_bytes, "tcptun.sh must keep LF-only line endings")
+
+        tcptun_c = c_bytes.decode("utf-8")
+        tcptun_sh = sh_bytes.decode("utf-8")
+
+        for marker in (
+            "#define MAX_PORTS 16",
+            "#define PORT_COOLDOWN_SECS 120",
+            "#define PORT_HIGH_RTT_US 350000U",
+            "static int pick_port_idx(time_t now, int avoid_idx)",
+            "static void mark_port_bad(int port_idx, time_t now)",
+            '"--port-span"',
+            "g_port + g_port_span - 1 > 65535",
+            "g_dedup.stale_streak",
+            "(seq < 16384U && g_dedup.max_seq > 32768U) || g_dedup.stale_streak >= 128",
+        ):
+            self.assertIn(marker, tcptun_c)
+
+        for sh_marker in (
+            'PORT_SPAN="${21:-1}"',
+            "PORT_SPAN=${PORT_SPAN}",
+            'PORT_MATCH_EXPR="${PORT}-$((PORT + PORT_SPAN - 1))"',
+            "--port-span ${PORT_SPAN}",
+            '--port-span) CLI_PORT_SPAN="${2:-1}"; shift 2 ;;',
+            '"port_span":%s',
+        ):
+            self.assertIn(sh_marker, tcptun_sh)
+
 
 if __name__ == "__main__":
     unittest.main()

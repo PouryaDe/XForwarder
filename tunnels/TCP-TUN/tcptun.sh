@@ -310,9 +310,11 @@ install_tunnel() {
 _write_and_start_tcptun_service() {
     local TUN_ID="$1" IFNAME="$2" MODE_STR="$3" LOCAL_REAL="$4" REMOTE_REAL="$5" IF_WAN="$6"
     local PORT="$7" STREAMS="$8" RACE_DATA="$9" RACE_SMALL="${10}" STREAM_TTL="${11:-0}" OBFS="${12:-none}" ECMP_GUARD="${13:-1}"
-    local LOCAL_SPOOF="${14:-$LOCAL_REAL}" REMOTE_SPOOF="${15:-$REMOTE_REAL}" PSK="${16}" LOCAL_TUN="${17}" REMOTE_TUN="${18}" MTU="${19:-1400}" DIRECTION="${20:-direct}"
+    local LOCAL_SPOOF="${14:-$LOCAL_REAL}" REMOTE_SPOOF="${15:-$REMOTE_REAL}" PSK="${16}" LOCAL_TUN="${17}" REMOTE_TUN="${18}" MTU="${19:-1400}" DIRECTION="${20:-direct}" PORT_SPAN="${21:-1}"
 
     [[ "$PORT" =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || { msg_err "Invalid TCP port: ${PORT}"; return 1; }
+    [[ "$PORT_SPAN" =~ ^[0-9]+$ ]] && [ "$PORT_SPAN" -ge 1 ] && [ "$PORT_SPAN" -le 16 ] || PORT_SPAN=1
+    [ $((PORT + PORT_SPAN - 1)) -le 65535 ] || { msg_err "Invalid TCP port span: ${PORT}..$((PORT + PORT_SPAN - 1))"; return 1; }
     [[ "$STREAMS" =~ ^[0-9]+$ ]] && [ "$STREAMS" -ge 1 ] && [ "$STREAMS" -le 16 ] || STREAMS=8
     [[ "$RACE_DATA" =~ ^[0-9]+$ ]] && [ "$RACE_DATA" -ge 1 ] && [ "$RACE_DATA" -le 4 ] || RACE_DATA=2
     [[ "$RACE_SMALL" =~ ^[0-9]+$ ]] && [ "$RACE_SMALL" -ge 1 ] && [ "$RACE_SMALL" -le 6 ] || RACE_SMALL=3
@@ -355,6 +357,7 @@ LOCAL_REAL=${LOCAL_REAL}
 REMOTE_REAL=${REMOTE_REAL}
 IF_WAN=${IF_WAN}
 PORT=${PORT}
+PORT_SPAN=${PORT_SPAN}
 STREAMS=${STREAMS}
 RACE_DATA=${RACE_DATA}
 RACE_SMALL=${RACE_SMALL}
@@ -373,11 +376,13 @@ EOF
     local NFT_SPOOF_TABLE="xfwd_tcptun_${TUN_ID}_spoof"
     local UP_SCRIPT="${SCRIPTS_DIR}/tcptun-up-${TUN_ID}.sh"
     local DOWN_SCRIPT="${SCRIPTS_DIR}/tcptun-down-${TUN_ID}.sh"
-    local IN_PORT_MATCH="tcp dport ${PORT}"
-    local OUT_PORT_MATCH="tcp sport ${PORT}"
+    local PORT_MATCH_EXPR="${PORT}"
+    [ "$PORT_SPAN" -gt 1 ] && PORT_MATCH_EXPR="${PORT}-$((PORT + PORT_SPAN - 1))"
+    local IN_PORT_MATCH="tcp dport ${PORT_MATCH_EXPR}"
+    local OUT_PORT_MATCH="tcp sport ${PORT_MATCH_EXPR}"
     if [ "$MODE_STR" = "client" ]; then
-        IN_PORT_MATCH="tcp sport ${PORT}"
-        OUT_PORT_MATCH="tcp dport ${PORT}"
+        IN_PORT_MATCH="tcp sport ${PORT_MATCH_EXPR}"
+        OUT_PORT_MATCH="tcp dport ${PORT_MATCH_EXPR}"
     fi
 
     cat <<EOF >"$UP_SCRIPT"
@@ -470,6 +475,7 @@ EOF
     chmod +x "$DOWN_SCRIPT"
 
     local EXEC_ARGS="--mode ${MODE_STR} --ifname ${IFNAME} --port ${PORT} --streams ${STREAMS} --race ${RACE_DATA} --race-small ${RACE_SMALL} --psk ${PSK}"
+    [ "$PORT_SPAN" -gt 1 ] && EXEC_ARGS="${EXEC_ARGS} --port-span ${PORT_SPAN}"
     [ "$STREAM_TTL" -gt 0 ] && EXEC_ARGS="${EXEC_ARGS} --stream-ttl ${STREAM_TTL}"
     [ "$OBFS" = "xor" ] && EXEC_ARGS="${EXEC_ARGS} --obfs xor"
     [ "$ECMP_GUARD" = "0" ] && EXEC_ARGS="${EXEC_ARGS} --ecmp-guard 0"
@@ -629,7 +635,7 @@ cli_tcptun_list_json() {
     local first=1 f st link_up role
     for f in "${files[@]}"; do
         [ -f "$f" ] || continue
-        local TUN_ID="" IFNAME="" MODE="" LOCAL_REAL="" REMOTE_REAL="" PORT="" STREAMS="" RACE_DATA="2" RACE_SMALL="3" STREAM_TTL="0" OBFS="none" ECMP_GUARD="1" LOCAL_SPOOF="" REMOTE_SPOOF="" PSK="" LOCAL_TUN="" REMOTE_TUN="" MTU="1400"
+        local TUN_ID="" IFNAME="" MODE="" LOCAL_REAL="" REMOTE_REAL="" PORT="" PORT_SPAN="1" STREAMS="" RACE_DATA="2" RACE_SMALL="3" STREAM_TTL="0" OBFS="none" ECMP_GUARD="1" LOCAL_SPOOF="" REMOTE_SPOOF="" PSK="" LOCAL_TUN="" REMOTE_TUN="" MTU="1400"
         # shellcheck disable=SC1090
         source "$f"
         [ -n "$TUN_ID" ] || continue
@@ -640,11 +646,11 @@ cli_tcptun_list_json() {
         ip link show dev "${IFNAME}" 2>/dev/null | grep -q "UP" && link_up="true"
         [ $first -eq 0 ] && printf ','
         first=0
-        printf '{"id":%s,"protocol":"tcp_tun","ifname":"%s","role":"%s","mode":"%s","local_real":"%s","remote_real":"%s","local_tun":"%s","remote_tun":"%s","mtu":%s,"port":%s,"streams":%s,"race":%s,"race_small":%s,"stream_ttl":%s,"obfs":"%s","ecmp_guard":%s,"local_spoof":"%s","remote_spoof":"%s","service":"tcptun-tunnel-%s.service","status":"%s","link_up":%s}' \
+        printf '{"id":%s,"protocol":"tcp_tun","ifname":"%s","role":"%s","mode":"%s","local_real":"%s","remote_real":"%s","local_tun":"%s","remote_tun":"%s","mtu":%s,"port":%s,"port_span":%s,"streams":%s,"race":%s,"race_small":%s,"stream_ttl":%s,"obfs":"%s","ecmp_guard":%s,"local_spoof":"%s","remote_spoof":"%s","service":"tcptun-tunnel-%s.service","status":"%s","link_up":%s}' \
             "$TUN_ID" "$(tcptun_json_escape "$IFNAME")" "$role" "$(tcptun_json_escape "$MODE")" \
             "$(tcptun_json_escape "$LOCAL_REAL")" "$(tcptun_json_escape "$REMOTE_REAL")" \
             "$(tcptun_json_escape "$LOCAL_TUN")" "$(tcptun_json_escape "$REMOTE_TUN")" \
-            "${MTU:-1400}" "${PORT:-443}" "${STREAMS:-8}" "${RACE_DATA:-2}" "${RACE_SMALL:-3}" "${STREAM_TTL:-0}" \
+            "${MTU:-1400}" "${PORT:-443}" "${PORT_SPAN:-1}" "${STREAMS:-8}" "${RACE_DATA:-2}" "${RACE_SMALL:-3}" "${STREAM_TTL:-0}" \
             "$(tcptun_json_escape "${OBFS:-none}")" "${ECMP_GUARD:-1}" \
             "$(tcptun_json_escape "${LOCAL_SPOOF:-}")" "$(tcptun_json_escape "${REMOTE_SPOOF:-}")" \
             "$TUN_ID" "$(tcptun_json_escape "$st")" "$link_up"
@@ -657,7 +663,7 @@ cli_tcptun_install() {
     local PORT="${5:-443}" STREAMS="${6:-8}" RACE_DATA="${7:-2}" RACE_SMALL="${8:-3}"
     local PSK="${9:-}" SUBNET_PREFIX="${10:-}" MTU="${11:-1400}" STREAM_TTL="${12:-0}"
     local OBFS="${13:-none}" ECMP_GUARD="${14:-1}" LOCAL_SPOOF="${15:-}" REMOTE_SPOOF="${16:-}"
-    local IF_WAN="${17:-}" HALF_SPOOF="${18:-0}" DIRECTION="${19:-direct}"
+    local IF_WAN="${17:-}" HALF_SPOOF="${18:-0}" DIRECTION="${19:-direct}" PORT_SPAN="${20:-1}"
     DIRECTION=$(echo "$DIRECTION" | tr '[:upper:]' '[:lower:]')
     [ "$DIRECTION" != "reverse" ] && DIRECTION="direct"
 
@@ -717,7 +723,7 @@ cli_tcptun_install() {
     _write_and_start_tcptun_service \
         "$TUN_ID" "$IFNAME" "$MODE_STR" "$LOCAL_REAL" "$REMOTE_REAL" "$IF_WAN" \
         "$PORT" "$STREAMS" "$RACE_DATA" "$RACE_SMALL" "$STREAM_TTL" "$OBFS" "$ECMP_GUARD" \
-        "$LOCAL_SPOOF" "$REMOTE_SPOOF" "$PSK" "$LOCAL_TUN" "$REMOTE_TUN" "$MTU" "$DIRECTION"
+        "$LOCAL_SPOOF" "$REMOTE_SPOOF" "$PSK" "$LOCAL_TUN" "$REMOTE_TUN" "$MTU" "$DIRECTION" "$PORT_SPAN"
     return $?
 }
 
@@ -756,7 +762,7 @@ check_root
 
 if [ $# -gt 0 ]; then
     CLI_ACTION="" CLI_NONINTERACTIVE=0 CLI_JSON=0 CLI_ID="" CLI_ROLE=""
-    CLI_LOCAL_IP="" CLI_REMOTE_IP="" CLI_PORT="443" CLI_STREAMS="8"
+    CLI_LOCAL_IP="" CLI_REMOTE_IP="" CLI_PORT="443" CLI_PORT_SPAN="1" CLI_STREAMS="8"
     CLI_RACE="2" CLI_RACE_SMALL="3" CLI_STREAM_TTL="0" CLI_OBFS="none" CLI_ECMP_GUARD="1"
     CLI_LOCAL_SPOOF="" CLI_REMOTE_SPOOF="" CLI_HALF_SPOOF="0" CLI_WAN="" CLI_DIRECTION="direct"
     CLI_PSK="" CLI_SUBNET="" CLI_MTU="1400"
@@ -772,6 +778,7 @@ if [ $# -gt 0 ]; then
             --local-ip) CLI_LOCAL_IP="${2:-}"; shift 2 ;;
             --remote-ip) CLI_REMOTE_IP="${2:-}"; shift 2 ;;
             --port) CLI_PORT="${2:-}"; shift 2 ;;
+            --port-span) CLI_PORT_SPAN="${2:-1}"; shift 2 ;;
             --streams) CLI_STREAMS="${2:-}"; shift 2 ;;
             --race) CLI_RACE="${2:-}"; shift 2 ;;
             --race-small) CLI_RACE_SMALL="${2:-}"; shift 2 ;;
@@ -792,7 +799,7 @@ if [ $# -gt 0 ]; then
             cli_tcptun_list_json
             exit 0 ;;
         install)
-            cli_tcptun_install "$CLI_ID" "$CLI_ROLE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_PORT" "$CLI_STREAMS" "$CLI_RACE" "$CLI_RACE_SMALL" "$CLI_PSK" "$CLI_SUBNET" "$CLI_MTU" "$CLI_STREAM_TTL" "$CLI_OBFS" "$CLI_ECMP_GUARD" "$CLI_LOCAL_SPOOF" "$CLI_REMOTE_SPOOF" "$CLI_WAN" "$CLI_HALF_SPOOF" "$CLI_DIRECTION"
+            cli_tcptun_install "$CLI_ID" "$CLI_ROLE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_PORT" "$CLI_STREAMS" "$CLI_RACE" "$CLI_RACE_SMALL" "$CLI_PSK" "$CLI_SUBNET" "$CLI_MTU" "$CLI_STREAM_TTL" "$CLI_OBFS" "$CLI_ECMP_GUARD" "$CLI_LOCAL_SPOOF" "$CLI_REMOTE_SPOOF" "$CLI_WAN" "$CLI_HALF_SPOOF" "$CLI_DIRECTION" "$CLI_PORT_SPAN"
             rc=$?
             [ "$CLI_JSON" -eq 1 ] && [ $rc -eq 0 ] && cli_tcptun_list_json
             exit $rc ;;
