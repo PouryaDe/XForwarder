@@ -218,6 +218,7 @@ export function renderTrafficBarsChart(rows) {
 
     const maxVal = Math.max(...rows.map(r => r.total_bytes || 0), 1);
     const totalBars = rows.length;
+    const labelStep = totalBars > 12 ? Math.ceil(totalBars / 8) : 1;
 
     container.innerHTML = rows.map((r, idx) => {
         const total = r.total_bytes || 0;
@@ -225,11 +226,12 @@ export function renderTrafficBarsChart(rows) {
         const rx = r.rx_bytes || 0;
 
         const stackHeightPct = total > 0 ? Math.min(100, Math.max(4, Math.round((total / maxVal) * 100))) : 2;
-        const txPct = total > 0 ? Math.round((tx / total) * 100) : 50;
-        const rxPct = 100 - txPct;
+        const txPct = total > 0 ? Math.round((tx / total) * 100) : 0;
+        const rxPct = total > 0 ? (100 - txPct) : 0;
 
         const { shortLabel: label, fullLabel: fullTime } = formatTrafficBucket(r, currentTrafficPeriod);
         const isPeak = total === maxVal && total > 0;
+        const showLabel = (idx === 0) || (idx === totalBars - 1) || (idx % labelStep === 0 && (totalBars - 1 - idx) >= Math.ceil(labelStep / 2));
 
         let posClass = "pos-center";
         if (idx < 3) posClass = "pos-left";
@@ -238,11 +240,11 @@ export function renderTrafficBarsChart(rows) {
         return `
             <div class="traffic-bar-col ${posClass}">
                 <div class="traffic-tooltip">
-                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; border-bottom:1px solid rgba(255,255,255,0.1); padding-bottom:3px; margin-bottom:2px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; border-bottom:1px solid var(--line); padding-bottom:3px; margin-bottom:2px;">
                         <strong style="color:var(--text-primary); font-size:0.75rem;">${escapeHtml(fullTime)}</strong>
                         ${isPeak ? `<span style="font-size:0.6rem; font-weight:800; background:rgba(251,191,36,0.18); color:var(--accent-amber); border:1px solid rgba(251,191,36,0.4); padding:1px 4px; border-radius:4px;">PEAK</span>` : ""}
                     </div>
-                    <div style="font-weight:700; color:#fff;">Total: <span style="color:var(--accent-cyan); font-weight:800;">${formatBytes(total)}</span></div>
+                    <div style="font-weight:700; color:var(--text-primary);">Total: <span style="color:var(--accent-cyan); font-weight:800;">${formatBytes(total)}</span></div>
                     <div style="display:flex; flex-direction:column; gap:2px; font-size:0.68rem; margin-top:2px;">
                         <span style="color:var(--accent-cyan); display:inline-flex; align-items:center; gap:4px;"><span style="width:6px;height:6px;border-radius:1px;background:var(--accent-cyan);display:inline-block;"></span>↑ RX: <b>${formatBytes(rx)}</b> (${rxPct}%)</span>
                         <span style="color:var(--accent-mint); display:inline-flex; align-items:center; gap:4px;"><span style="width:6px;height:6px;border-radius:1px;background:var(--accent-mint);display:inline-block;"></span>↓ TX: <b>${formatBytes(tx)}</b> (${txPct}%)</span>
@@ -252,7 +254,7 @@ export function renderTrafficBarsChart(rows) {
                     <div class="traffic-bar-segment segment-tx" style="height:${txPct}%;"></div>
                     <div class="traffic-bar-segment segment-rx" style="height:${rxPct}%;"></div>
                 </div>
-                <span class="traffic-bar-label">${escapeHtml(label)}</span>
+                ${showLabel ? `<span class="traffic-bar-label">${escapeHtml(label)}</span>` : ""}
             </div>
         `;
     }).join("");

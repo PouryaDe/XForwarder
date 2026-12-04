@@ -8093,12 +8093,12 @@ input:-webkit-autofill:active {
 .dot-cyan { background: var(--accent-cyan); box-shadow: 0 0 6px rgba(56, 189, 248, 0.6); }
 
 .traffic-chart-canvas-wrap {
-    height: 180px;
+    height: 196px;
     width: 100%;
     position: relative;
     display: flex;
     align-items: flex-end;
-    padding: 10px 0 0 0;
+    padding: 12px 4px 0 4px;
 }
 
 .traffic-bars-container {
@@ -8108,13 +8108,14 @@ input:-webkit-autofill:active {
     align-items: flex-end;
     gap: 6px;
     justify-content: space-between;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    padding-bottom: 24px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 26px;
     position: relative;
 }
 
 .traffic-bar-col {
     flex: 1;
+    min-width: 0;
     height: 100%;
     display: flex;
     flex-direction: column;
@@ -8122,55 +8123,71 @@ input:-webkit-autofill:active {
     align-items: center;
     position: relative;
     cursor: pointer;
+    border-radius: 6px 6px 0 0;
+    transition: background 0.15s ease;
+}
+
+.traffic-bar-col:hover {
+    background: var(--accent-wash);
 }
 
 .traffic-bar-stack {
     width: 100%;
     max-width: 22px;
-    min-height: 3px;
+    min-height: 4px;
     display: flex;
     flex-direction: column-reverse;
     border-radius: 4px 4px 0 0;
     overflow: hidden;
-    transition: all 0.25s ease;
+    transition: filter 0.2s ease, box-shadow 0.2s ease;
+    background: var(--unlit);
 }
 
 .traffic-bar-col:hover .traffic-bar-stack {
-    filter: brightness(1.25);
+    filter: brightness(1.18);
+    box-shadow: 0 0 12px var(--accent-glow);
 }
 
-.bar-seg-tx {
-    background: var(--accent-mint);
+.bar-seg-tx,
+.traffic-bar-segment.segment-tx {
+    background: linear-gradient(180deg, var(--accent-mint) 0%, color-mix(in srgb, var(--accent-mint) 55%, #000) 100%);
     width: 100%;
 }
 
-.bar-seg-rx {
-    background: var(--accent-cyan);
+.bar-seg-rx,
+.traffic-bar-segment.segment-rx {
+    background: linear-gradient(180deg, var(--accent-cyan) 0%, color-mix(in srgb, var(--accent-cyan) 55%, #000) 100%);
     width: 100%;
 }
 
-.bar-col-label {
+.bar-col-label,
+.traffic-bar-label {
     position: absolute;
-    bottom: -22px;
-    font-size: 0.66rem;
+    bottom: -21px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 0.64rem;
     font-family: 'JetBrains Mono', monospace;
     color: var(--text-muted);
     white-space: nowrap;
+    pointer-events: none;
 }
 
 /* Tooltip for hover on bars */
 .traffic-tooltip {
     position: absolute;
-    bottom: 105%;
+    bottom: calc(100% + 6px);
     left: 50%;
     transform: translateX(-50%);
-    background: #0f141f;
-    border: 1px solid rgba(110, 231, 183, 0.35);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
-    border-radius: 8px;
-    padding: 6px 10px;
+    background: var(--glass);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-float);
+    border-radius: 10px;
+    padding: 7px 10px;
     font-size: 0.72rem;
-    color: #fff;
+    color: var(--ink);
     white-space: nowrap;
     pointer-events: none;
     z-index: 20;
@@ -8225,34 +8242,35 @@ input:-webkit-autofill:active {
 }
 
 .traffic-table-wrap {
-    max-height: 200px;
+    max-height: 220px;
     overflow-y: auto;
-    border: 1px solid var(--border-color);
+    border: 1px solid var(--line);
     border-radius: 10px;
-    background: rgba(0, 0, 0, 0.15);
+    background: var(--raise-2);
 }
 
 .traffic-table {
     width: 100%;
-    border-collapse: collapse;
+    border-collapse: separate;
+    border-spacing: 0;
     font-size: 0.78rem;
     text-align: left;
 }
 
 .traffic-table th {
-    background: rgba(255, 255, 255, 0.03);
+    background: var(--raise-3);
     color: var(--text-muted);
-    font-weight: 500;
-    padding: 8px 12px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    font-weight: 600;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
     position: sticky;
     top: 0;
-    z-index: 2;
+    z-index: 5;
 }
 
 .traffic-table td {
-    padding: 8px 12px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--edge);
     font-family: 'JetBrains Mono', monospace;
     font-size: 0.76rem;
 }
