@@ -524,6 +524,109 @@ class TestKernelTuner(unittest.TestCase):
         self.assertIn("root hard nofile 1048576", sh_text)
         self.assertIn("tail -c 1", sh_text)
 
+    def test_rps_sock_flow_mtu_probing_conflict_half_spoof_offload_and_mq_preserve(self):
+        """Verifies rps_sock_flow_entries emission, tcp_mtu_probing conflict detection, Half-Spoof tx-off guard, and mq+fq preservation."""
+        from core import firewall
+
+        with tempfile.TemporaryDirectory() as tmp:
+            meminfo, proc_sys = _seed_fake_proc(tmp, mem_kb=2048000, rp_all="0", rp_def="0")
+            # Seed rps_sock_flow_entries in simulated /proc/sys
+            rps_p = os.path.join(proc_sys, "net", "core", "rps_sock_flow_entries")
+            os.makedirs(os.path.dirname(rps_p), exist_ok=True)
+            with open(rps_p, "w", encoding="utf-8") as f:
+                f.write("0\n")
+
+            etc_dir = os.path.join(tmp, "etc")
+            sysctl_d = os.path.join(etc_dir, "sysctl.d")
+            os.makedirs(sysctl_d, exist_ok=True)
+            xfw_sysctl = os.path.join(sysctl_d, "99-xforwarder.conf")
+            dsr_sysctl = os.path.join(sysctl_d, "99-xforwarder-dsr.conf")
+            tcptun_dropin = os.path.join(sysctl_d, "99-xmanager-tcptun.conf")
+            with open(tcptun_dropin, "w", encoding="utf-8") as f:
+                f.write("net.ipv4.tcp_mtu_probing = 0\n")
+
+            st = get_kernel_tuning_status(
+                meminfo_path=meminfo,
+                proc_sys_root=proc_sys,
+                sysctl_conf_path=os.path.join(etc_dir, "sysctl.conf"),
+                sysctl_d_dir=sysctl_d,
+                xfw_sysctl_path=xfw_sysctl,
+                dsr_sysctl_path=dsr_sysctl,
+                modules_path=os.path.join(etc_dir, "modules"),
+            )
+            self.assertIn("conflicting_sysctl_dropin", [c["code"] for c in st["conflicts"]])
+            self.assertIn(tcptun_dropin, st["conflicting_files"])
+
+            ethtool_calls = []
+
+            def fake_run(cmd, **kwargs):
+                res = MagicMock()
+                res.returncode = 0
+                res.stderr = ""
+                bname = os.path.basename(cmd[0])
+                if bname == "ip":
+                    res.stdout = "default via 198.51.100.1 dev ens3\n"
+                elif bname == "ethtool" and "-k" in cmd:
+                    res.stdout = "tx-checksumming: off\ngeneric-receive-offload: on\n"
+                elif bname == "ethtool" and "-K" in cmd:
+                    ethtool_calls.append(cmd[1:])
+                    res.stdout = ""
+                else:
+                    res.stdout = ""
+                return res
+
+            with patch("core.kernel_tuner._find_system_bin", side_effect=lambda name, *_a: f"/usr/sbin/{name}"), \
+                 patch("core.kernel_tuner._detect_wan_iface", return_value="ens3"), \
+                 patch("core.kernel_tuner.ensure_fq_qdisc", return_value=True):
+                out = apply_kernel_tuning(
+                    reset_existing=True,
+                    meminfo_path=meminfo,
+                    proc_sys_root=proc_sys,
+                    sysctl_conf_path=os.path.join(etc_dir, "sysctl.conf"),
+                    sysctl_d_dir=sysctl_d,
+                    xfw_sysctl_path=xfw_sysctl,
+                    dsr_sysctl_path=dsr_sysctl,
+                    modules_path=os.path.join(etc_dir, "modules"),
+                    modules_load_dir=os.path.join(etc_dir, "modules-load.d"),
+                    haproxy_override_path=os.path.join(tmp, "haproxy-ov.conf"),
+                    backup_dir=os.path.join(tmp, "bak"),
+                    hashsize_param_path=os.path.join(tmp, "hashsize"),
+                    run_fn=fake_run,
+                )
+
+            self.assertTrue(out["ok"])
+            self.assertFalse(os.path.exists(tcptun_dropin))
+            with open(xfw_sysctl, "r", encoding="utf-8") as f:
+                xfw_txt = f.read()
+            self.assertIn("net.core.rps_sock_flow_entries = 32768", xfw_txt)
+            # Half-Spoof `tx-checksumming: off` must skip `tso on` while still running `gro off` and `gso on`
+            self.assertIn(["-K", "ens3", "gro", "off"], ethtool_calls)
+            self.assertIn(["-K", "ens3", "gso", "on"], ethtool_calls)
+            self.assertNotIn(["-K", "ens3", "tso", "on"], ethtool_calls)
+
+        # Verify ensure_fq_qdisc preserves existing mq + fq multi-queue root
+        tc_calls = []
+
+        def fake_tc_run(cmd, **kwargs):
+            tc_calls.append(cmd)
+            res = MagicMock()
+            res.returncode = 0
+            if "show" in cmd:
+                res.stdout = "qdisc mq 1: root\nqdisc fq 0: parent 1:1 limit 20000p flow_limit 1000p\n"
+            else:
+                res.stdout = ""
+            return res
+
+        with patch("core.firewall.sys.platform", "linux"), \
+             patch("core.firewall._find_tc_bin", return_value="/sbin/tc"), \
+             patch("core.firewall.os.path.isfile", return_value=False), \
+             patch("core.firewall.os.path.isdir", return_value=True), \
+             patch("core.firewall.os.listdir", return_value=["tx-0", "tx-1", "rx-0"]), \
+             patch("core.firewall.subprocess.run", side_effect=fake_tc_run):
+            self.assertTrue(firewall.ensure_fq_qdisc("ens3", flow_limit=1000))
+        self.assertEqual(len(tc_calls), 1)
+        self.assertIn("show", tc_calls[0])
+
 
 if __name__ == "__main__":
     unittest.main()

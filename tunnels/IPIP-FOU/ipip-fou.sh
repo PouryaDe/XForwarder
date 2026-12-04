@@ -538,6 +538,9 @@ install_prereqs() {
 persist_sysctl_tuning() {
     write_modules_load_conf
 
+    # Remove legacy 99-xmanager-* drop-ins which sorted after 99-xforwarder.conf and caused optimizer conflicts
+    rm -f /etc/sysctl.d/99-xmanager-tunnel.conf /etc/sysctl.d/99-xmanager-tcptun.conf 2>/dev/null || true
+
     local mem_kb mem_mb cores
     local MAX_BUF TCP_DEF_R TCP_DEF_W CT_MAX CT_HASH BACKLOG SOMAXCONN UDP_MEM
     local NETDEV_BUDGET NETDEV_BUDGET_USECS DEV_WEIGHT
@@ -552,41 +555,40 @@ persist_sysctl_tuning() {
     fi
 
     if [ "$mem_mb" -le 1024 ]; then
-        MAX_BUF=8388608
-        TCP_DEF_R=87380
-        TCP_DEF_W=65536
-        CT_MAX=262144
-        CT_HASH=65536
-        BACKLOG=16384
-        SOMAXCONN=32768
-        UDP_MEM="16384 32768 65536"
+        MAX_BUF=8388608; TCP_DEF_R=87380; TCP_DEF_W=65536; CT_MAX=262144; CT_HASH=65536; BACKLOG=16384; SOMAXCONN=32768; UDP_MEM="16384 32768 65536"
     elif [ "$mem_mb" -le 2048 ]; then
-        MAX_BUF=16777216
-        TCP_DEF_R=131072
-        TCP_DEF_W=131072
-        CT_MAX=524288
-        CT_HASH=131072
-        BACKLOG=32768
-        SOMAXCONN=65535
-        UDP_MEM="32768 65536 131072"
+        MAX_BUF=16777216; TCP_DEF_R=131072; TCP_DEF_W=131072; CT_MAX=524288; CT_HASH=131072; BACKLOG=32768; SOMAXCONN=65535; UDP_MEM="32768 65536 131072"
     elif [ "$mem_mb" -le 6144 ]; then
-        MAX_BUF=33554432
-        TCP_DEF_R=262144
-        TCP_DEF_W=131072
-        CT_MAX=1048576
-        CT_HASH=262144
-        BACKLOG=65536
-        SOMAXCONN=65535
-        UDP_MEM="65536 131072 262144"
+        MAX_BUF=33554432; TCP_DEF_R=262144; TCP_DEF_W=131072; CT_MAX=1048576; CT_HASH=262144; BACKLOG=65536; SOMAXCONN=65535; UDP_MEM="65536 131072 262144"
     else
-        MAX_BUF=67108864
-        TCP_DEF_R=262144
-        TCP_DEF_W=262144
-        CT_MAX=2097152
-        CT_HASH=524288
-        BACKLOG=100000
-        SOMAXCONN=100000
-        UDP_MEM="131072 262144 524288"
+        MAX_BUF=67108864; TCP_DEF_R=262144; TCP_DEF_W=262144; CT_MAX=2097152; CT_HASH=524288; BACKLOG=100000; SOMAXCONN=100000; UDP_MEM="131072 262144 524288"
+    fi
+
+    mkdir -p /etc/modprobe.d
+    cat > /etc/modprobe.d/99-xmanager-conntrack.conf << EOF
+options nf_conntrack hashsize=${CT_HASH}
+EOF
+
+    modprobe tcp_bbr 2>/dev/null || true
+    modprobe nf_conntrack 2>/dev/null || true
+    if [ -w /sys/module/nf_conntrack/parameters/hashsize ]; then
+        echo "${CT_HASH}" > /sys/module/nf_conntrack/parameters/hashsize 2>/dev/null || true
+    fi
+
+    # Prefer XForwarder Kernel Optimizer when present to keep /etc/sysctl.d/99-xforwarder.conf authoritative
+    if [ -f /opt/xforwarder/core/kernel_tuner.py ] && command -v python3 &>/dev/null; then
+        rm -f /etc/sysctl.d/90-xmanager-tunnel.conf 2>/dev/null || true
+        if PYTHONPATH=/opt/xforwarder python3 /opt/xforwarder/core/kernel_tuner.py --apply >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+
+    if [ -f /etc/sysctl.d/99-xforwarder.conf ]; then
+        rm -f /etc/sysctl.d/90-xmanager-tunnel.conf 2>/dev/null || true
+        sysctl -e --system >/dev/null 2>&1 || true
+        sysctl -e -p /etc/sysctl.d/99-xforwarder.conf >/dev/null 2>&1 || true
+        [ -f /etc/sysctl.d/99-xforwarder-dsr.conf ] && sysctl -e -p /etc/sysctl.d/99-xforwarder-dsr.conf >/dev/null 2>&1 || true
+        return 0
     fi
 
     if [ "$cores" -le 1 ]; then
@@ -599,7 +601,8 @@ persist_sysctl_tuning() {
         DEV_WEIGHT=128
     fi
 
-    cat > /etc/sysctl.d/99-xmanager-tunnel.conf << EOF
+    # Standalone host (no XForwarder): use 90- prefix so XForwarder 99-xforwarder.conf wins if installed later
+    cat > /etc/sysctl.d/90-xmanager-tunnel.conf << EOF
 # XManager High-Speed Kernel & Network Tuning (RAM: ${mem_mb}MB, CPU: ${cores} cores)
 net.ipv4.ip_forward = 1
 net.ipv4.conf.all.rp_filter = 0
@@ -667,17 +670,7 @@ net.netfilter.nf_conntrack_udp_timeout = 15
 net.netfilter.nf_conntrack_udp_timeout_stream = 45
 EOF
 
-    mkdir -p /etc/modprobe.d
-    cat > /etc/modprobe.d/99-xmanager-conntrack.conf << EOF
-options nf_conntrack hashsize=${CT_HASH}
-EOF
-
-    modprobe tcp_bbr 2>/dev/null || true
-    modprobe nf_conntrack 2>/dev/null || true
-    sysctl -e -p /etc/sysctl.d/99-xmanager-tunnel.conf >/dev/null 2>&1 || true
-    if [ -w /sys/module/nf_conntrack/parameters/hashsize ]; then
-        echo "${CT_HASH}" > /sys/module/nf_conntrack/parameters/hashsize 2>/dev/null || true
-    fi
+    sysctl -e -p /etc/sysctl.d/90-xmanager-tunnel.conf >/dev/null 2>&1 || true
 }
 
 # ─── Generate IPIP-UP Script ─────────────────────────────────────
@@ -718,7 +711,14 @@ modprobe tcp_bbr 2>/dev/null || true
 modprobe nf_conntrack 2>/dev/null || true
 modprobe ipip 2>/dev/null || true
 modprobe tunnel4 2>/dev/null || true
-sysctl -e -p /etc/sysctl.d/99-xmanager-tunnel.conf >/dev/null 2>&1 || true
+if [ -f /etc/sysctl.d/99-xforwarder.conf ]; then
+    sysctl -e -p /etc/sysctl.d/99-xforwarder.conf >/dev/null 2>&1 || true
+    [ -f /etc/sysctl.d/99-xforwarder-dsr.conf ] && sysctl -e -p /etc/sysctl.d/99-xforwarder-dsr.conf >/dev/null 2>&1 || true
+elif [ -f /etc/sysctl.d/90-xmanager-tunnel.conf ]; then
+    sysctl -e -p /etc/sysctl.d/90-xmanager-tunnel.conf >/dev/null 2>&1 || true
+elif [ -f /etc/sysctl.d/99-xmanager-tunnel.conf ]; then
+    sysctl -e -p /etc/sysctl.d/99-xmanager-tunnel.conf >/dev/null 2>&1 || true
+fi
 
 # Disable rp_filter on WAN (converts dots to slashes for VLAN sub-interfaces)
 SYSCTL_WAN="${IF_WAN//./\/}"
@@ -802,8 +802,12 @@ if [ -n "${RING_INFO}" ]; then
 fi
 ip link set dev "${IF_WAN}" txqueuelen 10000 2>/dev/null || true
 
-# Keep WAN GRO/GSO/TSO enabled for high-PPS forwarding efficiency; disable UDP tunnel segmentation only
-ethtool -K "${IF_WAN}" tso on gso on gro on 2>/dev/null || true
+# Keep WAN GRO disabled for tunnel MTU/GSO stability; avoid `tso on` when Half-Spoof has set `tx off`
+ethtool -K "${IF_WAN}" gro off 2>/dev/null || true
+ethtool -K "${IF_WAN}" gso on 2>/dev/null || true
+if ! ethtool -k "${IF_WAN}" 2>/dev/null | grep -qE '^[[:space:]]*tx-checksumming:[[:space:]]*off\b'; then
+    ethtool -K "${IF_WAN}" tso on 2>/dev/null || true
+fi
 ethtool -K "${IF_WAN}" tx-udp_tnl-segmentation off tx-udp_tnl-csum-segmentation off 2>/dev/null || true
 
 # Qdisc: Multi-queue aware FQ (mq + per-queue fq on multi-TX NICs; lockless noqueue on virtual tunnel)
@@ -1459,7 +1463,7 @@ setup_ipip_server() {
     fi
 
     persist_sysctl_tuning
-    msg_ok "Persistent network tuning applied: /etc/sysctl.d/99-xmanager-tunnel.conf"
+    msg_ok "Persistent network tuning synced (XForwarder / 90-xmanager-tunnel.conf)"
 
     generate_ipip_up "${up_script}"
     msg_ok "Up script created: ${up_script}"
@@ -2586,8 +2590,12 @@ apply_live_nic_tuning() {
         ethtool -K "${tun_if}" tso off gso off gro off 2>/dev/null || true
     fi
 
-    # 3. WAN hardware offloads (keep TSO/GSO/GRO enabled; disable UDP tunnel segmentation only)
-    ethtool -K "${if_wan}" tso on gso on gro on 2>/dev/null || true
+    # 3. WAN hardware offloads (disable GRO + UDP tunnel segmentation; preserve Half-Spoof `tx off`)
+    ethtool -K "${if_wan}" gro off 2>/dev/null || true
+    ethtool -K "${if_wan}" gso on 2>/dev/null || true
+    if ! ethtool -k "${if_wan}" 2>/dev/null | grep -qE '^[[:space:]]*tx-checksumming:[[:space:]]*off\b'; then
+        ethtool -K "${if_wan}" tso on 2>/dev/null || true
+    fi
     ethtool -K "${if_wan}" tx-udp_tnl-segmentation off tx-udp_tnl-csum-segmentation off 2>/dev/null || true
 
     # 4. Multi-queue FQ on WAN + lockless noqueue on virtual tunnel
@@ -2816,7 +2824,7 @@ do_optimize_tunnels() {
         fi
     done
 
-    msg_ok "Updated /etc/sysctl.d/99-xmanager-tunnel.conf, /etc/modprobe.d/99-xmanager-conntrack.conf & /etc/modules-load.d/99-xmanager-ipip.conf"
+    msg_ok "Updated sysctl tuning, /etc/modprobe.d/99-xmanager-conntrack.conf & /etc/modules-load.d/99-xmanager-ipip.conf"
     [ "$backup_created" -eq 1 ] && msg_info "Backups saved in: ${backup_dir}"
 
     if [ ${#throttled_port_tunnels[@]} -gt 0 ]; then

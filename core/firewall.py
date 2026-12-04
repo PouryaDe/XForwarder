@@ -75,6 +75,26 @@ def ensure_fq_qdisc(wan_iface: str, flow_limit: int = 1000) -> bool:
     if not tc_bin:
         return False
     try:
+        # Preserve existing multi-queue (mq + per-queue fq) setups configured by GRE/IPIP managers
+        queues_dir = f"/sys/class/net/{clean_iface}/queues"
+        tx_q_count = 0
+        try:
+            if os.path.isdir(queues_dir):
+                tx_q_count = sum(1 for n in os.listdir(queues_dir) if n.startswith("tx-"))
+        except Exception:
+            tx_q_count = 0
+        if tx_q_count > 1:
+            q_show = subprocess.run(
+                [tc_bin, "qdisc", "show", "dev", clean_iface],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+            q_out = q_show.stdout or ""
+            if "qdisc mq " in q_out and "qdisc fq " in q_out:
+                return True
         res = subprocess.run(
             [tc_bin, "qdisc", "replace", "dev", clean_iface, "root", "fq", "flow_limit", str(safe_limit)],
             stdout=subprocess.DEVNULL,

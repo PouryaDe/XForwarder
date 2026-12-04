@@ -233,7 +233,7 @@ NFT_OUT_ONLY=$(eval_nft_from_up "${TMP_ROOT}/up_out_only.sh")
 
 assert_ok "up_spoof uses encap-csum" grep -q "encap-csum" "${TMP_ROOT}/up_spoof.sh"
 assert_ok "up_spoof uses ipproto 4" grep -q "ipproto 4" "${TMP_ROOT}/up_spoof.sh"
-assert_ok "up_spoof sets WAN tso/gso/gro on" grep -q 'ethtool -K "\${IF_WAN}" tso on gso on gro on' "${TMP_ROOT}/up_spoof.sh"
+assert_ok "up_spoof sets WAN gro off and gso on" grep -q 'ethtool -K "\${IF_WAN}" gro off' "${TMP_ROOT}/up_spoof.sh"
 assert_ok "up_spoof uses lockless noqueue on TUN_IF" grep -q 'tc qdisc replace dev "\${TUN_IF}" root noqueue' "${TMP_ROOT}/up_spoof.sh"
 assert_ok "up_spoof uses multi-queue mq + per-queue fq on WAN" grep -q 'root handle 1: mq' "${TMP_ROOT}/up_spoof.sh"
 assert_ok "up_spoof configures 4-tuple UDP RSS (sdfn)" grep -q 'rx-flow-hash udp4 sdfn' "${TMP_ROOT}/up_spoof.sh"

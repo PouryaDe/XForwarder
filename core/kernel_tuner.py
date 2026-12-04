@@ -59,6 +59,10 @@ _MANAGED_CONFLICT_KEYS = (
     "net.netfilter.nf_conntrack_buckets",
     "net.core.rmem_max",
     "net.core.wmem_max",
+    "net.ipv4.tcp_rmem",
+    "net.ipv4.tcp_wmem",
+    "net.ipv4.tcp_mtu_probing",
+    "net.core.rps_sock_flow_entries",
     "vm.min_free_kbytes",
 )
 
@@ -637,6 +641,7 @@ def _render_xforwarder_sysctl(
         ("net.core.netdev_budget", 1200),
         ("net.core.netdev_budget_usecs", 8000),
         ("net.core.dev_weight", 128),
+        ("net.core.rps_sock_flow_entries", 32768),
     ):
         if _proc_sysctl_exists(k, proc_sys_root):
             napi_lines.append(f"{k} = {v}")
@@ -839,10 +844,23 @@ def apply_kernel_tuning(
     if wan_iface:
         ethtool_bin = _find_system_bin("ethtool", ("/sbin", "/usr/sbin", "/bin", "/usr/bin"))
         if ethtool_bin:
-            for offload_args in (
-                ["-K", wan_iface, "tso", "on", "gso", "on", "gro", "off"],
+            # Check tx-checksumming first: Half-Spoof disables TX checksum offload (`tx off`),
+            # and running `tso on` in a combined call can either fail `gro off` or re-enable `tx on`.
+            tx_off = False
+            try:
+                k_res = runner([ethtool_bin, "-k", wan_iface], capture_output=True, text=True, timeout=2.0, check=False)
+                if k_res.returncode == 0 and re.search(r"^\s*tx-checksumming:\s*off\b", k_res.stdout or "", re.M):
+                    tx_off = True
+            except Exception:
+                pass
+            offload_cmds = [
+                ["-K", wan_iface, "gro", "off"],
+                ["-K", wan_iface, "gso", "on"],
                 ["-K", wan_iface, "tx-udp_tnl-segmentation", "off", "tx-udp_tnl-csum-segmentation", "off"],
-            ):
+            ]
+            if not tx_off:
+                offload_cmds.append(["-K", wan_iface, "tso", "on"])
+            for offload_args in offload_cmds:
                 try:
                     runner([ethtool_bin] + offload_args, capture_output=True, text=True, timeout=2.0, check=False)
                 except Exception:

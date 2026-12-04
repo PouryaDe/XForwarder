@@ -923,6 +923,8 @@ export function pollDashboardReconnection() {
     }, 1500);
 }
 
+let _kernelOptResetTouched = false;
+
 /**
  * Renders live kernel tuning telemetry and conflict alerts inside #cardKernelOptimizer.
  */
@@ -934,6 +936,7 @@ function renderKernelOptimizerState(data) {
     const ctEl = document.getElementById("kernelOptConntrack");
     const conflictsEl = document.getElementById("kernelOptConflicts");
     const resetRow = document.querySelector(".kernel-opt-reset-row");
+    const chkReset = document.getElementById("chkKernelOptReset");
     if (!data || typeof data !== "object") return;
 
     const prof = data.profile || {};
@@ -986,6 +989,12 @@ function renderKernelOptimizerState(data) {
     if (resetRow) {
         resetRow.classList.toggle("has-warning", conflicts.length > 0);
     }
+    if (chkReset && !_kernelOptResetTouched) {
+        const hasDropinConflict = conflicts.some(c =>
+            c && (c.code === "conflicting_sysctl_dropin" || c.code === "legacy_sysctl_conf")
+        );
+        chkReset.checked = hasDropinConflict;
+    }
 }
 
 export async function refreshKernelOptimizerStatus() {
@@ -1003,6 +1012,12 @@ export function initKernelOptimizer(fetchStatusCallback) {
     const btnApply = document.getElementById("btnApplyKernelOpt");
     const chkReset = document.getElementById("chkKernelOptReset");
     const resultEl = document.getElementById("kernelOptResult");
+
+    if (chkReset) {
+        chkReset.addEventListener("change", () => {
+            _kernelOptResetTouched = true;
+        });
+    }
 
     if (btnRefresh) {
         btnRefresh.addEventListener("click", async () => {
@@ -1040,8 +1055,12 @@ export function initKernelOptimizer(fetchStatusCallback) {
                 if (!res.ok || !data.ok) {
                     throw new Error(data.error || `HTTP ${res.status}`);
                 }
-                if (data.status) renderKernelOptimizerState(data.status);
-                if (chkReset) chkReset.checked = false;
+                if (data.status) {
+                    _kernelOptResetTouched = false;
+                    renderKernelOptimizerState(data.status);
+                } else if (chkReset) {
+                    chkReset.checked = false;
+                }
                 if (resultEl) {
                     const bakDir = data.reset && data.reset.backup_dir ? ` · Backup: <code class="font-mono">${escapeHtml(data.reset.backup_dir)}</code>` : "";
                     resultEl.innerHTML = `<strong>OK:</strong> ${escapeHtml(data.message || "Kernel optimization applied")}${bakDir}`;

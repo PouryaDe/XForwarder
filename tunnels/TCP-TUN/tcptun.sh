@@ -163,12 +163,31 @@ apply_kernel_tuning() {
             done
         fi
     done
-    cat <<EOF >/etc/sysctl.d/99-xmanager-tcptun.conf
+    # Remove legacy 99-xmanager-tcptun.conf which sorted after 99-xforwarder.conf and caused optimizer conflicts
+    rm -f /etc/sysctl.d/99-xmanager-tcptun.conf 2>/dev/null || true
+    if [ -f /opt/xforwarder/core/kernel_tuner.py ] && command -v python3 &>/dev/null; then
+        rm -f /etc/sysctl.d/90-xmanager-tcptun.conf 2>/dev/null || true
+        if PYTHONPATH=/opt/xforwarder python3 /opt/xforwarder/core/kernel_tuner.py --apply >/dev/null 2>&1; then
+            msg_ok "Kernel tuning synced with XForwarder (/etc/sysctl.d/99-xforwarder.conf)."
+            return 0
+        fi
+    fi
+    if [ -f /etc/sysctl.d/99-xforwarder.conf ]; then
+        rm -f /etc/sysctl.d/90-xmanager-tcptun.conf 2>/dev/null || true
+        sysctl -e --system >/dev/null 2>&1 || true
+        sysctl -e -p /etc/sysctl.d/99-xforwarder.conf >/dev/null 2>&1 || true
+        [ -f /etc/sysctl.d/99-xforwarder-dsr.conf ] && sysctl -e -p /etc/sysctl.d/99-xforwarder-dsr.conf >/dev/null 2>&1 || true
+        msg_ok "Kernel tuning synced with XForwarder (/etc/sysctl.d/99-xforwarder.conf)."
+        return 0
+    fi
+    # Standalone host (without XForwarder panel): use 90- prefix so XForwarder 99-xforwarder.conf wins if installed later
+    cat <<EOF >/etc/sysctl.d/90-xmanager-tcptun.conf
 net.ipv4.ip_forward = 1
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 net.ipv4.tcp_thin_linear_timeouts = 1
-net.ipv4.tcp_mtu_probing = 0
+net.ipv4.tcp_mtu_probing = 1
+net.ipv4.tcp_base_mss = 1024
 net.ipv4.conf.all.rp_filter = 0
 net.ipv4.conf.default.rp_filter = 0
 net.core.rps_sock_flow_entries = 32768

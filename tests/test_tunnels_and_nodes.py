@@ -1030,7 +1030,7 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
             "sanitize_watchdog_gro",
             "configure_rps_for_iface",
             "99-xfwd-rps.rules",
-            "kernel_tuner.py --apply --reset",
+            "kernel_tuner.py --apply",
             "_ping_loss_pct",
             "diagnose_esp_health",
             "XFWD_DIAG:",
@@ -2951,6 +2951,26 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         self.assertIn('ip link set dev "$_tdev" txqueuelen 5000', tuning_block)
         self.assertIn('ethtool -K "$_tdev" tso off gso off gro off', tuning_block)
         self.assertIn('[ -z "$_cur" ] && [ -w "${_q}/rps_cpus" ]', tuning_block)
+
+        # All 4 tunnel scripts must avoid writing 99-xmanager-*.conf and delegate to XForwarder kernel_tuner.py
+        for rel_path in (
+            ("tunnels", "TCP-TUN", "tcptun.sh"),
+            ("tunnels", "GRE-FOU", "fou.sh"),
+            ("tunnels", "IPIP-FOU", "ipip-fou.sh"),
+            ("tunnels", "ESP-Direct", "esp-tunnel.sh"),
+        ):
+            txt = (repo.joinpath(*rel_path)).read_text(encoding="utf-8")
+            self.assertNotIn("> /etc/sysctl.d/99-xmanager-", txt, f"{rel_path} must not write 99-xmanager-*")
+            self.assertNotIn(">/etc/sysctl.d/99-xmanager-", txt, f"{rel_path} must not write 99-xmanager-*")
+            self.assertIn("kernel_tuner.py --apply", txt, f"{rel_path} must delegate to kernel_tuner.py --apply")
+            self.assertIn("99-xforwarder.conf", txt, f"{rel_path} must respect 99-xforwarder.conf")
+            self.assertIn("90-xmanager-", txt, f"{rel_path} must use 90- prefix on standalone hosts")
+
+        for rel_path in (("tunnels", "GRE-FOU", "fou.sh"), ("tunnels", "IPIP-FOU", "ipip-fou.sh")):
+            txt = (repo.joinpath(*rel_path)).read_text(encoding="utf-8")
+            self.assertNotIn("tso on gso on gro on", txt, f"{rel_path} must enforce gro off, not gro on")
+            self.assertIn('ethtool -K "${IF_WAN}" gro off', txt)
+            self.assertIn("tx-checksumming:", txt)
 
         plain_up = _render_up("client", 0, 0, "eth0", "79.175.189.52", "206.71.158.29", "79.175.189.52", "206.71.158.29")
         self.assertIn('if [ "0" -eq 1 ] || [ "0" -eq 1 ]; then', plain_up)

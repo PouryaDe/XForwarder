@@ -424,10 +424,12 @@ configure_rps_for_iface() {
     fi
 
     if [ "$is_wan" = "1" ]; then
-        if [ -d /etc/sysctl.d ]; then
+        if [ -d /etc/sysctl.d ] && [ ! -f /etc/sysctl.d/99-xforwarder.conf ]; then
             cat > /etc/sysctl.d/99-xfwd-rps.conf <<'SYSCTLRPS'
 net.core.rps_sock_flow_entries = 32768
 SYSCTLRPS
+        elif [ -f /etc/sysctl.d/99-xforwarder.conf ] && grep -q "rps_sock_flow_entries" /etc/sysctl.d/99-xforwarder.conf 2>/dev/null; then
+            rm -f /etc/sysctl.d/99-xfwd-rps.conf 2>/dev/null || true
         fi
         if [ -d /etc/udev/rules.d ]; then
             cat > /etc/udev/rules.d/99-xfwd-rps.rules <<UDEVRPS
@@ -439,13 +441,13 @@ UDEVRPS
 }
 
 persist_sysctl_tuning() {
-    # Remove legacy 99-xmanager-tunnel.conf which sorted after 99-xforwarder.conf and downgraded buffers
-    rm -f /etc/sysctl.d/99-xmanager-tunnel.conf 2>/dev/null || true
+    # Remove legacy 99-xmanager-* files which sorted after 99-xforwarder.conf and caused optimizer conflicts
+    rm -f /etc/sysctl.d/99-xmanager-tunnel.conf /etc/sysctl.d/99-xmanager-tcptun.conf 2>/dev/null || true
 
-    # Prefer XForwarder Kernel Optimizer (--apply --reset) when available to clear /etc/sysctl.conf conflicts
+    # Prefer XForwarder Kernel Optimizer (--apply) when available without wiping user custom drop-ins
     if [ -f /opt/xforwarder/core/kernel_tuner.py ] && command -v python3 &>/dev/null; then
         rm -f /etc/sysctl.d/90-xmanager-tunnel.conf 2>/dev/null || true
-        if PYTHONPATH=/opt/xforwarder python3 /opt/xforwarder/core/kernel_tuner.py --apply --reset &>/dev/null; then
+        if PYTHONPATH=/opt/xforwarder python3 /opt/xforwarder/core/kernel_tuner.py --apply &>/dev/null; then
             return 0
         fi
     fi
@@ -513,7 +515,11 @@ apply_live_nic_tuning() {
         tc qdisc replace dev "${if_wan}" root fq flow_limit 1000 2>/dev/null || tc qdisc replace dev "${if_wan}" root fq 2>/dev/null || true
     fi
     if command -v ethtool &>/dev/null && ip link show "${if_wan}" &>/dev/null; then
-        ethtool -K "${if_wan}" tso on gso on gro off &>/dev/null || true
+        ethtool -K "${if_wan}" gro off &>/dev/null || true
+        ethtool -K "${if_wan}" gso on &>/dev/null || true
+        if ! ethtool -k "${if_wan}" 2>/dev/null | grep -qE '^[[:space:]]*tx-checksumming:[[:space:]]*off\b'; then
+            ethtool -K "${if_wan}" tso on &>/dev/null || true
+        fi
         ethtool -K "${if_wan}" tx-udp_tnl-segmentation off tx-udp_tnl-csum-segmentation off &>/dev/null || true
     fi
     # Ensure existing virtual espN interfaces also have TSO/GSO/GRO disabled, RPS enabled, and qlen 5000
