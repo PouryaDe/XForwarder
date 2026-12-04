@@ -927,36 +927,37 @@ def get_metrics_history(
             bucket_rows = {int(b["bucket_ts"]): b for b in cursor.fetchall()}
             timeline = []
             if bucket_rows:
-                first_b = min(bucket_rows.keys())
-                last_b = max(bucket_rows.keys())
-                # Cap gap-fill span to the requested window (max 144 slots)
+                sorted_keys = sorted(bucket_rows.keys())
                 max_slots = 144
-                step_count = int((last_b - first_b) // bucket_sec) + 1
-                if step_count <= max_slots:
-                    bucket_iter = range(first_b, last_b + bucket_sec, bucket_sec)
-                else:
-                    bucket_iter = sorted(bucket_rows.keys())
 
-                for b_ts in bucket_iter:
-                    b = bucket_rows.get(b_ts)
-                    if not b:
-                        timeline.append({
-                            "timestamp": b_ts,
-                            "time_str": time.strftime("%H:%M" if time_range_hours <= 24 else "%m-%d %H:%M", time.localtime(b_ts)),
-                            "date_str": time.strftime("%Y-%m-%d", time.localtime(b_ts)),
-                            "probe_count": 0,
-                            "disrupted_count": 0,
-                            "degraded_count": 0,
-                            "affected_targets": 0,
-                            "total_targets": 0,
-                            "is_disrupted": False,
-                            "status": "empty",
-                            "avg_latency_ms": None,
-                            "avg_loss_pct": 0.0,
-                            "peak_loss_pct": 0.0,
-                        })
-                        continue
+                def _append_empty_slot(ts_val: int) -> None:
+                    timeline.append({
+                        "timestamp": ts_val,
+                        "time_str": time.strftime("%H:%M" if time_range_hours <= 24 else "%m-%d %H:%M", time.localtime(ts_val)),
+                        "date_str": time.strftime("%Y-%m-%d", time.localtime(ts_val)),
+                        "probe_count": 0,
+                        "disrupted_count": 0,
+                        "degraded_count": 0,
+                        "affected_targets": 0,
+                        "total_targets": 0,
+                        "is_disrupted": False,
+                        "status": "empty",
+                        "avg_latency_ms": None,
+                        "avg_loss_pct": 0.0,
+                        "peak_loss_pct": 0.0,
+                    })
 
+                for idx, b_ts in enumerate(sorted_keys):
+                    # Only insert empty gap slots for real downtime (> 2x bucket_sec), not 15m+probe-duration drift
+                    if idx > 0 and len(timeline) < max_slots:
+                        prev_ts = sorted_keys[idx - 1]
+                        if (b_ts - prev_ts) > (2 * bucket_sec):
+                            gap_ts = prev_ts + bucket_sec
+                            while gap_ts < b_ts and len(timeline) < max_slots:
+                                _append_empty_slot(gap_ts)
+                                gap_ts += bucket_sec
+
+                    b = bucket_rows[b_ts]
                     avg_b_loss = round(b["avg_loss"] or 0.0, 1)
                     peak_b_loss = round(b["peak_loss"] or 0.0, 1)
                     # In All-Targets view, use average loss across targets so 1 dead target doesn't paint everything red

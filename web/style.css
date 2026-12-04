@@ -7103,10 +7103,68 @@ input:-webkit-autofill:active {
     border: 1px solid var(--border-color);
 }
 
+.metrics-header-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.metrics-header-controls .form-control,
+#metricsTargetSelect {
+    height: 34px !important;
+    min-height: 34px !important;
+    border-radius: 9999px !important;
+    padding: 0 14px !important;
+    font-size: 0.78rem !important;
+    line-height: 32px !important;
+}
+
+.metrics-header-controls .btn,
+.metrics-header-controls .metrics-range-tabs {
+    height: 34px !important;
+    min-height: 34px !important;
+    border-radius: 9999px !important;
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+}
+
+.metrics-header-controls .metrics-range-tabs {
+    padding: 2px;
+}
+
+.metrics-header-controls .btn-range-tab {
+    height: 28px;
+    line-height: 28px;
+    padding: 0 11px;
+    border-radius: 9999px;
+    font-size: 0.76rem;
+}
+
+#btnMetricsActiveOnly {
+    padding: 0 13px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-color);
+}
+
 #btnMetricsActiveOnly.active {
-    border-color: var(--accent-mint);
-    color: var(--accent-mint);
-    background: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.55) !important;
+    color: #10b981 !important;
+    background: rgba(16, 185, 129, 0.1) !important;
+}
+
+[data-theme="light"] #btnMetricsActiveOnly {
+    background: rgba(20, 25, 45, 0.03);
+}
+
+[data-theme="light"] #btnMetricsActiveOnly.active {
+    color: #059669 !important;
+    border-color: rgba(5, 150, 105, 0.45) !important;
+    background: rgba(16, 185, 129, 0.12) !important;
 }
 
 .metrics-interface-grid {
@@ -7194,10 +7252,15 @@ input:-webkit-autofill:active {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    font-size: 0.73rem;
+    font-size: 0.72rem;
     color: var(--text-muted);
     width: 100%;
+    white-space: nowrap;
     direction: ltr !important;
+}
+
+.iface-health-metrics span {
+    white-space: nowrap;
 }
 
 .iface-mini-sparkline {
