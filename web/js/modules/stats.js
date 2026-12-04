@@ -715,6 +715,43 @@ function _findTunnelFallbackLoss(probeIpKey) {
     return disabledFallback;
 }
 
+/** Checks whether a rule destination uses a given tunnel interface or tunnel IP(s). */
+function _destMatchesTunnel(dst, tName, tunIps) {
+    if (!dst || dst.enabled === false) return false;
+    if (tName && (dst.tunnel_iface === tName || dst.ingress_iface === tName)) return true;
+    const target = String(dst.target || "").trim();
+    if (target && tunIps.has(target)) return true;
+    if (dst.lb_enabled && Array.isArray(dst.lb_targets)) {
+        return dst.lb_targets.some(lb => lb && lb.enabled !== false && tunIps.has(String(lb.target || "").trim()));
+    }
+    return false;
+}
+
+/** Computes active and total configured forwarding rules/ports bound to a tunnel interface. */
+export function getTunnelPortUsage(tun, rules = currentRules) {
+    const tName = String((tun && tun.name) || "").trim();
+    const tunIps = new Set();
+    const localIp = String((tun && tun.ip) || "").split("/")[0].trim();
+    const peerIp = String((tun && tun.peer_ip) || "").split("/")[0].trim();
+    if (localIp && localIp !== "-") tunIps.add(localIp);
+    if (peerIp && peerIp !== "-") tunIps.add(peerIp);
+
+    const activePorts = [];
+    const configuredPorts = [];
+    for (const rule of (Array.isArray(rules) ? rules : [])) {
+        const dests = Array.isArray(rule && rule.destinations) ? rule.destinations : [];
+        if (dests.length === 0) continue;
+        const activePrio = Number(rule.active_priority || 1);
+        const activeMatch = dests.some(d => Number(d && d.priority) === activePrio && _destMatchesTunnel(d, tName, tunIps));
+        const anyMatch = activeMatch || dests.some(d => _destMatchesTunnel(d, tName, tunIps));
+        if (!anyMatch) continue;
+        const portLabel = rule.port_range ? String(rule.port_range) : (rule.excluded_ports && rule.excluded_ports.length ? "*" : String(rule.port || ""));
+        if (activeMatch) activePorts.push(portLabel);
+        configuredPorts.push(portLabel);
+    }
+    return { activeCount: activePorts.length, totalCount: configuredPorts.length, activePorts, configuredPorts };
+}
+
 function _renderTunnelLossBadge(t, isUp, useRecent = false) {
     if (!isUp) return "";
     const probeIpKey = String(t.target_to_ping || t.peer_ip || "").split("/")[0].trim().replace(/^\[|\]$/g, "").toLowerCase();
@@ -867,6 +904,18 @@ export function renderNetworkTopology(network) {
                     ? `<button type="button" class="btn-tunnel-traffic btn-tunnel-test is-testing" disabled title="${escapeHtml(testBtnTitle)}"><span class="btn-spinner" style="width:10px;height:10px;display:inline-block;"></span><span>${escapeHtml(t("overview.tunnel_testing", {}, "Testing..."))}</span></button>`
                     : `<button type="button" class="btn-tunnel-traffic btn-tunnel-test" ${canTest ? `onclick="testTopologyTunnel(decodeURIComponent('${encodedTName}'), decodeURIComponent('${encodedTarget}'), this)"` : "disabled"} title="${escapeHtml(testBtnTitle)}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>${escapeHtml(t("overview.tunnel_test", {}, "Test"))}</span></button>`;
 
+                const portUsage = getTunnelPortUsage(effTun, currentRules);
+                const portCls = portUsage.activeCount > 0 ? "has-active" : (portUsage.totalCount > 0 ? "has-standby" : "");
+                const portText = portUsage.activeCount === portUsage.totalCount
+                    ? t("overview.tunnel_ports", { count: portUsage.activeCount }, `${portUsage.activeCount} ports`)
+                    : t("overview.tunnel_ports_split", { active: portUsage.activeCount, total: portUsage.totalCount }, `${portUsage.activeCount}/${portUsage.totalCount} ports`);
+                const tipList = (portUsage.activeCount > 0 ? portUsage.activePorts : portUsage.configuredPorts).slice(0, 12).join(", ");
+                const tipMore = (portUsage.activeCount > 0 ? portUsage.activePorts.length : portUsage.configuredPorts.length) > 12 ? ", ..." : "";
+                const portTitle = portUsage.totalCount === 0
+                    ? t("overview.tunnel_ports_none", {}, "No rules using this tunnel")
+                    : `${portUsage.activeCount > 0 ? "Active" : "Standby"}: ${tipList}${tipMore} (${portUsage.activeCount}/${portUsage.totalCount})`;
+                const portsBadgeHtml = `<span class="tunnel-ports-tag ${portCls}" title="${escapeHtml(portTitle)}">${escapeHtml(portText)}</span>`;
+
                 return `
                     <div class="tunnel-card ${isUp ? 'is-up' : 'is-down'}">
                         <div class="tunnel-card-top">
@@ -913,6 +962,7 @@ export function renderNetworkTopology(network) {
                                 ${tunnelLossBadge}
                             </div>
                             <div class="tunnel-footer-actions">
+                                ${portsBadgeHtml}
                                 ${testBtnHtml}
                                 <span class="tunnel-mtu-tag">MTU ${effTun.mtu || 1500}</span>
                             </div>
