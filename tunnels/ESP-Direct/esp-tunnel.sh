@@ -1019,30 +1019,32 @@ fi
 # output notrack avoids pre-existing conntrack tuples on charon's fixed port shadowing postrouting.
 PMAP_TABLE="xfwd_esp_pmap_\${TUNNEL_ID}"
 if command -v nft &>/dev/null; then
-    if [ "\${ENCAP_MODE}" = "yes" ] && [[ "\${CHARON_NAT_T:-}" =~ ^[0-9]+$ ]] && [[ "\${LOCAL_PORT:-}" =~ ^[0-9]+$ ]] && [[ "\${REMOTE_PORT:-}" =~ ^[0-9]+$ ]] && [[ "\${REMOTE_REAL:-}" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && [ "\${LOCAL_PORT}" != "\${CHARON_NAT_T}" ]; then
+    if [ "\${ENCAP_MODE}" = "yes" ] && [[ "\${CHARON_NAT_T:-}" =~ ^[0-9]+$ ]] && [[ "\${LOCAL_PORT:-}" =~ ^[0-9]+$ ]] && [[ "\${REMOTE_PORT:-}" =~ ^[0-9]+$ ]] && [[ "\${LOCAL_REAL:-}" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && [[ "\${REMOTE_REAL:-}" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && [ "\${LOCAL_PORT}" != "\${CHARON_NAT_T}" ]; then
         nft -f - <<PMAP
 table ip \${PMAP_TABLE}
 delete table ip \${PMAP_TABLE}
 table ip \${PMAP_TABLE} {
     chain prerouting {
         type filter hook prerouting priority -305; policy accept;
-        ip saddr \${REMOTE_REAL} udp sport \${REMOTE_PORT} udp dport \${LOCAL_PORT} udp checksum 0 notrack udp dport set \${CHARON_NAT_T} udp checksum set 0
-        ip saddr \${REMOTE_REAL} udp sport \${REMOTE_PORT} udp dport \${LOCAL_PORT} notrack udp dport set \${CHARON_NAT_T}
+        ip saddr \${REMOTE_REAL} ip daddr \${LOCAL_REAL} udp sport \${REMOTE_PORT} udp dport \${LOCAL_PORT} udp checksum 0 notrack udp dport set \${CHARON_NAT_T} udp checksum set 0
+        ip saddr \${REMOTE_REAL} ip daddr \${LOCAL_REAL} udp sport \${REMOTE_PORT} udp dport \${LOCAL_PORT} notrack udp dport set \${CHARON_NAT_T}
     }
     chain output {
         type filter hook output priority -305; policy accept;
-        ip daddr \${REMOTE_REAL} udp sport \${CHARON_NAT_T} udp dport \${REMOTE_PORT} notrack
+        ip saddr \${LOCAL_REAL} ip daddr \${REMOTE_REAL} udp sport \${CHARON_NAT_T} udp dport \${REMOTE_PORT} notrack
     }
     chain postrouting {
         type filter hook postrouting priority -145; policy accept;
-        ip daddr \${REMOTE_REAL} udp sport \${CHARON_NAT_T} udp dport \${REMOTE_PORT} udp checksum 0 udp sport set \${LOCAL_PORT} udp checksum set 0
-        ip daddr \${REMOTE_REAL} udp sport \${CHARON_NAT_T} udp dport \${REMOTE_PORT} udp sport set \${LOCAL_PORT}
+        ip saddr \${LOCAL_REAL} ip daddr \${REMOTE_REAL} udp sport \${CHARON_NAT_T} udp dport \${REMOTE_PORT} udp checksum 0 udp sport set \${LOCAL_PORT} udp checksum set 0
+        ip saddr \${LOCAL_REAL} ip daddr \${REMOTE_REAL} udp sport \${CHARON_NAT_T} udp dport \${REMOTE_PORT} udp sport set \${LOCAL_PORT}
     }
 }
 PMAP
         if command -v conntrack &>/dev/null; then
-            conntrack -D -s "\${REMOTE_REAL}" -p udp >/dev/null 2>&1 || true
-            conntrack -D -d "\${REMOTE_REAL}" -p udp >/dev/null 2>&1 || true
+            # Flush only the exact peer/local UDP port tuples so sibling tunnels on other IPs/ports stay untouched.
+            conntrack -D -s "\${REMOTE_REAL}" -p udp -d "\${LOCAL_REAL}" --dport "\${LOCAL_PORT}" >/dev/null 2>&1 || true
+            conntrack -D -s "\${REMOTE_REAL}" -p udp -d "\${LOCAL_REAL}" --dport "\${CHARON_NAT_T}" >/dev/null 2>&1 || true
+            conntrack -D -d "\${REMOTE_REAL}" -p udp -s "\${LOCAL_REAL}" --dport "\${REMOTE_PORT}" >/dev/null 2>&1 || true
         fi
     else
         nft delete table ip "\${PMAP_TABLE}" 2>/dev/null || true

@@ -3380,6 +3380,40 @@ class TestUdpRotateProtocol(unittest.TestCase):
         merged = tunnel_discovery.pair_discovered_tunnels(eps, [])
         self.assertEqual(merged[0]["direction"], "reverse")
 
+    def test_esp_pmap_local_real_scoping_and_tcptun_rx_watchdog(self):
+        """Verifies multi-IP xfwd_esp_pmap scoping in esp-tunnel.sh and runtime-escaped rx_bytes guard in tcptun.sh."""
+        from pathlib import Path
+        import re
+
+        root = Path(__file__).resolve().parent.parent
+        esp_sh = (root / "tunnels" / "ESP-Direct" / "esp-tunnel.sh").read_text(encoding="utf-8")
+
+        # 1) xfwd_esp_pmap must validate LOCAL_REAL and scope prerouting/output/postrouting + conntrack to LOCAL_REAL
+        self.assertIn(r'[[ "\${LOCAL_REAL:-}" =~ ^[0-9]+(\.[0-9]+){3}$ ]]', esp_sh)
+        self.assertIn(r'ip saddr \${REMOTE_REAL} ip daddr \${LOCAL_REAL} udp sport \${REMOTE_PORT} udp dport \${LOCAL_PORT}', esp_sh)
+        self.assertIn(r'ip saddr \${LOCAL_REAL} ip daddr \${REMOTE_REAL} udp sport \${CHARON_NAT_T} udp dport \${REMOTE_PORT} notrack', esp_sh)
+        self.assertIn(r'ip saddr \${LOCAL_REAL} ip daddr \${REMOTE_REAL} udp sport \${CHARON_NAT_T} udp dport \${REMOTE_PORT} udp checksum 0', esp_sh)
+        self.assertIn(r'conntrack -D -s "\${REMOTE_REAL}" -p udp -d "\${LOCAL_REAL}" --dport "\${LOCAL_PORT}"', esp_sh)
+        self.assertIn(r'conntrack -D -s "\${REMOTE_REAL}" -p udp -d "\${LOCAL_REAL}" --dport "\${CHARON_NAT_T}"', esp_sh)
+        self.assertIn(r'conntrack -D -d "\${REMOTE_REAL}" -p udp -s "\${LOCAL_REAL}" --dport "\${REMOTE_PORT}"', esp_sh)
+
+        # 2) tcptun.sh watchdog heredoc (unquoted <<EOF) must escape $(cat ...) and $rx1/$rx2 for runtime execution
+        tcptun_sh = (root / "tunnels" / "TCP-TUN" / "tcptun.sh").read_text(encoding="utf-8")
+        wd_match = re.search(
+            r'cat <<EOF >"\$\{SYSTEMD_DIR\}/tcptun-watchdog-\$\{TUN_ID\}\.service"(.*?)^EOF$',
+            tcptun_sh,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(wd_match, "tcptun-watchdog systemd heredoc block not found")
+        wd_block = wd_match.group(1)
+        self.assertIn(r'rx1=\$(cat /sys/class/net/${IFNAME}/statistics/rx_bytes 2>/dev/null || echo 0)', wd_block)
+        self.assertIn(r'rx2=\$(cat /sys/class/net/${IFNAME}/statistics/rx_bytes 2>/dev/null || echo 0)', wd_block)
+        self.assertNotIn("rx1=$(cat", wd_block)
+        self.assertNotIn("rx2=$(cat", wd_block)
+        self.assertIn(r'[[ "\$rx1" =~ ^[0-9]+$ && "\$rx2" =~ ^[0-9]+$ && "\$rx2" -gt "\$rx1" ]]', wd_block)
+        self.assertIn("if ! ip link show ${IFNAME}", wd_block)
+        self.assertIn("systemctl restart tcptun-tunnel-${TUN_ID}.service", wd_block)
+
 
 if __name__ == "__main__":
     unittest.main()

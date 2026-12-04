@@ -507,13 +507,14 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
 
+    # Watchdog skips restart when rx_bytes advances during load-induced ICMP delays to avoid restart loops.
     cat <<EOF >"${SYSTEMD_DIR}/tcptun-watchdog-${TUN_ID}.service"
 [Unit]
 Description=XManager TCP-TUN Watchdog Check (${IFNAME})
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c 'if ! ip link show ${IFNAME} >/dev/null 2>&1; then systemctl restart tcptun-tunnel-${TUN_ID}.service; elif ! ping -c 5 -i 0.4 -W 3 ${REMOTE_TUN} >/dev/null 2>&1; then sleep 3; if ! ping -c 5 -i 0.4 -W 3 ${REMOTE_TUN} >/dev/null 2>&1; then systemctl restart tcptun-tunnel-${TUN_ID}.service; fi; fi'
+ExecStart=/bin/bash -c 'if ! ip link show ${IFNAME} >/dev/null 2>&1; then systemctl restart tcptun-tunnel-${TUN_ID}.service; elif ! ping -c 5 -i 0.4 -W 3 ${REMOTE_TUN} >/dev/null 2>&1; then rx1=\$(cat /sys/class/net/${IFNAME}/statistics/rx_bytes 2>/dev/null || echo 0); sleep 3; rx2=\$(cat /sys/class/net/${IFNAME}/statistics/rx_bytes 2>/dev/null || echo 0); if [[ "\$rx1" =~ ^[0-9]+$ && "\$rx2" =~ ^[0-9]+$ && "\$rx2" -gt "\$rx1" ]]; then exit 0; fi; if ! ping -c 5 -i 0.4 -W 3 ${REMOTE_TUN} >/dev/null 2>&1; then systemctl restart tcptun-tunnel-${TUN_ID}.service; fi; fi'
 EOF
 
     cat <<EOF >"${SYSTEMD_DIR}/tcptun-watchdog-${TUN_ID}.timer"
