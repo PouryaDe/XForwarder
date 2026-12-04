@@ -642,6 +642,8 @@ def parse_node_tunnels_output(stdout: str, node_id: str, node_label: str = "") -
         }
         if proto == "esp_direct" or entry.get("encap") in ("yes", "no"):
             item["encap"] = "yes" if str(entry.get("encap", "")).lower() == "yes" else "no"
+        if proto in ("esp_direct", "tcp_tun", "udp_rotate") or entry.get("direction") in ("direct", "reverse"):
+            item["direction"] = "reverse" if str(entry.get("direction", "")).lower() == "reverse" else "direct"
         for pk in ("local_port", "remote_port"):
             pv = entry.get(pk)
             if pv is not None and not isinstance(pv, bool):

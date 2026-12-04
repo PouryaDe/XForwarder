@@ -3366,9 +3366,19 @@ class TestUdpRotateProtocol(unittest.TestCase):
         self.assertIn("direction", err_bad)
 
         # Overview _discover_tunnel_directions edge cases (un-IP'd iface skipped, empty input safe)
-        from core import system_info
+        from core import system_info, tunnel_discovery
         self.assertEqual(system_info._discover_tunnel_directions([], {}), {})
         self.assertIn("Invalid --direction", esp_sh)
+
+        # parse_node_tunnels_output + merge_tunnel_pairs must preserve direction="reverse"
+        eps = tunnel_discovery.parse_node_tunnels_output(
+            '[{"id": 27, "protocol": "esp_direct", "role": "iran", "local_tun": "10.87.27.1/30", "direction": "reverse", "encap": "yes", "status": "active", "link_up": true}]',
+            "primary",
+            "Iran",
+        )
+        self.assertEqual(eps[0]["direction"], "reverse")
+        merged = tunnel_discovery.pair_discovered_tunnels(eps, [])
+        self.assertEqual(merged[0]["direction"], "reverse")
 
 
 if __name__ == "__main__":
