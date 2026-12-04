@@ -310,7 +310,7 @@ install_tunnel() {
 _write_and_start_tcptun_service() {
     local TUN_ID="$1" IFNAME="$2" MODE_STR="$3" LOCAL_REAL="$4" REMOTE_REAL="$5" IF_WAN="$6"
     local PORT="$7" STREAMS="$8" RACE_DATA="$9" RACE_SMALL="${10}" STREAM_TTL="${11:-0}" OBFS="${12:-none}" ECMP_GUARD="${13:-1}"
-    local LOCAL_SPOOF="${14:-$LOCAL_REAL}" REMOTE_SPOOF="${15:-$REMOTE_REAL}" PSK="${16}" LOCAL_TUN="${17}" REMOTE_TUN="${18}" MTU="${19:-1400}"
+    local LOCAL_SPOOF="${14:-$LOCAL_REAL}" REMOTE_SPOOF="${15:-$REMOTE_REAL}" PSK="${16}" LOCAL_TUN="${17}" REMOTE_TUN="${18}" MTU="${19:-1400}" DIRECTION="${20:-direct}"
 
     [[ "$PORT" =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || { msg_err "Invalid TCP port: ${PORT}"; return 1; }
     [[ "$STREAMS" =~ ^[0-9]+$ ]] && [ "$STREAMS" -ge 1 ] && [ "$STREAMS" -le 16 ] || STREAMS=8
@@ -350,6 +350,7 @@ _write_and_start_tcptun_service() {
 TUN_ID=${TUN_ID}
 IFNAME=${IFNAME}
 MODE=${MODE_STR}
+DIRECTION=${DIRECTION}
 LOCAL_REAL=${LOCAL_REAL}
 REMOTE_REAL=${REMOTE_REAL}
 IF_WAN=${IF_WAN}
@@ -650,7 +651,9 @@ cli_tcptun_install() {
     local PORT="${5:-443}" STREAMS="${6:-8}" RACE_DATA="${7:-2}" RACE_SMALL="${8:-3}"
     local PSK="${9:-}" SUBNET_PREFIX="${10:-}" MTU="${11:-1400}" STREAM_TTL="${12:-0}"
     local OBFS="${13:-none}" ECMP_GUARD="${14:-1}" LOCAL_SPOOF="${15:-}" REMOTE_SPOOF="${16:-}"
-    local IF_WAN="${17:-}" HALF_SPOOF="${18:-0}"
+    local IF_WAN="${17:-}" HALF_SPOOF="${18:-0}" DIRECTION="${19:-direct}"
+    DIRECTION=$(echo "$DIRECTION" | tr '[:upper:]' '[:lower:]')
+    [ "$DIRECTION" != "reverse" ] && DIRECTION="direct"
 
     [[ "$TUN_ID" =~ ^[0-9]+$ ]] && [ "$TUN_ID" -ge 1 ] && [ "$TUN_ID" -le 254 ] || { msg_err "Invalid Tunnel ID: ${TUN_ID}"; return 1; }
     [ "$ROLE_IN" = "iran" ] || [ "$ROLE_IN" = "kharej" ] || [ "$ROLE_IN" = "client" ] || [ "$ROLE_IN" = "server" ] || { msg_err "Invalid role: ${ROLE_IN}"; return 1; }
@@ -695,17 +698,20 @@ cli_tcptun_install() {
     if [ "$IS_IRAN" -eq 1 ]; then
         LOCAL_TUN="${SUBNET_PREFIX}.1/30"
         REMOTE_TUN="${SUBNET_PREFIX}.2"
-        MODE_STR="client"
+        MODE_STR=$([ "$DIRECTION" = "reverse" ] && echo "server" || echo "client")
     else
         LOCAL_TUN="${SUBNET_PREFIX}.2/30"
         REMOTE_TUN="${SUBNET_PREFIX}.1"
-        MODE_STR="server"
+        MODE_STR=$([ "$DIRECTION" = "reverse" ] && echo "client" || echo "server")
+    fi
+    if [ "$MODE_STR" = "client" ]; then
+        validate_ipv4 "$REMOTE_REAL" && [ "$REMOTE_REAL" != "0.0.0.0" ] || { msg_err "Client mode requires valid peer IPv4 (got '${REMOTE_REAL}')"; return 1; }
     fi
 
     _write_and_start_tcptun_service \
         "$TUN_ID" "$IFNAME" "$MODE_STR" "$LOCAL_REAL" "$REMOTE_REAL" "$IF_WAN" \
         "$PORT" "$STREAMS" "$RACE_DATA" "$RACE_SMALL" "$STREAM_TTL" "$OBFS" "$ECMP_GUARD" \
-        "$LOCAL_SPOOF" "$REMOTE_SPOOF" "$PSK" "$LOCAL_TUN" "$REMOTE_TUN" "$MTU"
+        "$LOCAL_SPOOF" "$REMOTE_SPOOF" "$PSK" "$LOCAL_TUN" "$REMOTE_TUN" "$MTU" "$DIRECTION"
     return $?
 }
 
@@ -746,13 +752,14 @@ if [ $# -gt 0 ]; then
     CLI_ACTION="" CLI_NONINTERACTIVE=0 CLI_JSON=0 CLI_ID="" CLI_ROLE=""
     CLI_LOCAL_IP="" CLI_REMOTE_IP="" CLI_PORT="443" CLI_STREAMS="8"
     CLI_RACE="2" CLI_RACE_SMALL="3" CLI_STREAM_TTL="0" CLI_OBFS="none" CLI_ECMP_GUARD="1"
-    CLI_LOCAL_SPOOF="" CLI_REMOTE_SPOOF="" CLI_HALF_SPOOF="0" CLI_WAN=""
+    CLI_LOCAL_SPOOF="" CLI_REMOTE_SPOOF="" CLI_HALF_SPOOF="0" CLI_WAN="" CLI_DIRECTION="direct"
     CLI_PSK="" CLI_SUBNET="" CLI_MTU="1400"
     while [ $# -gt 0 ]; do
         case "$1" in
             --non-interactive) CLI_NONINTERACTIVE=1; shift ;;
             --json) CLI_JSON=1; shift ;;
             --half-spoof) CLI_HALF_SPOOF="1"; shift ;;
+            --direction) CLI_DIRECTION="${2:-direct}"; shift 2 ;;
             --action) CLI_ACTION="${2:-}"; shift 2 ;;
             --id) CLI_ID="${2:-}"; shift 2 ;;
             --role) CLI_ROLE="${2:-}"; shift 2 ;;
@@ -779,7 +786,7 @@ if [ $# -gt 0 ]; then
             cli_tcptun_list_json
             exit 0 ;;
         install)
-            cli_tcptun_install "$CLI_ID" "$CLI_ROLE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_PORT" "$CLI_STREAMS" "$CLI_RACE" "$CLI_RACE_SMALL" "$CLI_PSK" "$CLI_SUBNET" "$CLI_MTU" "$CLI_STREAM_TTL" "$CLI_OBFS" "$CLI_ECMP_GUARD" "$CLI_LOCAL_SPOOF" "$CLI_REMOTE_SPOOF" "$CLI_WAN" "$CLI_HALF_SPOOF"
+            cli_tcptun_install "$CLI_ID" "$CLI_ROLE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_PORT" "$CLI_STREAMS" "$CLI_RACE" "$CLI_RACE_SMALL" "$CLI_PSK" "$CLI_SUBNET" "$CLI_MTU" "$CLI_STREAM_TTL" "$CLI_OBFS" "$CLI_ECMP_GUARD" "$CLI_LOCAL_SPOOF" "$CLI_REMOTE_SPOOF" "$CLI_WAN" "$CLI_HALF_SPOOF" "$CLI_DIRECTION"
             rc=$?
             [ "$CLI_JSON" -eq 1 ] && [ $rc -eq 0 ] && cli_tcptun_list_json
             exit $rc ;;

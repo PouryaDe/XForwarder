@@ -2072,6 +2072,8 @@ def import_config_data(imported_raw: Any, mode: str = "merge") -> Tuple[bool, st
             "probe_count", "probe_interval_ms", "quality_window_seconds",
             "critical_loss_percent", "min_hold_seconds", "switch_confirm_seconds",
             "jitter_penalty_weight", "priority_bias_ms",
+            "target_probe_interval_seconds", "fast_liveness_interval_seconds",
+            "max_primary_latency_ms", "default_failover_policy", "default_failover_params",
         ):
             if param in imported_cfg:
                 current_cfg[param] = imported_cfg[param]

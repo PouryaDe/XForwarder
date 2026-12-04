@@ -570,6 +570,7 @@ def _infer_iface_label(iface: Optional[str]) -> str:
         prefix, num = m.group(1), m.group(2)
         names = {
             "tcptun": "TCP-TUN",
+            "udptun": "UDP-ROTATE",
             "esp": "ESP",
             "gre": "GRE",
             "ipip": "IPIP",

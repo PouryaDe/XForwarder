@@ -103,6 +103,21 @@ TUNNEL_PROTOCOLS: Dict[str, Dict[str, Any]] = {
         "uses_port": True,
         "transport": "TCP",
     },
+    "udp_rotate": {
+        "name": "UDP-ROTATE (Anti-Throttle)",
+        "dir": "UDP-ROTATE",
+        "script": "udptun.sh",
+        "if_prefix": "udptun",
+        "svc_prefix": "udptun-tunnel",
+        "subnet_base": "10.89",
+        "overhead": 40,
+        "default_mtu": 1400,
+        "min_mtu": 1200,
+        "max_mtu": 1460,
+        "default_port": 8450,
+        "uses_port": True,
+        "transport": "UDP (Rotating)",
+    },
 }
 
 _NODE_DISCOVERY_SCRIPT = r"""
@@ -169,7 +184,10 @@ def parse_tcptun_tokens(tokens):
     i = 0
     while i < len(tokens):
         tok = tokens[i]
-        if tok in ("--mode", "--ifname", "--remote", "--port", "--streams", "--race", "--race-small", "--stream-ttl", "--obfs", "--ecmp-guard") and i + 1 < len(tokens):
+        if tok in (
+            "--mode", "--ifname", "--remote", "--port", "--streams", "--race", "--race-small",
+            "--stream-ttl", "--obfs", "--ecmp-guard", "--rotate-bytes", "--rotate-pkts", "--rotate-ms"
+        ) and i + 1 < len(tokens):
             parsed[tok] = tokens[i + 1]
             i += 2
             continue
@@ -324,11 +342,13 @@ for cfg in sorted(glob.glob("/etc/tcptun/tcptun-*.conf")):
     up_ok, live_mtu = link_info(ifn)
     ltun = v.get("LOCAL_TUN", "") or live_ipv4_cidr(ifn)
     mode = v.get("MODE", "client")
+    role = "kharej" if ltun.split("/")[0].endswith(".2") or (not ltun and mode == "server") else "iran"
+    direction = (v.get("DIRECTION") or ("reverse" if (role == "iran" and mode == "server") or (role == "kharej" and mode == "client") else "direct")).lower()
     seen_tcptun_ids.add(tid)
     seen_tcptun_ifaces.add(ifn)
     results.append({
         "id": tid, "protocol": "tcp_tun", "ifname": ifn,
-        "role": "kharej" if mode == "server" else "iran", "mode": mode,
+        "role": role, "mode": mode, "direction": direction,
         "local_real": v.get("LOCAL_REAL", "") or get_wan_ip(), "remote_real": v.get("REMOTE_REAL", ""),
         "if_wan": v.get("IF_WAN", ""),
         "local_tun": ltun, "remote_tun": v.get("REMOTE_TUN") or derive_remote(ltun),
@@ -402,12 +422,13 @@ for unit in sorted(set(unit_files)):
         ltun = live_ipv4_cidr(ifn)
     mode = args.get("--mode") or ("server" if ltun.split("/")[0].endswith(".2") else "client")
     role = "kharej" if (mode == "server" or ltun.split("/")[0].endswith(".2")) else "iran"
+    direction = "reverse" if ((role == "iran" and mode == "server") or (role == "kharej" and mode == "client")) else "direct"
     svc_name = os.path.basename(unit_norm)
     seen_tcptun_ids.add(tid)
     seen_tcptun_ifaces.add(ifn)
     results.append({
         "id": tid, "protocol": "tcp_tun", "ifname": ifn,
-        "role": role, "mode": mode,
+        "role": role, "mode": mode, "direction": direction,
         "local_real": up_extra.get("LOCAL_REAL") or get_wan_ip(),
         "remote_real": args.get("--remote", "") or up_extra.get("REMOTE_REAL", ""),
         "if_wan": up_extra.get("IF_WAN", ""),
@@ -455,6 +476,82 @@ for net_path in sorted(glob.glob("/sys/class/net/tcptun*")):
         "ecmp_guard": int(args.get("--ecmp-guard") if args.get("--ecmp-guard") not in (None, "") else 1),
         "service": f"tcptun-tunnel-{tid}.service",
         "status": svc_active(f"tcptun-tunnel-{tid}.service"),
+        "link_up": up_ok,
+    })
+
+seen_udptun_ids = set()
+seen_udptun_ifaces = set()
+for cfg in sorted(glob.glob("/etc/udptun/udptun-*.conf")):
+    m = re.search(r"/udptun-(\d+)\.conf$", cfg.replace("\\", "/"))
+    if not m:
+        continue
+    tid = int(m.group(1))
+    v = extract_vars(cfg)
+    ifn = v.get("IFNAME") or f"udptun{tid}"
+    up_ok, live_mtu = link_info(ifn)
+    ltun = v.get("LOCAL_TUN", "") or live_ipv4_cidr(ifn)
+    mode = v.get("MODE", "client")
+    role = "kharej" if ltun.split("/")[0].endswith(".2") or (not ltun and mode == "server") else "iran"
+    direction = (v.get("DIRECTION") or ("reverse" if (role == "iran" and mode == "server") or (role == "kharej" and mode == "client") else "direct")).lower()
+    seen_udptun_ids.add(tid)
+    seen_udptun_ifaces.add(ifn)
+    results.append({
+        "id": tid, "protocol": "udp_rotate", "ifname": ifn,
+        "role": role, "mode": mode, "direction": direction,
+        "local_real": v.get("LOCAL_REAL", "") or get_wan_ip(), "remote_real": v.get("REMOTE_REAL", ""),
+        "if_wan": v.get("IF_WAN", ""),
+        "local_tun": ltun, "remote_tun": v.get("REMOTE_TUN") or derive_remote(ltun),
+        "mtu": int(v.get("MTU") or live_mtu or 1400), "port": int(v.get("PORT") or 8450),
+        "rotate_bytes": int(v.get("ROTATE_BYTES") or 16384),
+        "rotate_pkts": int(v.get("ROTATE_PKTS") or 20),
+        "rotate_ms": int(v.get("ROTATE_MS") or 1500),
+        "race_small": int(v.get("RACE_SMALL") or 2),
+        "obfs": (v.get("OBFS") or "xor").lower(),
+        "local_spoof": v.get("LOCAL_SPOOF", ""), "remote_spoof": v.get("REMOTE_SPOOF", ""),
+        "service": f"udptun-tunnel-{tid}.service", "status": svc_active(f"udptun-tunnel-{tid}.service"), "link_up": up_ok,
+    })
+
+proc_udptun = {}
+for cmdline_path in glob.glob("/proc/[0-9]*/cmdline"):
+    try:
+        with open(cmdline_path, "rb") as f:
+            raw_args = [x.decode("utf-8", "replace") for x in f.read().split(b"\x00") if x]
+        if raw_args and os.path.basename(raw_args[0]) == "udptun":
+            p_args = parse_tcptun_tokens(raw_args[1:])
+            p_ifn = p_args.get("--ifname") or "udptun1"
+            proc_udptun[p_ifn] = p_args
+    except Exception:
+        pass
+
+for net_path in sorted(glob.glob("/sys/class/net/udptun*")):
+    ifn = os.path.basename(net_path)
+    m = re.match(r"^udptun(\d+)$", ifn)
+    if not m:
+        continue
+    tid = int(m.group(1))
+    if tid in seen_udptun_ids or ifn in seen_udptun_ifaces:
+        continue
+    args = proc_udptun.get(ifn, {})
+    up_ok, live_mtu = link_info(ifn)
+    ltun = live_ipv4_cidr(ifn)
+    mode = args.get("--mode") or ("server" if ltun.split("/")[0].endswith(".2") else "client")
+    role = "kharej" if (mode == "server" or ltun.split("/")[0].endswith(".2")) else "iran"
+    seen_udptun_ids.add(tid)
+    seen_udptun_ifaces.add(ifn)
+    results.append({
+        "id": tid, "protocol": "udp_rotate", "ifname": ifn,
+        "role": role, "mode": mode,
+        "local_real": get_wan_ip(), "remote_real": args.get("--remote", ""),
+        "local_tun": ltun, "remote_tun": derive_remote(ltun),
+        "mtu": int(live_mtu or 1400),
+        "port": int(args.get("--port") or 8450),
+        "rotate_bytes": int(args.get("--rotate-bytes") or 16384),
+        "rotate_pkts": int(args.get("--rotate-pkts") or 20),
+        "rotate_ms": int(args.get("--rotate-ms") or 1500),
+        "race_small": int(args.get("--race-small") or 2),
+        "obfs": (args.get("--obfs") or "xor").lower(),
+        "service": f"udptun-tunnel-{tid}.service",
+        "status": svc_active(f"udptun-tunnel-{tid}.service"),
         "link_up": up_ok,
     })
 
@@ -634,7 +731,15 @@ def pair_discovered_tunnels(
             pair_rec["stream_ttl"] = ep.get("stream_ttl") if ep.get("stream_ttl") is not None else (mrec_row or {}).get("stream_ttl", 0)
             pair_rec["obfs"] = ep.get("obfs") or (mrec_row or {}).get("obfs") or "none"
             pair_rec["ecmp_guard"] = ep.get("ecmp_guard") if ep.get("ecmp_guard") is not None else (mrec_row or {}).get("ecmp_guard", 1)
-        if p in ("gre_fou", "ipip_fou", "tcp_tun"):
+        elif p == "udp_rotate":
+            pair_rec["rotate_bytes"] = ep.get("rotate_bytes") or (mrec_row or {}).get("rotate_bytes") or 16384
+            pair_rec["rotate_pkts"] = ep.get("rotate_pkts") or (mrec_row or {}).get("rotate_pkts") or 20
+            pair_rec["rotate_ms"] = ep.get("rotate_ms") or (mrec_row or {}).get("rotate_ms") or 1500
+            pair_rec["race_small"] = ep.get("race_small") or (mrec_row or {}).get("race_small") or 2
+            pair_rec["obfs"] = ep.get("obfs") or (mrec_row or {}).get("obfs") or "xor"
+        if p in ("tcp_tun", "udp_rotate"):
+            pair_rec["direction"] = ep.get("direction") or (mrec_row or {}).get("direction") or "direct"
+        if p in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate"):
             # Pair schema always stores Iran-side spoof in local_spoof and Kharej-side spoof in remote_spoof
             ls = ep.get("remote_spoof") if is_kh_only else (ep.get("local_spoof") or (mrec_row or {}).get("local_spoof"))
             rs = ep.get("local_spoof") if is_kh_only else (ep.get("remote_spoof") or (mrec_row or {}).get("remote_spoof"))
@@ -808,7 +913,12 @@ def _find_next_free_port(protocol: str, endpoints: List[Dict[str, Any]], iran_id
         for ep in endpoints
         if ep.get("node_id") in (iran_id, kharej_id) and int(ep.get("port", 0) or 0) > 0
     }
-    candidates = [4433, 8443, 2096, 2087, 443, 9443] if protocol == "tcp_tun" else [1194, 3478, 8443, 2083, 2096, 4500]
+    if protocol == "tcp_tun":
+        candidates = [4433, 8443, 2096, 2087, 443, 9443]
+    elif protocol == "udp_rotate":
+        candidates = [8450, 8451, 8452, 3478, 2096, 4500]
+    else:
+        candidates = [1194, 3478, 8443, 2083, 2096, 4500]
     return next((c for c in candidates if c not in used_ports), 14000 + (len(used_ports) % 1000))
 
 
@@ -866,7 +976,7 @@ def recommend_tunnel_params(
         if cap == "unsupported":
             if protocol == "esp_direct" and prof.get("ipv6_disabled_boot"):
                 blocking_errors.append(f"{role_name} node has 'ipv6.disable=1' at boot; xfrm_interface requires IPv6 enabled in kernel.")
-            elif (prof.get("virt") or "").lower() == "openvz" and protocol != "tcp_tun":
+            elif (prof.get("virt") or "").lower() == "openvz" and protocol not in ("tcp_tun", "udp_rotate"):
                 blocking_errors.append(f"{role_name} node uses OpenVZ virtualization which blocks kernel {meta['name']}. Use TCP-TUN instead.")
             else:
                 warnings.append(f"{role_name} node did not confirm kernel module readiness for {meta['name']}; setup will attempt modprobe.")
@@ -927,5 +1037,12 @@ def recommend_tunnel_params(
             rec["streams"], rec["race"], rec["race_small"] = 6, 2, 3
         else:
             rec["streams"], rec["race"], rec["race_small"] = 8, 2, 3
+        rec["psk"] = f"xfwd-{secrets.token_hex(8)}"
+    elif protocol == "udp_rotate":
+        rec["rotate_bytes"] = 16384
+        rec["rotate_pkts"] = 20
+        rec["rotate_ms"] = 1500
+        rec["race_small"] = 2
+        rec["obfs"] = "xor"
         rec["psk"] = f"xfwd-{secrets.token_hex(8)}"
     return rec

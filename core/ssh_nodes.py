@@ -654,6 +654,7 @@ def parse_probe_output(stdout: str) -> Dict[str, Any]:
             "gre_fou": "ready" if (gre_ready and flag("HAS_NFT")) else ("needs_packages" if gre_ready else "unsupported"),
             "ipip_fou": "ready" if (ipip_ready and flag("HAS_NFT")) else ("needs_packages" if ipip_ready else "unsupported"),
             "tcp_tun": "ready" if (tun_ready and flag("HAS_GCC")) else ("needs_packages" if tun_ready else "unsupported"),
+            "udp_rotate": "ready" if (tun_ready and flag("HAS_GCC")) else ("needs_packages" if tun_ready else "unsupported"),
         },
         "probed_at": int(time.time()),
     }
@@ -682,7 +683,7 @@ def _probe_local_windows_fallback() -> Dict[str, Any]:
         "ipv6_disabled_boot": False,
         "tools": {"nft": True, "swanctl": True, "gcc": True, "ethtool": True},
         "modules": {"xfrm_interface": True, "ip_gre": True, "ipip": True, "fou": True, "tun": True},
-        "capabilities": {"esp_direct": "ready", "gre_fou": "ready", "ipip_fou": "ready", "tcp_tun": "ready"},
+        "capabilities": {"esp_direct": "ready", "gre_fou": "ready", "ipip_fou": "ready", "tcp_tun": "ready", "udp_rotate": "ready"},
         "probed_at": int(time.time()),
     }
 

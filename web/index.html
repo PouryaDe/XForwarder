@@ -287,7 +287,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.17.7</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.18.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2109,7 +2109,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.17.7</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.18.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3526,6 +3526,13 @@
                                 </div>
                                 <span data-i18n="tunnels.proto_tcptun_desc">Multi-stream TCP bypass when UDP is throttled</span>
                             </button>
+                            <button type="button" class="wiz-proto-card" data-proto="udp_rotate">
+                                <div class="wiz-proto-top">
+                                    <strong>UDP-ROTATE</strong>
+                                    <span class="wiz-proto-tag">UDP · Anti-Cap</span>
+                                </div>
+                                <span data-i18n="tunnels.proto_udprotate_desc">Rotating-port UDP bypass for per-flow byte caps</span>
+                            </button>
                         </div>
                     </div>
 
@@ -3580,6 +3587,13 @@
                             <div class="form-group" id="wizGreKeyGroup" style="display:none;">
                                 <label for="wizGreKey">GRE Key</label>
                                 <input type="number" id="wizGreKey" class="form-control font-mono ltr-mono" min="1" value="1">
+                            </div>
+                            <div class="form-group" id="wizDirectionGroup" style="display:none;">
+                                <label for="wizDirection" data-i18n="tunnels.wiz_direction">Connection Direction</label>
+                                <select id="wizDirection" class="form-control">
+                                    <option value="direct" data-i18n="tunnels.dir_direct">Direct (Iran → Kharej · Default)</option>
+                                    <option value="reverse" data-i18n="tunnels.dir_reverse">Reverse (Kharej → Iran · Bypass Iran Egress Limits)</option>
+                                </select>
                             </div>
                             <div id="wizSpoofGroup" style="display:none;">
                                 <div class="form-row-2">
@@ -3731,6 +3745,13 @@
                             <label for="rebPort" data-i18n="tunnels.wiz_port">Transport Port</label>
                             <input type="number" id="rebPort" class="form-control font-mono ltr-mono" min="1" max="65535" value="4501">
                         </div>
+                    </div>
+                    <div class="form-group" id="rebDirectionGroup" style="display:none;">
+                        <label for="rebDirection" data-i18n="tunnels.wiz_direction">Connection Direction</label>
+                        <select id="rebDirection" class="form-control">
+                            <option value="direct" data-i18n="tunnels.dir_direct">Direct (Iran → Kharej · Default)</option>
+                            <option value="reverse" data-i18n="tunnels.dir_reverse">Reverse (Kharej → Iran · Bypass Iran Egress Limits)</option>
+                        </select>
                     </div>
                     <div class="form-group" id="rebEspEncapGroup" style="display:none;">
                         <label for="rebEncap" data-i18n="tunnels.wiz_esp_encap">ESP Transport Encapsulation</label>

@@ -6,9 +6,12 @@
 
 #define AF_INET 2
 #define SOCK_STREAM 1
+#define SOCK_DGRAM 2
 #define SOL_SOCKET 1
 #define SO_REUSEADDR 2
 #define SO_ERROR 4
+#define SO_SNDBUF 7
+#define SO_RCVBUF 8
 #define SO_KEEPALIVE 9
 #define SO_REUSEPORT 15
 #define SHUT_WR 1
@@ -30,7 +33,9 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
 int setsockopt(int sockfd, int level, int optname, const void *optval, socklen_t optlen);
 int getsockopt(int sockfd, int level, int optname, void *optval, socklen_t *optlen);
 ssize_t send(int sockfd, const void *buf, size_t len, int flags);
+ssize_t sendto(int sockfd, const void *buf, size_t len, int flags, const struct sockaddr *dest_addr, socklen_t addrlen);
 ssize_t recv(int sockfd, void *buf, size_t len, int flags);
+ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags, struct sockaddr *src_addr, socklen_t *addrlen);
 int shutdown(int sockfd, int how);
 
 #endif /* XFWD_STUB_SYS_SOCKET_H */

@@ -36,6 +36,9 @@ export function getSanitizedRuleForExport(rule) {
     if (rule.comment && String(rule.comment).trim()) {
         clean.comment = String(rule.comment).trim();
     }
+    if (rule.enabled === false) {
+        clean.enabled = false;
+    }
     if (rule.force_override !== undefined && rule.force_override !== 0) {
         clean.force_override = rule.force_override;
     }
@@ -73,6 +76,13 @@ export function getSanitizedRuleForExport(rule) {
             if (d.spoof_ip && String(d.spoof_ip).trim()) cd.spoof_ip = String(d.spoof_ip).trim();
             if (d.ingress_iface && String(d.ingress_iface).trim()) cd.ingress_iface = String(d.ingress_iface).trim();
             if (d.snat_ip && String(d.snat_ip).trim()) cd.snat_ip = String(d.snat_ip).trim();
+            if (d.exit_target && String(d.exit_target).trim()) {
+                cd.exit_target = String(d.exit_target).trim();
+                const exitPort = parseInt(d.exit_port, 10);
+                if (exitPort > 0 && exitPort <= 65535) {
+                    cd.exit_port = exitPort;
+                }
+            }
             if (d.lb_enabled && Array.isArray(d.lb_targets) && d.lb_targets.length > 0) {
                 cd.lb_enabled = true;
                 if (d.lb_mode) cd.lb_mode = d.lb_mode;

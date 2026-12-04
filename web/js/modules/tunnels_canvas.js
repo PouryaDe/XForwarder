@@ -21,6 +21,7 @@ const PROTO_ICONS = {
     gre_fou: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>`,
     esp_direct: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
     tcp_tun: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
+    udp_rotate: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>`,
 };
 
 const SERVER_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>`;
@@ -81,15 +82,37 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
     const specs = [];
     const chips = [{ text: `MTU ${mtu}`, tone: "neutral" }];
 
-    if (proto === "tcp_tun") {
+    if (proto === "udp_rotate") {
+        const rotBytes = tun?.rotate_bytes ?? ir?.rotate_bytes ?? kh?.rotate_bytes ?? 16384;
+        const rotPkts = tun?.rotate_pkts ?? ir?.rotate_pkts ?? kh?.rotate_pkts ?? 20;
+        const rotMs = tun?.rotate_ms ?? ir?.rotate_ms ?? kh?.rotate_ms ?? 1500;
+        const raceSmall = tun?.race_small ?? ir?.race_small ?? kh?.race_small ?? 2;
+        const obfs = String(tun?.obfs || ir?.obfs || kh?.obfs || "xor").toLowerCase();
+        const dirMode = String(tun?.direction || ir?.direction || kh?.direction || "direct").toLowerCase();
+        if (port) chips.push({ text: `UDP :${port}`, tone: "accent" });
+        if (dirMode === "reverse") chips.push({ text: "Reverse", tone: "accent" });
+        chips.push({ text: `Rot ${Math.round(rotBytes / 1024)}KB/${rotPkts}p`, tone: "neutral" });
+        if (raceSmall >= 2) chips.push({ text: "Race x2", tone: "neutral" });
+        if (obfs === "xor") chips.push({ text: "XOR", tone: "neutral" });
+        if (hasSpoof) chips.push({ text: isHalfSpoof ? `Half-Spoof ${khSpoof}` : "Spoof", tone: "accent" });
+        specs.push(
+            { key: "port", label: t("tunnels.wiz_port", {}, "Transport Port"), value: port ? `UDP ${port}` : "--", mono: true },
+            { key: "direction", label: t("tunnels.wiz_direction", {}, "Connection Direction"), value: dirMode === "reverse" ? "Reverse (Kharej → Iran)" : "Direct (Iran → Kharej)", mono: false },
+            { key: "rot", label: "Port Rotation", value: `${rotBytes} B / ${rotPkts} pkts / ${rotMs} ms`, mono: true },
+            { key: "race_small", label: "Small-Pkt Race", value: `x${raceSmall}`, mono: true },
+            { key: "obfs", label: "Obfuscation", value: obfs.toUpperCase(), mono: true },
+        );
+    } else if (proto === "tcp_tun") {
         const streams = tun?.streams ?? ir?.streams ?? kh?.streams ?? 8;
         const race = tun?.race ?? ir?.race ?? kh?.race ?? 2;
         const raceSmall = tun?.race_small ?? ir?.race_small ?? kh?.race_small ?? 3;
         const streamTtl = parseInt(tun?.stream_ttl ?? ir?.stream_ttl ?? kh?.stream_ttl ?? 0, 10) || 0;
         const obfs = String(tun?.obfs || ir?.obfs || kh?.obfs || "none").toLowerCase();
         const ecmpGuard = Number(tun?.ecmp_guard ?? ir?.ecmp_guard ?? kh?.ecmp_guard ?? 1) !== 0;
+        const dirMode = String(tun?.direction || ir?.direction || kh?.direction || "direct").toLowerCase();
 
         if (port) chips.push({ text: `TCP :${port}`, tone: "accent" });
+        if (dirMode === "reverse") chips.push({ text: "Reverse", tone: "accent" });
         chips.push({ text: `${streams} ${t("tunnels.spec_streams_short", {}, "Streams")} · ${race}/${raceSmall}`, tone: "neutral" });
         if (obfs === "xor") chips.push({ text: "XOR", tone: "neutral" });
         if (streamTtl > 0) chips.push({ text: `TTL ${streamTtl}s`, tone: "neutral" });
@@ -98,6 +121,7 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
 
         specs.push(
             { key: "port", label: t("tunnels.wiz_port", {}, "Transport Port"), value: port ? `TCP ${port}` : "--", mono: true },
+            { key: "direction", label: t("tunnels.wiz_direction", {}, "Connection Direction"), value: dirMode === "reverse" ? "Reverse (Kharej → Iran)" : "Direct (Iran → Kharej)", mono: false },
             { key: "streams", label: t("tunnels.wiz_streams", {}, "TCP Streams"), value: String(streams), mono: true },
             { key: "race", label: t("tunnels.spec_race_pair", {}, "Data / Small Race"), value: `${race} / ${raceSmall}`, mono: true },
             {
@@ -174,7 +198,7 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
         }
     }
 
-    if (proto === "tcp_tun" || proto === "gre_fou" || proto === "ipip_fou") {
+    if (proto === "tcp_tun" || proto === "udp_rotate" || proto === "gre_fou" || proto === "ipip_fou") {
         let spoofLabel = t("tunnels.spec_spoof_none", {}, "None (Real Server IP)");
         if (isHalfSpoof) {
             spoofLabel = t("tunnels.spec_spoof_half", {}, "Half-Spoof (Kharej White IP)");
@@ -619,7 +643,7 @@ function renderTunnelCanvasNode(item, enteringTunnelKeys = null) {
     const metaParts = [specModel.chips[0]?.text || `MTU ${tun.mtu || "--"}`];
     if (specModel.chips[1]?.text) metaParts.push(specModel.chips[1].text);
     if (tun.source === "discovered") metaParts.push("CLI");
-    const toneMap = { ipip_fou: "tone-emerald", gre_fou: "tone-cyan", esp_direct: "tone-indigo", tcp_tun: "tone-amber" };
+    const toneMap = { ipip_fou: "tone-emerald", gre_fou: "tone-cyan", esp_direct: "tone-indigo", tcp_tun: "tone-amber", udp_rotate: "tone-cyan" };
     const iconTone = isRegistered ? (toneMap[tun.protocol] || "tone-emerald") : "tone-muted";
 
     return `

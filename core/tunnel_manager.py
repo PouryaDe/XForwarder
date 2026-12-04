@@ -163,6 +163,7 @@ _TUNNEL_PROTOCOL_FILES: Dict[str, Tuple[str, ...]] = {
     "gre_fou": ("fou.sh",),
     "ipip_fou": ("ipip-fou.sh",),
     "tcp_tun": ("tcptun.sh", "tcptun.c"),
+    "udp_rotate": ("udptun.sh", "udptun.c"),
 }
 _RAW_TUNNELS_BASE_URL = "https://raw.githubusercontent.com/PouryaDe/XForwarder/main/tunnels"
 
@@ -405,7 +406,7 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
             return False, "gre_key must be between 1 and 4294967295", {}
         clean["gre_key"] = gkey
 
-    if proto in ("gre_fou", "ipip_fou", "tcp_tun"):
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate"):
         ls = str(raw.get("local_spoof", "") or "").strip()
         rs = str(raw.get("remote_spoof", "") or "").strip()
         half_spoof = bool(raw.get("half_spoof", False))
@@ -457,6 +458,12 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
         if "auto_probe_ports" in raw:
             clean["auto_probe_ports"] = bool(raw.get("auto_probe_ports"))
 
+    if proto in ("tcp_tun", "udp_rotate"):
+        raw_dir = str(raw.get("direction", "direct") or "direct").strip().lower()
+        if raw_dir not in ("direct", "reverse"):
+            return False, "direction must be 'direct' or 'reverse'", {}
+        clean["direction"] = raw_dir
+
     if proto == "tcp_tun":
         raw_tcp_ints = (
             raw.get("streams", 6),
@@ -488,6 +495,30 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
             return False, "TCP-TUN PSK must be 4-64 alphanumeric, '-' or '_' characters", {}
         clean["streams"], clean["race"], clean["race_small"], clean["stream_ttl"], clean["psk"] = streams, race, race_small, stream_ttl, psk
         clean["obfs"], clean["ecmp_guard"] = raw_obfs, ecmp_guard
+
+    if proto == "udp_rotate":
+        raw_udp_ints = (
+            raw.get("rotate_bytes", 16384),
+            raw.get("rotate_pkts", 20),
+            raw.get("rotate_ms", 1500),
+            raw.get("race_small", 2),
+        )
+        if any(isinstance(v, bool) for v in raw_udp_ints):
+            return False, "rotate_bytes, rotate_pkts, rotate_ms, and race_small must be integers", {}
+        try:
+            rot_bytes, rot_pkts, rot_ms, race_small = (int(v) for v in raw_udp_ints)
+        except (TypeError, ValueError):
+            return False, "rotate_bytes, rotate_pkts, rotate_ms, and race_small must be integers", {}
+        if not (1024 <= rot_bytes <= 1048576) or not (2 <= rot_pkts <= 1000) or not (100 <= rot_ms <= 60000) or race_small not in (1, 2):
+            return False, "Invalid UDP-ROTATE rotation or race_small parameters", {}
+        raw_obfs = str(raw.get("obfs", "xor") or "xor").strip().lower()
+        if raw_obfs not in ("none", "xor"):
+            return False, "UDP-ROTATE obfs must be 'none' or 'xor'", {}
+        psk = str(raw.get("psk", "") or "").strip() or f"xfwd-{secrets.token_hex(8)}"
+        if not _PSK_SAFE_REGEX.fullmatch(psk):
+            return False, "UDP-ROTATE PSK must be 4-64 alphanumeric, '-' or '_' characters", {}
+        clean["rotate_bytes"], clean["rotate_pkts"], clean["rotate_ms"] = rot_bytes, rot_pkts, rot_ms
+        clean["race_small"], clean["obfs"], clean["psk"] = race_small, raw_obfs, psk
 
     return True, "", clean
 
@@ -534,6 +565,7 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
         args.extend([
             "--port", str(cfg["port"]), "--streams", str(cfg["streams"]),
             "--race", str(cfg["race"]), "--race-small", str(cfg["race_small"]), "--psk", cfg["psk"],
+            "--direction", str(cfg.get("direction", "direct") or "direct"),
         ])
         if int(cfg.get("stream_ttl", 0) or 0) > 0:
             args.extend(["--stream-ttl", str(int(cfg["stream_ttl"]))])
@@ -541,6 +573,20 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
             args.extend(["--obfs", "xor"])
         if int(cfg.get("ecmp_guard", 1)) == 0:
             args.extend(["--ecmp-guard", "0"])
+        ls, rs = cfg.get("local_spoof", ""), cfg.get("remote_spoof", "")
+        if ls and rs and (ls != cfg["iran_public_ip"] or rs != cfg["kharej_public_ip"]):
+            args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
+    elif proto == "udp_rotate":
+        args.extend([
+            "--port", str(cfg["port"]),
+            "--rotate-bytes", str(cfg.get("rotate_bytes", 16384)),
+            "--rotate-pkts", str(cfg.get("rotate_pkts", 20)),
+            "--rotate-ms", str(cfg.get("rotate_ms", 1500)),
+            "--race-small", str(cfg.get("race_small", 2)),
+            "--obfs", str(cfg.get("obfs", "xor") or "xor"),
+            "--psk", cfg["psk"],
+            "--direction", str(cfg.get("direction", "direct") or "direct"),
+        ])
         ls, rs = cfg.get("local_spoof", ""), cfg.get("remote_spoof", "")
         if ls and rs and (ls != cfg["iran_public_ip"] or rs != cfg["kharej_public_ip"]):
             args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
@@ -741,11 +787,13 @@ def deploy_tunnel_pair_sync(
             record["local_port"] = int(deploy_cfg["local_port"])
         if deploy_cfg.get("remote_port"):
             record["remote_port"] = int(deploy_cfg["remote_port"])
-    if proto in ("gre_fou", "ipip_fou", "tcp_tun"):
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate"):
         if deploy_cfg.get("local_spoof"):
             record["local_spoof"] = deploy_cfg["local_spoof"]
         if deploy_cfg.get("remote_spoof"):
             record["remote_spoof"] = deploy_cfg["remote_spoof"]
+    if proto in ("tcp_tun", "udp_rotate"):
+        record["direction"] = str(deploy_cfg.get("direction", "direct") or "direct")
     if proto == "tcp_tun":
         record["streams"] = int(deploy_cfg["streams"])
         record["race"] = int(deploy_cfg["race"])
@@ -753,6 +801,12 @@ def deploy_tunnel_pair_sync(
         record["stream_ttl"] = int(deploy_cfg.get("stream_ttl", 0) or 0)
         record["obfs"] = str(deploy_cfg.get("obfs", "none") or "none")
         record["ecmp_guard"] = int(deploy_cfg.get("ecmp_guard", 1))
+    elif proto == "udp_rotate":
+        record["rotate_bytes"] = int(deploy_cfg.get("rotate_bytes", 16384))
+        record["rotate_pkts"] = int(deploy_cfg.get("rotate_pkts", 20))
+        record["rotate_ms"] = int(deploy_cfg.get("rotate_ms", 1500))
+        record["race_small"] = int(deploy_cfg.get("race_small", 2))
+        record["obfs"] = str(deploy_cfg.get("obfs", "xor") or "xor")
     with _TUNNELS_LOCK:
         managed = [m for m in load_managed_tunnels(tunnels_path_override) if m.get("pair_id") != pair_id]
         managed.append(record)
@@ -1083,15 +1137,16 @@ def _read_endpoint_rebuild_metadata(
         "   m=re.match(r'^\\s*([A-Z0-9_]+)\\s*=\\s*\"?([^\"]*?)\"?\\s*(?:#.*)?$',ln.strip())\n"
         "   if m: r[m.group(1)]=m.group(2)\n"
         " return r\n"
-        "if proto=='tcp_tun':\n"
-        " cf=f'/etc/tcptun/tcptun-{tid}.conf'\n"
-        " if not os.path.isfile(cf): cf=f'/etc/xforwarder-tcptun/tcptun-{tid}.conf'\n"
+        "if proto in ('tcp_tun','udp_rotate'):\n"
+        " cf=f'/etc/tcptun/tcptun-{tid}.conf' if proto=='tcp_tun' else f'/etc/udptun/udptun-{tid}.conf'\n"
+        " if proto=='tcp_tun' and not os.path.isfile(cf): cf=f'/etc/xforwarder-tcptun/tcptun-{tid}.conf'\n"
         " c=kv(cf)\n"
         " d={'local_real':c.get('LOCAL_REAL',''),'remote_real':c.get('REMOTE_REAL',''),'wan_iface':c.get('IF_WAN',''),"
         "'local_tun':c.get('LOCAL_TUN',''),'remote_tun':c.get('REMOTE_TUN',''),'mtu':c.get('MTU') or c.get('TUN_MTU',''),"
         "'port':c.get('PORT') or c.get('SERVER_PORT',''),'psk':c.get('PSK',''),'streams':c.get('STREAMS',''),"
         "'race':c.get('RACE_DATA') or c.get('RACE',''),'race_small':c.get('RACE_SMALL',''),"
         "'stream_ttl':c.get('STREAM_TTL',''),'obfs':c.get('OBFS',''),'ecmp_guard':c.get('ECMP_GUARD',''),"
+        "'rotate_bytes':c.get('ROTATE_BYTES',''),'rotate_pkts':c.get('ROTATE_PKTS',''),'rotate_ms':c.get('ROTATE_MS',''),"
         "'local_spoof':c.get('LOCAL_SPOOF',''),'remote_spoof':c.get('REMOTE_SPOOF','')}\n"
         "else:\n"
         " v=kv(f'/usr/local/bin/{ifn}-up.sh')\n"
@@ -1233,7 +1288,7 @@ def _collect_rebuild_cfg(
 
     if proto == "gre_fou":
         raw_cfg["gre_key"] = _pick(ir_meta.get("gre_key"), kh_meta.get("gre_key"), ir_ep.get("gre_key"), (mrec or {}).get("gre_key"), iran_tid)
-    if proto in ("gre_fou", "ipip_fou", "tcp_tun"):
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate"):
         # Honor explicit override keys (including "" to clear spoofing back to real IPs)
         if "half_spoof" in overrides:
             raw_cfg["half_spoof"] = bool(overrides["half_spoof"])
@@ -1245,6 +1300,8 @@ def _collect_rebuild_cfg(
             raw_cfg["remote_spoof"] = str(overrides["remote_spoof"] or "").strip()
         else:
             raw_cfg["remote_spoof"] = str(_pick(ir_meta.get("remote_spoof"), ir_ep.get("remote_spoof"), (mrec or {}).get("remote_spoof"), "") or "")
+    if proto in ("tcp_tun", "udp_rotate"):
+        raw_cfg["direction"] = str(overrides.get("direction") or (mrec or {}).get("direction") or ir_meta.get("direction") or kh_meta.get("direction") or ir_ep.get("direction") or "direct").lower()
     if proto == "esp_direct":
         old_encap = str(_pick(ir_meta.get("encap"), ir_ep.get("encap"), (mrec or {}).get("encap"), "no") or "no").lower()
         new_encap = str(_pick(overrides.get("encap"), old_encap) or "no").lower()
@@ -1281,6 +1338,13 @@ def _collect_rebuild_cfg(
             if "ecmp_guard" in overrides
             else _pick(ir_meta.get("ecmp_guard"), kh_meta.get("ecmp_guard"), ir_ep.get("ecmp_guard"), (mrec or {}).get("ecmp_guard"), 1)
         )
+        raw_cfg["psk"] = str(_pick(ir_meta.get("psk"), kh_meta.get("psk"), f"xfwd-{secrets.token_hex(8)}"))
+    elif proto == "udp_rotate":
+        raw_cfg["rotate_bytes"] = _pick(overrides.get("rotate_bytes"), (mrec or {}).get("rotate_bytes"), ir_meta.get("rotate_bytes"), kh_meta.get("rotate_bytes"), ir_ep.get("rotate_bytes"), 16384)
+        raw_cfg["rotate_pkts"] = _pick(overrides.get("rotate_pkts"), (mrec or {}).get("rotate_pkts"), ir_meta.get("rotate_pkts"), kh_meta.get("rotate_pkts"), ir_ep.get("rotate_pkts"), 20)
+        raw_cfg["rotate_ms"] = _pick(overrides.get("rotate_ms"), (mrec or {}).get("rotate_ms"), ir_meta.get("rotate_ms"), kh_meta.get("rotate_ms"), ir_ep.get("rotate_ms"), 1500)
+        raw_cfg["race_small"] = _pick(overrides.get("race_small"), (mrec or {}).get("race_small"), ir_meta.get("race_small"), kh_meta.get("race_small"), ir_ep.get("race_small"), 2)
+        raw_cfg["obfs"] = str(overrides["obfs"] if "obfs" in overrides else (_pick(ir_meta.get("obfs"), kh_meta.get("obfs"), ir_ep.get("obfs"), (mrec or {}).get("obfs"), "xor") or "xor"))
         raw_cfg["psk"] = str(_pick(ir_meta.get("psk"), kh_meta.get("psk"), f"xfwd-{secrets.token_hex(8)}"))
 
     return validate_create_tunnel_payload(raw_cfg)
@@ -2120,6 +2184,8 @@ def test_tunnel_end_to_end(
             extra_cmd = f"swanctl --list-sas --ike {shlex.quote(f'esp-tun-{tid}')} 2>/dev/null | grep -q INSTALLED && echo SA_UP=1 || echo SA_UP=0"
         elif proto in ("gre_fou", "ipip_fou"):
             extra_cmd = f"ip fou show 2>/dev/null | awk -v p={port} '$2 == p {{ok=1}} END{{exit !ok}}' && echo FOU_UP=1 || echo FOU_UP=0"
+        elif proto == "udp_rotate":
+            extra_cmd = f"ss -Hunp 2>/dev/null | grep -q udptun && echo UDP_UP=1 || echo UDP_UP=0"
         else:
             extra_cmd = f"ss -Htn state established '( sport = :{port} or dport = :{port} )' 2>/dev/null | grep -q . && echo TCP_ESTAB=1 || echo TCP_ESTAB=0"
 

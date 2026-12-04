@@ -3219,5 +3219,111 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
             self.assertEqual(i18n_js.count(f'"{key}"'), 2)
 
 
+class TestUdpRotateProtocol(unittest.TestCase):
+    def test_udp_rotate_registry_and_files_exist(self):
+        from pathlib import Path
+        from core import tunnel_discovery
+        self.assertIn("udp_rotate", tunnel_discovery.TUNNEL_PROTOCOLS)
+        meta = tunnel_discovery.TUNNEL_PROTOCOLS["udp_rotate"]
+        self.assertEqual(meta["if_prefix"], "udptun")
+        self.assertEqual(meta["subnet_base"], "10.89")
+        self.assertEqual(meta["default_port"], 8450)
+        repo = Path(__file__).resolve().parent.parent
+        self.assertTrue((repo / "tunnels" / "UDP-ROTATE" / "udptun.c").is_file())
+        self.assertTrue((repo / "tunnels" / "UDP-ROTATE" / "udptun.sh").is_file())
+
+    def test_udp_rotate_validation_and_install_command(self):
+        from core import tunnel_manager
+        ok, err, clean = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "udp_rotate",
+            "iran_node_id": "primary",
+            "kharej_node_id": "node-1",
+            "iran_public_ip": "198.51.100.10",
+            "kharej_public_ip": "203.0.113.20",
+            "tunnel_id": 25,
+            "port": 8450,
+            "half_spoof": True,
+            "rotate_bytes": 16384,
+            "rotate_pkts": 20,
+            "rotate_ms": 1500,
+            "race_small": 2,
+            "obfs": "xor",
+            "psk": "xfwd-test-25",
+        })
+        self.assertTrue(ok, err)
+        self.assertEqual(clean["subnet_prefix"], "10.89.25")
+        self.assertEqual(clean["remote_spoof"], "194.225.152.25")
+
+        cmd_ir = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/UDP-ROTATE/udptun.sh", "iran", clean)
+        cmd_kh = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/UDP-ROTATE/udptun.sh", "kharej", clean)
+        self.assertIn("--rotate-bytes 16384", cmd_ir)
+        self.assertIn("--race-small 2", cmd_ir)
+        self.assertIn("--obfs xor", cmd_ir)
+        self.assertIn("--remote-spoof 194.225.152.25", cmd_ir)
+        self.assertIn("--local-spoof 194.225.152.25", cmd_kh)
+
+    def test_reverse_direction_and_half_spoof_both_protocols(self):
+        from core import tunnel_manager
+        for proto, port in (("tcp_tun", 8451), ("udp_rotate", 8450)):
+            ok, err, clean = tunnel_manager.validate_create_tunnel_payload({
+                "protocol": proto,
+                "direction": "reverse",
+                "iran_node_id": "primary",
+                "kharej_node_id": "node-1",
+                "iran_public_ip": "198.51.100.10",
+                "kharej_public_ip": "203.0.113.20",
+                "tunnel_id": 25,
+                "port": port,
+                "half_spoof": True,
+                "psk": "xfwd-rev-25",
+            })
+            self.assertTrue(ok, f"{proto}: {err}")
+            self.assertEqual(clean["direction"], "reverse")
+            self.assertEqual(clean["remote_spoof"], "194.225.152.25")
+            cmd_ir = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/x.sh", "iran", clean)
+            cmd_kh = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/x.sh", "kharej", clean)
+            self.assertIn("--direction reverse", cmd_ir)
+            self.assertIn("--direction reverse", cmd_kh)
+            self.assertIn("--remote-spoof 194.225.152.25", cmd_ir)
+            self.assertIn("--local-spoof 194.225.152.25", cmd_kh)
+
+    def test_udp_rotate_and_direction_edge_cases(self):
+        from core import tunnel_manager
+        base = {
+            "protocol": "udp_rotate",
+            "iran_node_id": "primary",
+            "kharej_node_id": "node-1",
+            "iran_public_ip": "198.51.100.10",
+            "kharej_public_ip": "203.0.113.20",
+            "tunnel_id": 25,
+            "port": 8450,
+            "psk": "xfwd-valid-25",
+        }
+        # Invalid direction
+        ok, err, _ = tunnel_manager.validate_create_tunnel_payload({**base, "direction": "invalid"})
+        self.assertFalse(ok)
+        self.assertIn("direction", err)
+
+        # Invalid rotate_bytes (too small / bool)
+        ok, _, _ = tunnel_manager.validate_create_tunnel_payload({**base, "rotate_bytes": 512})
+        self.assertFalse(ok)
+        ok, _, _ = tunnel_manager.validate_create_tunnel_payload({**base, "rotate_bytes": True})
+        self.assertFalse(ok)
+
+        # Invalid race_small / obfs / PSK injection
+        ok, _, _ = tunnel_manager.validate_create_tunnel_payload({**base, "race_small": 3})
+        self.assertFalse(ok)
+        ok, _, _ = tunnel_manager.validate_create_tunnel_payload({**base, "obfs": "aes"})
+        self.assertFalse(ok)
+        ok, _, _ = tunnel_manager.validate_create_tunnel_payload({**base, "psk": "bad;rm -rf /"})
+        self.assertFalse(ok)
+
+        # i18n parity check for new keys
+        from pathlib import Path
+        i18n_js = (Path(__file__).resolve().parent.parent / "web" / "js" / "modules" / "i18n.js").read_text(encoding="utf-8")
+        for key in ("tunnels.proto_udprotate_name", "tunnels.proto_udprotate_desc", "tunnels.wiz_direction", "tunnels.dir_direct", "tunnels.dir_reverse"):
+            self.assertEqual(i18n_js.count(f'"{key}"'), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1500,7 +1500,7 @@ def _discover_active_tunnel_peers() -> List[Dict[str, str]]:
     ip_bin = _find_system_bin("ip")
     if not ip_bin or not os.path.isdir("/sys/class/net"):
         return []
-    prefixes = ("esp", "tcptun", "ipip", "gre", "awg", "wg", "ftcp")
+    prefixes = ("esp", "tcptun", "udptun", "ipip", "gre", "awg", "wg", "ftcp")
     try:
         res = subprocess.run([ip_bin, "-4", "-j", "addr", "show"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=3)
         if res.returncode != 0:

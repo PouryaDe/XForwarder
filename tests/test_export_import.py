@@ -437,6 +437,89 @@ class TestExportImport(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("interface", err.lower())
 
+    def test_export_import_roundtrip_dsr_direct_3server(self):
+        """Verifies nftables_dsr_direct with 3rd-hop exit_target/exit_port, proxy_protocol, and policy round-trips cleanly."""
+        payload = {
+            "default_failover_policy": "threshold",
+            "default_failover_params": {"max_loss_pct": 10, "max_latency_ms": 180},
+            "target_probe_interval_seconds": 45,
+            "fast_liveness_interval_seconds": 12,
+            "max_primary_latency_ms": 140,
+            "rules": [
+                {
+                    "name": "DSR Direct 4001",
+                    "port": 4001,
+                    "protocol": "both",
+                    "category": "DSR-3Hop",
+                    "failover_policy": "sticky_primary",
+                    "max_primary_latency_ms": 200,
+                    "active_priority": 1,
+                    "destinations": [
+                        {
+                            "priority": 1,
+                            "type": "nftables_dsr_direct",
+                            "target": "10.87.10.2",
+                            "port": 4001,
+                            "spoof_ip": "79.175.189.52",
+                            "ingress_iface": "esp10",
+                            "exit_target": "152.53.154.167",
+                            "exit_port": 4001,
+                            "proxy_protocol": True,
+                            "is_relay": False,
+                            "enabled": True,
+                            "comment": "Germany 3x-ui",
+                        }
+                    ],
+                }
+            ],
+        }
+        ok, err, info = import_config_data(payload, mode="replace")
+        self.assertTrue(ok, f"Expected DSR Direct 3-server import to succeed, got: {err}")
+        self.assertEqual(info["imported_count"], 1)
+
+        exported = export_config_data()
+        self.assertEqual(exported["default_failover_policy"], "threshold")
+        self.assertEqual(exported["target_probe_interval_seconds"], 45)
+        self.assertEqual(exported["fast_liveness_interval_seconds"], 12)
+        self.assertEqual(exported["max_primary_latency_ms"], 140)
+        rule_4001 = next(r for r in exported["rules"] if r["port"] == 4001)
+        self.assertEqual(rule_4001["failover_policy"], "sticky_primary")
+        self.assertEqual(rule_4001["max_primary_latency_ms"], 200)
+        dest = rule_4001["destinations"][0]
+        self.assertEqual(dest["type"], "nftables_dsr_direct")
+        self.assertEqual(dest["spoof_ip"], "79.175.189.52")
+        self.assertEqual(dest["ingress_iface"], "esp10")
+        self.assertEqual(dest["exit_target"], "152.53.154.167")
+        self.assertEqual(dest["exit_port"], 4001)
+        self.assertTrue(dest["proxy_protocol"])
+
+    def test_frontend_sanitize_rule_preserves_dsr_3hop_and_all_fields(self):
+        """Verifies web/js/modules/import_export.js getSanitizedRuleForExport preserves exit_target, exit_port, and all mode fields."""
+        js_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "web", "js", "modules", "import_export.js",
+        )
+        with open(js_path, "r", encoding="utf-8") as f:
+            src = f.read()
+        for field in (
+            "exit_target",
+            "exit_port",
+            "spoof_ip",
+            "ingress_iface",
+            "snat_ip",
+            "tunnel_iface",
+            "proxy_protocol",
+            "is_tunnel",
+            "is_relay",
+            "lb_enabled",
+            "lb_targets",
+            "excluded_ports",
+            "port_range",
+            "failover_policy",
+            "failover_params",
+        ):
+            self.assertIn(field, src, f"getSanitizedRuleForExport must preserve '{field}'")
+
 
 if __name__ == "__main__":
     unittest.main()

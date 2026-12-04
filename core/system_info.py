@@ -50,7 +50,8 @@ DEFAULT_IGNORED_INTERFACES = frozenset({
 VIRTUAL_TUNNEL_PREFIXES = (
     "gre", "ipip", "tunl", "awg", "wg", "ftcp", "sit",
     "ip6tnl", "ip6gre", "gnv", "vxlan", "tun", "tap", "backhaul", "esp", "xfrm",
-    "tcptun"
+    "tcptun",
+    "udptun"
 )
 
 
@@ -514,13 +515,14 @@ def _discover_tunnel_remote_endpoints(
             if m_rem and m_rem.group(1):
                 remote_by_if[ifname] = m_rem.group(1).strip()
 
-    for tid_cfg in glob.glob(os.path.join(tcptun_dir, "tcptun-*.conf")):
-        m_id = re.search(r"/tcptun-(\d+)\.conf$", tid_cfg.replace("\\", "/"))
+    for tid_cfg in glob.glob(os.path.join(tcptun_dir, "tcptun-*.conf")) + glob.glob("/etc/udptun/udptun-*.conf"):
+        m_id = re.search(r"/(?:tcp|udp)tun-(\d+)\.conf$", tid_cfg.replace("\\", "/"))
         if not m_id:
             continue
         txt = _read_text_quiet(tid_cfg)
         m_if = _TCPTUN_IFNAME_RE.search(txt)
-        ifname = (m_if.group(1).strip() if m_if else f"tcptun{m_id.group(1)}")
+        default_prefix = "udptun" if "/udptun-" in tid_cfg.replace("\\", "/") else "tcptun"
+        ifname = (m_if.group(1).strip() if m_if else f"{default_prefix}{m_id.group(1)}")
         if ifname in wanted and ifname not in remote_by_if:
             m_rem = _REMOTE_REAL_RE.search(txt)
             if m_rem and m_rem.group(1):
@@ -762,6 +764,8 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
                 friendly_type = "WireGuard Tunnel"
             elif "tcptun" in lower_name:
                 friendly_type = "TCP-TUN Tunnel"
+            elif "udptun" in lower_name:
+                friendly_type = "UDP-ROTATE Tunnel"
             elif "tun" in lower_name:
                 friendly_type = "L3 Tunnel"
             elif "tap" in lower_name:
