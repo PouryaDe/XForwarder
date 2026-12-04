@@ -6,7 +6,7 @@
 #  Interface: tcptun<ID> | Default Subnet: 10.88.<ID>.0/30
 # ==============================================================================
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BLUE='\033[0;34m'; CYAN='\033[0;36m'; MAGENTA='\033[0;35m'
@@ -92,7 +92,12 @@ find_free_tunnel_subnet() {
 }
 
 ensure_tcptun_binary() {
-    if [ -x "$TCPTUN_BIN" ]; then
+    local src_hash="" bin_hash=""
+    if [ -f "$TCPTUN_SRC" ] && command -v sha256sum &>/dev/null; then
+        src_hash=$(sha256sum "$TCPTUN_SRC" 2>/dev/null | awk '{print $1}')
+        bin_hash=$(cat "${TCPTUN_BIN}.sha256" 2>/dev/null || true)
+    fi
+    if [ -x "$TCPTUN_BIN" ] && { [ -z "$src_hash" ] || [ "$src_hash" = "$bin_hash" ]; }; then
         return 0
     fi
     if [ ! -f "$TCPTUN_SRC" ]; then
@@ -106,6 +111,7 @@ ensure_tcptun_binary() {
     msg_info "Compiling $TCPTUN_SRC -> $TCPTUN_BIN ..."
     if gcc -O2 -Wall -Wextra -o "$TCPTUN_BIN" "$TCPTUN_SRC"; then
         chmod +x "$TCPTUN_BIN"
+        [ -n "$src_hash" ] && printf '%s\n' "$src_hash" > "${TCPTUN_BIN}.sha256" 2>/dev/null || true
         msg_ok "Compiled $TCPTUN_BIN successfully."
     else
         msg_err "Compilation failed."
@@ -407,7 +413,7 @@ cli_tcptun_list_json() {
     local first=1 f st link_up role
     for f in "${files[@]}"; do
         [ -f "$f" ] || continue
-        local TUN_ID="" IFNAME="" MODE="" LOCAL_REAL="" REMOTE_REAL="" PORT="" STREAMS="" RACE_DATA="2" RACE_SMALL="3" PSK="" LOCAL_TUN="" REMOTE_TUN="" MTU="1400"
+        local TUN_ID="" IFNAME="" MODE="" LOCAL_REAL="" REMOTE_REAL="" PORT="" STREAMS="" RACE_DATA="2" RACE_SMALL="3" STREAM_TTL="0" PSK="" LOCAL_TUN="" REMOTE_TUN="" MTU="1400"
         # shellcheck disable=SC1090
         source "$f"
         [ -n "$TUN_ID" ] || continue
@@ -418,11 +424,11 @@ cli_tcptun_list_json() {
         ip link show dev "${IFNAME}" 2>/dev/null | grep -q "UP" && link_up="true"
         [ $first -eq 0 ] && printf ','
         first=0
-        printf '{"id":%s,"protocol":"tcp_tun","ifname":"%s","role":"%s","mode":"%s","local_real":"%s","remote_real":"%s","local_tun":"%s","remote_tun":"%s","mtu":%s,"port":%s,"streams":%s,"race":%s,"race_small":%s,"service":"tcptun-tunnel-%s.service","status":"%s","link_up":%s}' \
+        printf '{"id":%s,"protocol":"tcp_tun","ifname":"%s","role":"%s","mode":"%s","local_real":"%s","remote_real":"%s","local_tun":"%s","remote_tun":"%s","mtu":%s,"port":%s,"streams":%s,"race":%s,"race_small":%s,"stream_ttl":%s,"service":"tcptun-tunnel-%s.service","status":"%s","link_up":%s}' \
             "$TUN_ID" "$(tcptun_json_escape "$IFNAME")" "$role" "$(tcptun_json_escape "$MODE")" \
             "$(tcptun_json_escape "$LOCAL_REAL")" "$(tcptun_json_escape "$REMOTE_REAL")" \
             "$(tcptun_json_escape "$LOCAL_TUN")" "$(tcptun_json_escape "$REMOTE_TUN")" \
-            "${MTU:-1400}" "${PORT:-443}" "${STREAMS:-8}" "${RACE_DATA:-2}" "${RACE_SMALL:-3}" \
+            "${MTU:-1400}" "${PORT:-443}" "${STREAMS:-8}" "${RACE_DATA:-2}" "${RACE_SMALL:-3}" "${STREAM_TTL:-0}" \
             "$TUN_ID" "$(tcptun_json_escape "$st")" "$link_up"
     done
     printf ']\n'
@@ -431,7 +437,7 @@ cli_tcptun_list_json() {
 cli_tcptun_install() {
     local TUN_ID="$1" ROLE_IN="$2" LOCAL_REAL="$3" REMOTE_REAL="$4"
     local PORT="${5:-443}" STREAMS="${6:-8}" RACE_DATA="${7:-2}" RACE_SMALL="${8:-3}"
-    local PSK="${9:-}" SUBNET_PREFIX="${10:-}" MTU="${11:-1400}"
+    local PSK="${9:-}" SUBNET_PREFIX="${10:-}" MTU="${11:-1400}" STREAM_TTL="${12:-0}"
 
     [[ "$TUN_ID" =~ ^[0-9]+$ ]] && [ "$TUN_ID" -ge 1 ] && [ "$TUN_ID" -le 254 ] || { msg_err "Invalid Tunnel ID: ${TUN_ID}"; return 1; }
     [ "$ROLE_IN" = "iran" ] || [ "$ROLE_IN" = "kharej" ] || [ "$ROLE_IN" = "client" ] || [ "$ROLE_IN" = "server" ] || { msg_err "Invalid role: ${ROLE_IN}"; return 1; }
@@ -457,6 +463,7 @@ cli_tcptun_install() {
     [[ "$STREAMS" =~ ^[0-9]+$ ]] && [ "$STREAMS" -ge 1 ] && [ "$STREAMS" -le 16 ] || STREAMS=8
     [[ "$RACE_DATA" =~ ^[0-9]+$ ]] && [ "$RACE_DATA" -ge 1 ] && [ "$RACE_DATA" -le 4 ] || RACE_DATA=2
     [[ "$RACE_SMALL" =~ ^[0-9]+$ ]] && [ "$RACE_SMALL" -ge 1 ] && [ "$RACE_SMALL" -le 6 ] || RACE_SMALL=3
+    [[ "$STREAM_TTL" =~ ^[0-9]+$ ]] && [ "$STREAM_TTL" -ge 0 ] && [ "$STREAM_TTL" -le 3600 ] || STREAM_TTL=0
     [ -z "$PSK" ] && PSK="xmanager-tcptun-${TUN_ID}"
     [ -z "$SUBNET_PREFIX" ] && SUBNET_PREFIX=$(find_free_tunnel_subnet "$TUN_ID")
     [[ "$MTU" =~ ^[0-9]+$ ]] && [ "$MTU" -ge 1200 ] && [ "$MTU" -le 1460 ] || MTU=1400
@@ -487,6 +494,7 @@ PORT=${PORT}
 STREAMS=${STREAMS}
 RACE_DATA=${RACE_DATA}
 RACE_SMALL=${RACE_SMALL}
+STREAM_TTL=${STREAM_TTL}
 PSK=${PSK}
 LOCAL_TUN=${LOCAL_TUN}
 REMOTE_TUN=${REMOTE_TUN}
@@ -511,6 +519,7 @@ EOF
     chmod +x "$UP_SCRIPT"
 
     local EXEC_ARGS="--mode ${MODE_STR} --ifname ${IFNAME} --port ${PORT} --streams ${STREAMS} --race ${RACE_DATA} --race-small ${RACE_SMALL} --psk ${PSK}"
+    [ "$STREAM_TTL" -gt 0 ] && EXEC_ARGS="${EXEC_ARGS} --stream-ttl ${STREAM_TTL}"
     [ "$MODE_STR" = "client" ] && EXEC_ARGS="${EXEC_ARGS} --remote ${REMOTE_REAL}"
 
     cat <<EOF >"${SYSTEMD_DIR}/tcptun-tunnel-${TUN_ID}.service"
@@ -610,7 +619,7 @@ check_root
 if [ $# -gt 0 ]; then
     CLI_ACTION="" CLI_NONINTERACTIVE=0 CLI_JSON=0 CLI_ID="" CLI_ROLE=""
     CLI_LOCAL_IP="" CLI_REMOTE_IP="" CLI_PORT="443" CLI_STREAMS="8"
-    CLI_RACE="2" CLI_RACE_SMALL="3" CLI_PSK="" CLI_SUBNET="" CLI_MTU="1400"
+    CLI_RACE="2" CLI_RACE_SMALL="3" CLI_STREAM_TTL="0" CLI_PSK="" CLI_SUBNET="" CLI_MTU="1400"
     while [ $# -gt 0 ]; do
         case "$1" in
             --non-interactive) CLI_NONINTERACTIVE=1; shift ;;
@@ -624,6 +633,7 @@ if [ $# -gt 0 ]; then
             --streams) CLI_STREAMS="${2:-}"; shift 2 ;;
             --race) CLI_RACE="${2:-}"; shift 2 ;;
             --race-small) CLI_RACE_SMALL="${2:-}"; shift 2 ;;
+            --stream-ttl) CLI_STREAM_TTL="${2:-0}"; shift 2 ;;
             --psk) CLI_PSK="${2:-}"; shift 2 ;;
             --subnet) CLI_SUBNET="${2:-}"; shift 2 ;;
             --mtu) CLI_MTU="${2:-}"; shift 2 ;;
@@ -636,7 +646,7 @@ if [ $# -gt 0 ]; then
             cli_tcptun_list_json
             exit 0 ;;
         install)
-            cli_tcptun_install "$CLI_ID" "$CLI_ROLE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_PORT" "$CLI_STREAMS" "$CLI_RACE" "$CLI_RACE_SMALL" "$CLI_PSK" "$CLI_SUBNET" "$CLI_MTU"
+            cli_tcptun_install "$CLI_ID" "$CLI_ROLE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_PORT" "$CLI_STREAMS" "$CLI_RACE" "$CLI_RACE_SMALL" "$CLI_PSK" "$CLI_SUBNET" "$CLI_MTU" "$CLI_STREAM_TTL"
             rc=$?
             [ "$CLI_JSON" -eq 1 ] && [ $rc -eq 0 ] && cli_tcptun_list_json
             exit $rc ;;
@@ -656,8 +666,12 @@ if [ $# -gt 0 ]; then
             systemctl restart "tcptun-tunnel-${CLI_ID}.service" "tcptun-keepalive-${CLI_ID}.service" "tcptun-watchdog-${CLI_ID}.timer"
             exit $? ;;
         optimize)
+            ensure_tcptun_binary || exit 1
             apply_kernel_tuning
-            exit $? ;;
+            if [[ "$CLI_ID" =~ ^[0-9]+$ ]] && systemctl is-active --quiet "tcptun-tunnel-${CLI_ID}.service" 2>/dev/null; then
+                systemctl restart "tcptun-tunnel-${CLI_ID}.service" "tcptun-keepalive-${CLI_ID}.service" "tcptun-watchdog-${CLI_ID}.timer" || true
+            fi
+            exit 0 ;;
         *)
             msg_err "Unsupported --action '${CLI_ACTION}'"
             exit 2 ;;

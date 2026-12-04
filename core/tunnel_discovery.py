@@ -169,7 +169,7 @@ def parse_tcptun_tokens(tokens):
     i = 0
     while i < len(tokens):
         tok = tokens[i]
-        if tok in ("--mode", "--ifname", "--remote", "--port", "--streams", "--race", "--race-small") and i + 1 < len(tokens):
+        if tok in ("--mode", "--ifname", "--remote", "--port", "--streams", "--race", "--race-small", "--stream-ttl") and i + 1 < len(tokens):
             parsed[tok] = tokens[i + 1]
             i += 2
             continue
@@ -327,6 +327,7 @@ for cfg in sorted(glob.glob("/etc/tcptun/tcptun-*.conf")):
         "local_tun": ltun, "remote_tun": v.get("REMOTE_TUN") or derive_remote(ltun),
         "mtu": int(v.get("MTU") or live_mtu or 1400), "port": int(v.get("PORT") or 4433),
         "streams": int(v.get("STREAMS") or 8), "race": int(v.get("RACE_DATA") or 2), "race_small": int(v.get("RACE_SMALL") or 3),
+        "stream_ttl": int(v.get("STREAM_TTL") or 0),
         "service": f"tcptun-tunnel-{tid}.service", "status": svc_active(f"tcptun-tunnel-{tid}.service"), "link_up": up_ok,
     })
 
@@ -405,6 +406,7 @@ for unit in sorted(set(unit_files)):
         "streams": int(args.get("--streams") or 8),
         "race": int(args.get("--race") or 2),
         "race_small": int(args.get("--race-small") or 3),
+        "stream_ttl": int(args.get("--stream-ttl") or 0),
         "service": svc_name, "status": svc_active(svc_name), "link_up": up_ok,
     })
 
@@ -433,6 +435,7 @@ for net_path in sorted(glob.glob("/sys/class/net/tcptun*")):
         "streams": int(args.get("--streams") or 8),
         "race": int(args.get("--race") or 2),
         "race_small": int(args.get("--race-small") or 3),
+        "stream_ttl": int(args.get("--stream-ttl") or 0),
         "service": f"tcptun-tunnel-{tid}.service",
         "status": svc_active(f"tcptun-tunnel-{tid}.service"),
         "link_up": up_ok,
@@ -503,6 +506,7 @@ def parse_node_tunnels_output(stdout: str, node_id: str, node_label: str = "") -
             "streams": entry.get("streams"),
             "race": entry.get("race"),
             "race_small": entry.get("race_small"),
+            "stream_ttl": entry.get("stream_ttl"),
             "local_spoof": entry.get("local_spoof", ""),
             "remote_spoof": entry.get("remote_spoof", ""),
             "service": str(entry.get("service", "")),

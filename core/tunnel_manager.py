@@ -450,18 +450,24 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
             clean["auto_probe_ports"] = bool(raw.get("auto_probe_ports"))
 
     if proto == "tcp_tun":
+        raw_tcp_ints = (
+            raw.get("streams", 6),
+            raw.get("race", 2),
+            raw.get("race_small", 3),
+            raw.get("stream_ttl", 0) or 0,
+        )
+        if any(isinstance(v, bool) for v in raw_tcp_ints):
+            return False, "streams, race, race_small, and stream_ttl must be integers", {}
         try:
-            streams = int(raw.get("streams", 6))
-            race = int(raw.get("race", 2))
-            race_small = int(raw.get("race_small", 3))
+            streams, race, race_small, stream_ttl = (int(v) for v in raw_tcp_ints)
         except (TypeError, ValueError):
-            return False, "streams, race, and race_small must be integers", {}
-        if not (1 <= streams <= 16) or not (1 <= race <= 4) or not (1 <= race_small <= 6):
-            return False, "Invalid TCP-TUN stream/race counts", {}
+            return False, "streams, race, race_small, and stream_ttl must be integers", {}
+        if not (1 <= streams <= 16) or not (1 <= race <= 4) or not (1 <= race_small <= 6) or not (0 <= stream_ttl <= 3600):
+            return False, "Invalid TCP-TUN stream/race/ttl counts", {}
         psk = str(raw.get("psk", "") or "").strip() or f"xfwd-{secrets.token_hex(8)}"
         if not _PSK_SAFE_REGEX.fullmatch(psk):
             return False, "TCP-TUN PSK must be 4-64 alphanumeric, '-' or '_' characters", {}
-        clean["streams"], clean["race"], clean["race_small"], clean["psk"] = streams, race, race_small, psk
+        clean["streams"], clean["race"], clean["race_small"], clean["stream_ttl"], clean["psk"] = streams, race, race_small, stream_ttl, psk
 
     return True, "", clean
 
@@ -509,6 +515,8 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
             "--port", str(cfg["port"]), "--streams", str(cfg["streams"]),
             "--race", str(cfg["race"]), "--race-small", str(cfg["race_small"]), "--psk", cfg["psk"],
         ])
+        if int(cfg.get("stream_ttl", 0) or 0) > 0:
+            args.extend(["--stream-ttl", str(int(cfg["stream_ttl"]))])
     return " ".join(shlex.quote(a) for a in args)
 
 
@@ -1037,11 +1045,14 @@ def _read_endpoint_rebuild_metadata(
         "   if m: r[m.group(1)]=m.group(2)\n"
         " return r\n"
         "if proto=='tcp_tun':\n"
-        " c=kv(f'/etc/xforwarder-tcptun/tcptun-{tid}.conf')\n"
+        " cf=f'/etc/tcptun/tcptun-{tid}.conf'\n"
+        " if not os.path.isfile(cf): cf=f'/etc/xforwarder-tcptun/tcptun-{tid}.conf'\n"
+        " c=kv(cf)\n"
         " d={'local_real':c.get('LOCAL_REAL',''),'remote_real':c.get('REMOTE_REAL',''),'wan_iface':c.get('IF_WAN',''),"
-        "'local_tun':c.get('LOCAL_TUN',''),'remote_tun':c.get('REMOTE_TUN',''),'mtu':c.get('TUN_MTU',''),"
-        "'port':c.get('SERVER_PORT',''),'psk':c.get('PSK',''),'streams':c.get('STREAMS',''),"
-        "'race':c.get('RACE',''),'race_small':c.get('RACE_SMALL','')}\n"
+        "'local_tun':c.get('LOCAL_TUN',''),'remote_tun':c.get('REMOTE_TUN',''),'mtu':c.get('MTU') or c.get('TUN_MTU',''),"
+        "'port':c.get('PORT') or c.get('SERVER_PORT',''),'psk':c.get('PSK',''),'streams':c.get('STREAMS',''),"
+        "'race':c.get('RACE_DATA') or c.get('RACE',''),'race_small':c.get('RACE_SMALL',''),"
+        "'stream_ttl':c.get('STREAM_TTL','')}\n"
         "else:\n"
         " v=kv(f'/usr/local/bin/{ifn}-up.sh')\n"
         " d={'local_real':v.get('LOCAL_REAL',''),'remote_real':v.get('REMOTE_REAL',''),'wan_iface':v.get('IF_WAN',''),"
@@ -1206,6 +1217,7 @@ def _collect_rebuild_cfg(
         raw_cfg["streams"] = _pick(ir_meta.get("streams"), kh_meta.get("streams"), ir_ep.get("streams"), 6)
         raw_cfg["race"] = _pick(ir_meta.get("race"), kh_meta.get("race"), ir_ep.get("race"), 2)
         raw_cfg["race_small"] = _pick(ir_meta.get("race_small"), kh_meta.get("race_small"), ir_ep.get("race_small"), 3)
+        raw_cfg["stream_ttl"] = _pick(ir_meta.get("stream_ttl"), kh_meta.get("stream_ttl"), ir_ep.get("stream_ttl"), 0)
         raw_cfg["psk"] = str(_pick(ir_meta.get("psk"), kh_meta.get("psk"), f"xfwd-{secrets.token_hex(8)}"))
 
     return validate_create_tunnel_payload(raw_cfg)

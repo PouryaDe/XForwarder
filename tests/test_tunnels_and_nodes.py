@@ -2498,6 +2498,7 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
 
     def test_secondary_ip_recommendation_and_auto_encap_port_probe(self):
         """Verifies secondary-IP host preference, Kharej IP-bound ECMP probing, and optimize encap port probing."""
+        from pathlib import Path
         from unittest.mock import patch
         from core import ssh_nodes, tunnel_discovery, tunnel_manager
 
@@ -2576,6 +2577,172 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
             self.assertEqual(saved["encap"], "yes")
             self.assertEqual(saved["local_port"], 4502)
             self.assertEqual(saved["remote_port"], 45260)
+
+        # 4) TCP-TUN stream_ttl validation, install CLI flag, and tcptun.c batch/epoll/stream-ttl invariants
+        ok_tcp, err_tcp, clean_tcp = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "tcp_tun", "iran_node_id": "primary", "kharej_node_id": "kh-sec",
+            "tunnel_id": 28, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.26",
+            "port": 8443, "streams": 4, "race": 1, "race_small": 2, "stream_ttl": 12,
+        })
+        self.assertTrue(ok_tcp, err_tcp)
+        self.assertEqual(clean_tcp["stream_ttl"], 12)
+        cmd_tcp = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/TCP-TUN/tcptun.sh", "iran", clean_tcp)
+        self.assertIn("--stream-ttl 12", cmd_tcp)
+        ok_bad_ttl, _, _ = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "tcp_tun", "iran_node_id": "primary", "kharej_node_id": "kh-sec",
+            "tunnel_id": 28, "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.26",
+            "stream_ttl": 99999,
+        })
+        self.assertFalse(ok_bad_ttl)
+
+        repo = Path(__file__).resolve().parent.parent
+        tcptun_c = (repo / "tunnels" / "TCP-TUN" / "tcptun.c").read_text(encoding="utf-8")
+        tcptun_sh = (repo / "tunnels" / "TCP-TUN" / "tcptun.sh").read_text(encoding="utf-8")
+        self.assertIn("epoll_out_armed", tcptun_c)
+        self.assertIn("TUN_BATCH_MAX", tcptun_c)
+        self.assertIn("--stream-ttl", tcptun_c)
+        self.assertIn("start_stream_drain", tcptun_c)
+        self.assertIn(".sha256", tcptun_sh)
+        self.assertIn("--stream-ttl", tcptun_sh)
+
+    def test_tcptun_stream_ttl_discovery_rebuild_and_edge_cases(self):
+        """Verifies TCP-TUN validation edge cases, stream_ttl discovery/rebuild preservation, and C safety invariants."""
+        import json
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from core import tunnel_discovery, tunnel_manager
+
+        base_payload = {
+            "protocol": "tcp_tun",
+            "iran_node_id": "primary",
+            "kharej_node_id": "kh-sec",
+            "tunnel_id": 28,
+            "iran_public_ip": "198.51.100.1",
+            "kharej_public_ip": "203.0.113.26",
+            "port": 8443,
+            "streams": 4,
+            "race": 1,
+            "race_small": 2,
+        }
+
+        # 1. Default stream_ttl=0 works cleanly and omits --stream-ttl for backward compatibility
+        ok0, err0, clean0 = tunnel_manager.validate_create_tunnel_payload(dict(base_payload, stream_ttl=0))
+        self.assertTrue(ok0, err0)
+        self.assertEqual(clean0["stream_ttl"], 0)
+        cmd0 = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/TCP-TUN/tcptun.sh", "iran", clean0)
+        self.assertNotIn("--stream-ttl", cmd0)
+
+        # 2. Boundary & invalid/boolean rejection on TCP-TUN integer parameters
+        ok_max, err_max, clean_max = tunnel_manager.validate_create_tunnel_payload(dict(base_payload, stream_ttl=3600))
+        self.assertTrue(ok_max, err_max)
+        self.assertEqual(clean_max["stream_ttl"], 3600)
+
+        for bad_patch in (
+            {"stream_ttl": -1},
+            {"stream_ttl": 3601},
+            {"stream_ttl": "abc"},
+            {"stream_ttl": True},
+            {"streams": False},
+            {"race": True},
+        ):
+            ok_bad, msg_bad, _ = tunnel_manager.validate_create_tunnel_payload({**base_payload, **bad_patch})
+            self.assertFalse(ok_bad, f"Expected failure for {bad_patch}")
+            self.assertTrue(bool(msg_bad))
+
+        # 3. Token parsing, endpoint normalization, and rebuild config preservation for stream_ttl
+        self.assertIn("--stream-ttl", tunnel_discovery._NODE_DISCOVERY_SCRIPT)
+        ns = {}
+        script_prefix = tunnel_discovery._NODE_DISCOVERY_SCRIPT.split("def parse_tcptun_tokens", 1)[1].split("\ndef ", 1)[0]
+        exec("def parse_tcptun_tokens" + script_prefix, ns)
+        parsed = ns["parse_tcptun_tokens"](
+            ["--mode", "client", "--ifname", "tcptun28", "--port", "8443", "--streams", "4", "--race", "1", "--race-small", "2", "--stream-ttl", "12"]
+        )
+        self.assertEqual(parsed["--stream-ttl"], "12")
+        self.assertEqual(parsed["--streams"], "4")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            nodes_file = os.path.join(tmp, "nodes.json")
+            tun_file = os.path.join(tmp, "tunnels.json")
+            ssh_dir = os.path.join(tmp, "ssh")
+            os.makedirs(ssh_dir, exist_ok=True)
+            with open(nodes_file, "w", encoding="utf-8") as f:
+                json.dump([
+                    {"id": "primary", "label": "primary", "host": "198.51.100.1", "profile": {"wan_iface": "eth0"}},
+                    {"id": "kh-sec", "label": "kh-sec", "host": "203.0.113.26", "auth_type": "key", "profile": {"wan_iface": "ens3"}},
+                ], f)
+            with open(tun_file, "w", encoding="utf-8") as f:
+                json.dump([], f)
+
+            raw_ep = [{
+                "id": 28, "protocol": "tcp_tun", "ifname": "tcptun28", "role": "iran", "mode": "client",
+                "local_real": "198.51.100.1", "remote_real": "203.0.113.26",
+                "local_tun": "10.88.28.1/30", "remote_tun": "10.88.28.2", "mtu": 1400, "port": 8443,
+                "streams": 4, "race": 1, "race_small": 2, "stream_ttl": 12,
+                "service": "tcptun-tunnel-28.service", "status": "active", "link_up": True,
+            }]
+            res = tunnel_discovery.discover_node_tunnels(
+                "primary", "primary",
+                nodes_path_override=nodes_file, ssh_dir_override=ssh_dir,
+                runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(raw_ep), stderr=""),
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["tunnels"][0]["stream_ttl"], 12)
+
+            pair = {
+                "pair_id": "tcp_tun:primary:28->kh-sec:28",
+                "label": "TCP-TUN #28",
+                "protocol": "tcp_tun",
+                "subnet_prefix": "10.88.28",
+                "iran": res["tunnels"][0],
+                "kharej": {
+                    **res["tunnels"][0], "node_id": "kh-sec", "role": "kharej", "mode": "server",
+                    "local_real": "203.0.113.26", "remote_real": "198.51.100.1",
+                },
+            }
+            with patch("core.tunnel_manager._read_endpoint_rebuild_metadata", side_effect=[
+                {"local_tun": "10.88.28.1/30", "streams": "4", "race": "1", "race_small": "2", "stream_ttl": "12", "psk": "xfwd-test-key"},
+                {"local_tun": "10.88.28.2/30", "streams": "4", "race": "1", "race_small": "2", "stream_ttl": "12", "psk": "xfwd-test-key"},
+            ]):
+                ok_rb, err_rb, rb_cfg = tunnel_manager._collect_rebuild_cfg(
+                    pair, [("primary", 28), ("kh-sec", 28)], "tcp_tun", pair["pair_id"], {},
+                    nodes_path_override=nodes_file, tunnels_path_override=tun_file, ssh_dir_override=ssh_dir,
+                )
+            self.assertTrue(ok_rb, err_rb)
+            self.assertEqual(rb_cfg["stream_ttl"], 12)
+            self.assertEqual(rb_cfg["streams"], 4)
+            self.assertEqual(rb_cfg["race"], 1)
+
+            # Fallback to empty metadata should cleanly default stream_ttl from endpoint (or 0 if absent)
+            pair_no_ttl = {
+                **pair,
+                "iran": {**res["tunnels"][0], "stream_ttl": None},
+                "kharej": {**pair["kharej"], "stream_ttl": None},
+            }
+            with patch("core.tunnel_manager._read_endpoint_rebuild_metadata", side_effect=[
+                {"local_tun": "10.88.28.1/30", "psk": "xfwd-test-key"},
+                {"local_tun": "10.88.28.2/30", "psk": "xfwd-test-key"},
+            ]):
+                ok_fb, err_fb, fb_cfg = tunnel_manager._collect_rebuild_cfg(
+                    pair_no_ttl, [("primary", 28), ("kh-sec", 28)], "tcp_tun", pair["pair_id"], {},
+                    nodes_path_override=nodes_file, tunnels_path_override=tun_file, ssh_dir_override=ssh_dir,
+                )
+            self.assertTrue(ok_fb, err_fb)
+            self.assertEqual(fb_cfg["stream_ttl"], 0)
+
+        # 4. C/Bash structural & LF line-ending safety invariants
+        repo = Path(__file__).resolve().parent.parent
+        tcptun_c_raw = (repo / "tunnels" / "TCP-TUN" / "tcptun.c").read_bytes()
+        tcptun_sh_raw = (repo / "tunnels" / "TCP-TUN" / "tcptun.sh").read_bytes()
+        self.assertNotIn(b"\r\n", tcptun_c_raw)
+        self.assertNotIn(b"\r\n", tcptun_sh_raw)
+        tcptun_c = tcptun_c_raw.decode("utf-8")
+        self.assertIn("g_server_excess_since", tcptun_c)
+        self.assertIn("CONNECT_TIMEOUT_SECS", tcptun_c)
+        self.assertIn("ready_cnt = new_cnt;", tcptun_c)
+        self.assertIn("g_port < 1 || g_port > 65535", tcptun_c)
+        self.assertNotIn("setsockopt(st->fd, IPPROTO_TCP, TCP_QUICKACK", tcptun_c)
 
 
 if __name__ == "__main__":

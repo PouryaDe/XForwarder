@@ -1,11 +1,15 @@
 /*
  * tcptun.c - Lightweight Multi-Stream L3 TUN-over-TCP Daemon for XManager
  *
- * Bridges a Linux TUN interface (IFF_TUN | IFF_NOPI) over 1..N persistent
+ * Bridges a Linux TUN interface (IFF_TUN | IFF_NO_PI) over 1..N persistent
  * TCP connections with:
  *   - 32-bit sequence-deduplicated multi-stream packet racing (--race / --race-small)
  *     so packet drops on one TCP stream are transparently masked by another
  *     healthy stream without waiting for TCP RTO.
+ *   - Batched TUN-to-TCP coalescing and cached EPOLLOUT state to minimize
+ *     send() and epoll_ctl() syscalls under load.
+ *   - Optional make-before-break periodic stream rotation (--stream-ttl <sec>)
+ *     so long-lived flows stay under upstream per-flow policer windows with --race 1.
  *   - Shallow queues (TCP_NOTSENT_LOWAT + 32KB TX buffer) to prevent bufferbloat.
  *   - 5-tuple flow hashing for data streams and dedicated ICMP lane support.
  *
@@ -37,10 +41,13 @@
 #define PKT_HDR_LEN 6 /* 2-byte length + 4-byte sequence */
 #define RX_BUF_SIZE (128 * 1024)
 #define TX_BUF_SIZE (32 * 1024)
+#define TUN_BATCH_MAX 64
 #define NOTSENT_LOWAT_BYTES 16384
 #define DEDUP_WIN 4096
 #define DEDUP_WORDS (DEDUP_WIN / 64)
 #define SMALL_PKT_THRESHOLD 256
+#define DRAIN_GRACE_SECS 3
+#define CONNECT_TIMEOUT_SECS 10
 
 #define AUTH_MAGIC "XMTUN2"
 #define AUTH_MAGIC_LEN 6
@@ -56,7 +63,14 @@ typedef struct {
     int fd;
     int authed;
     int connecting;
+    int epoll_out_armed;
+    int draining;
+    int wr_shut;
+    int slot_group;
+    uint64_t auth_seq;
     time_t last_attempt;
+    time_t rotate_at;
+    time_t drain_started_at;
 
     uint8_t rx_buf[RX_BUF_SIZE];
     size_t rx_len;
@@ -83,11 +97,15 @@ static int g_port = 443;
 static int g_num_streams = 8;
 static int g_race_data = 2;
 static int g_race_small = 3;
+static int g_stream_ttl = 0;
 static char g_psk[MAX_PSK_LEN] = "xmanager-default-psk";
 static tcp_stream_t g_streams[MAX_CONN];
+static time_t g_lane_last_attempt[MAX_STREAMS];
 static dedup_win_t g_dedup;
 static uint32_t g_tx_seq = 0;
 static uint32_t g_rr_cursor = 0;
+static uint64_t g_auth_seq = 0;
+static time_t g_server_excess_since = 0;
 
 static void handle_sig(int sig) {
     (void)sig;
@@ -141,6 +159,13 @@ static int epoll_add(int fd, uint32_t events, void *ptr) {
     ev.events = events;
     ev.data.ptr = ptr;
     return epoll_ctl(g_epoll_fd, EPOLL_CTL_ADD, fd, &ev);
+}
+
+static void set_epoll_out(tcp_stream_t *st, int arm) {
+    if (st->fd < 0 || st->epoll_out_armed == arm) return;
+    if (epoll_mod(st->fd, arm ? (EPOLLIN | EPOLLOUT) : EPOLLIN, st) == 0) {
+        st->epoll_out_armed = arm;
+    }
 }
 
 static int open_tun(const char *dev) {
@@ -225,12 +250,33 @@ static void close_stream(tcp_stream_t *st) {
     }
     st->authed = 0;
     st->connecting = 0;
+    st->epoll_out_armed = 0;
+    st->draining = 0;
+    st->wr_shut = 0;
+    st->slot_group = -1;
+    st->auth_seq = 0;
+    st->rotate_at = 0;
+    st->drain_started_at = 0;
     st->rx_len = 0;
     st->tx_head = 0;
     st->tx_tail = 0;
 }
 
+static void start_stream_drain(tcp_stream_t *st, time_t now) {
+    if (st->fd < 0 || st->draining) return;
+    st->draining = 1;
+    st->drain_started_at = now;
+    if (st->tx_head == st->tx_tail && !st->wr_shut) {
+        shutdown(st->fd, SHUT_WR);
+        st->wr_shut = 1;
+    }
+}
+
 static int queue_tx(tcp_stream_t *st, const uint8_t *data, size_t len) {
+    if (st->tx_head == st->tx_tail) {
+        st->tx_head = 0;
+        st->tx_tail = 0;
+    }
     size_t used = st->tx_tail - st->tx_head;
     if (used + len > TX_BUF_SIZE) {
         if (st->tx_head > 0) {
@@ -257,7 +303,7 @@ static int flush_tx(tcp_stream_t *st) {
         if (n > 0) {
             st->tx_head += (size_t)n;
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            epoll_mod(st->fd, EPOLLIN | EPOLLOUT, st);
+            set_epoll_out(st, 1);
             return 0;
         } else {
             return -1;
@@ -265,7 +311,11 @@ static int flush_tx(tcp_stream_t *st) {
     }
     st->tx_head = 0;
     st->tx_tail = 0;
-    epoll_mod(st->fd, EPOLLIN, st);
+    set_epoll_out(st, 0);
+    if (st->draining && !st->wr_shut) {
+        shutdown(st->fd, SHUT_WR);
+        st->wr_shut = 1;
+    }
     return 0;
 }
 
@@ -275,12 +325,47 @@ static void send_auth_frame(tcp_stream_t *st) {
     memset(frame, 0, sizeof(frame));
     memcpy(frame, AUTH_MAGIC, AUTH_MAGIC_LEN);
     memcpy(frame + AUTH_MAGIC_LEN, g_psk, psk_len);
-    queue_tx(st, frame, sizeof(frame));
-    flush_tx(st);
+    if (queue_tx(st, frame, sizeof(frame)) == 0) {
+        if (flush_tx(st) < 0) {
+            close_stream(st);
+        }
+    }
 }
 
-static void client_connect_stream(tcp_stream_t *st) {
+static time_t compute_rotate_deadline(time_t now, int lane, int staggered) {
+    if (g_stream_ttl <= 0) return 0;
+    int ttl = g_stream_ttl;
+    if (staggered && g_num_streams > 1) {
+        int step = ((lane + 1) * ttl) / g_num_streams;
+        if (step < 3) step = 3;
+        if (step > ttl) step = ttl;
+        ttl = step;
+    }
+    return now + ttl;
+}
+
+static void drain_other_lane_streams(tcp_stream_t *winner, time_t now) {
+    if (winner->slot_group < 0) return;
+    for (int i = 0; i < MAX_CONN; i++) {
+        tcp_stream_t *s = &g_streams[i];
+        if (s != winner && s->fd >= 0 && s->slot_group == winner->slot_group && !s->draining) {
+            start_stream_drain(s, now);
+        }
+    }
+}
+
+static int find_free_slot(void) {
+    for (int i = 0; i < MAX_CONN; i++) {
+        if (g_streams[i].fd < 0) return i;
+    }
+    return -1;
+}
+
+static void client_connect_stream(int slot, int lane, int staggered) {
     struct sockaddr_in addr;
+    time_t now = time(NULL);
+    g_lane_last_attempt[lane] = now;
+
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return;
 
@@ -295,25 +380,38 @@ static void client_connect_stream(tcp_stream_t *st) {
         return;
     }
 
+    tcp_stream_t *st = &g_streams[slot];
     int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
     st->fd = fd;
+    st->draining = 0;
+    st->wr_shut = 0;
+    st->slot_group = lane;
     st->rx_len = 0;
     st->tx_head = 0;
     st->tx_tail = 0;
-    st->last_attempt = time(NULL);
+    st->last_attempt = now;
 
     if (rc == 0) {
         st->connecting = 0;
         st->authed = 1;
+        st->epoll_out_armed = 0;
+        st->auth_seq = ++g_auth_seq;
+        st->rotate_at = compute_rotate_deadline(now, lane, staggered);
         epoll_add(fd, EPOLLIN, st);
         send_auth_frame(st);
+        if (st->fd >= 0) {
+            drain_other_lane_streams(st, now);
+        }
     } else if (errno == EINPROGRESS) {
         st->connecting = 1;
         st->authed = 0;
+        st->epoll_out_armed = 1;
+        st->rotate_at = 0;
         epoll_add(fd, EPOLLIN | EPOLLOUT, st);
     } else {
         close(fd);
         st->fd = -1;
+        st->slot_group = -1;
     }
 }
 
@@ -371,22 +469,27 @@ static uint32_t hash_ipv4_flow(const uint8_t *pkt, size_t len) {
 
 static void handle_tun_read(void) {
     uint8_t buf[MAX_PKT_SIZE + PKT_HDR_LEN];
-    for (;;) {
-        ssize_t n = read(g_tun_fd, buf + PKT_HDR_LEN, MAX_PKT_SIZE);
-        if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-            break;
+    int ready_idx[MAX_CONN];
+    int ready_cnt = 0;
+    for (int i = 0; i < MAX_CONN; i++) {
+        if (g_streams[i].fd >= 0 && g_streams[i].authed && !g_streams[i].draining) {
+            ready_idx[ready_cnt++] = i;
         }
-        if (n == 0) break;
+    }
+    if (ready_cnt == 0) {
+        /* Drain unread TUN queue only if no stream is available */
+        while (read(g_tun_fd, buf, MAX_PKT_SIZE) > 0) {
+        }
+        return;
+    }
 
-        int ready_idx[MAX_CONN];
-        int ready_cnt = 0;
-        for (int i = 0; i < MAX_CONN; i++) {
-            if (g_streams[i].fd >= 0 && g_streams[i].authed) {
-                ready_idx[ready_cnt++] = i;
-            }
-        }
-        if (ready_cnt == 0) continue;
+    uint8_t dirty[MAX_CONN];
+    memset(dirty, 0, sizeof(dirty));
+
+    /* Coalesce queued frames per TUN epoll tick to amortize send() syscalls */
+    for (int batch = 0; batch < TUN_BATCH_MAX && ready_cnt > 0; batch++) {
+        ssize_t n = read(g_tun_fd, buf + PKT_HDR_LEN, MAX_PKT_SIZE);
+        if (n <= 0) break;
 
         uint32_t seq = ++g_tx_seq;
         uint16_t net_len = htons((uint16_t)n);
@@ -400,13 +503,51 @@ static void handle_tun_read(void) {
 
         uint32_t h = hash_ipv4_flow(buf + PKT_HDR_LEN, (size_t)n);
         int base = (int)(h % (uint32_t)ready_cnt);
+        int any_closed = 0;
+
         for (int c = 0; c < copies; c++) {
             int sidx = ready_idx[(base + c) % ready_cnt];
             tcp_stream_t *st = &g_streams[sidx];
-            if (queue_tx(st, buf, (size_t)n + PKT_HDR_LEN) == 0) {
+            if (st->fd < 0) continue;
+            if (queue_tx(st, buf, (size_t)n + PKT_HDR_LEN) != 0) {
+                /* TX buffer full: flush once then retry queuing */
                 if (flush_tx(st) < 0) {
                     close_stream(st);
+                    dirty[sidx] = 0;
+                    any_closed = 1;
+                    continue;
                 }
+                if (queue_tx(st, buf, (size_t)n + PKT_HDR_LEN) == 0) {
+                    dirty[sidx] = 1;
+                }
+            } else {
+                dirty[sidx] = 1;
+                if ((st->tx_tail - st->tx_head) >= (TX_BUF_SIZE / 2)) {
+                    if (flush_tx(st) < 0) {
+                        close_stream(st);
+                        any_closed = 1;
+                    }
+                    dirty[sidx] = 0;
+                }
+            }
+        }
+        /* Compact ready_idx if any stream closed mid-batch so subsequent packets reroute cleanly */
+        if (any_closed) {
+            int new_cnt = 0;
+            for (int r = 0; r < ready_cnt; r++) {
+                int sidx = ready_idx[r];
+                if (g_streams[sidx].fd >= 0 && g_streams[sidx].authed && !g_streams[sidx].draining) {
+                    ready_idx[new_cnt++] = sidx;
+                }
+            }
+            ready_cnt = new_cnt;
+        }
+    }
+
+    for (int i = 0; i < MAX_CONN; i++) {
+        if (dirty[i] && g_streams[i].fd >= 0) {
+            if (flush_tx(&g_streams[i]) < 0) {
+                close_stream(&g_streams[i]);
             }
         }
     }
@@ -431,11 +572,6 @@ static void handle_stream_read(tcp_stream_t *st) {
         }
         st->rx_len += (size_t)n;
 
-#ifdef TCP_QUICKACK
-        int one = 1;
-        setsockopt(st->fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
-#endif
-
         size_t offset = 0;
         if (!st->authed) {
             if (st->rx_len < AUTH_FRAME_LEN) {
@@ -447,19 +583,27 @@ static void handle_stream_read(tcp_stream_t *st) {
                 return;
             }
             st->authed = 1;
+            st->auth_seq = ++g_auth_seq;
             if (g_mode == MODE_SERVER) {
-                int authed_cnt = 0;
+                time_t now = time(NULL);
+                int active_cnt = 0;
                 int oldest_idx = -1;
+                uint64_t oldest_seq = UINT64_MAX;
                 for (int i = 0; i < MAX_CONN; i++) {
-                    if (g_streams[i].fd >= 0 && g_streams[i].authed) {
-                        authed_cnt++;
-                        if (&g_streams[i] != st && oldest_idx < 0) {
+                    if (g_streams[i].fd >= 0 && g_streams[i].authed && !g_streams[i].draining) {
+                        active_cnt++;
+                        if (&g_streams[i] != st && g_streams[i].auth_seq < oldest_seq) {
+                            oldest_seq = g_streams[i].auth_seq;
                             oldest_idx = i;
                         }
                     }
                 }
-                if (authed_cnt > g_num_streams && oldest_idx >= 0) {
-                    close_stream(&g_streams[oldest_idx]);
+                /* Allow transient overlap during client make-before-break rotation so client FIN closes the exact lane */
+                int hard_cap = (g_stream_ttl > 0) ? (g_num_streams * 2) : g_num_streams;
+                if (active_cnt > hard_cap && oldest_idx >= 0) {
+                    start_stream_drain(&g_streams[oldest_idx], now);
+                } else if (active_cnt > g_num_streams && g_server_excess_since == 0) {
+                    g_server_excess_since = now;
                 }
             }
             offset = AUTH_FRAME_LEN;
@@ -508,15 +652,18 @@ static void handle_accept(void) {
         set_nonblocking(cfd);
         tune_tcp_socket(cfd);
 
-        int slot = -1;
-        for (int i = 0; i < MAX_CONN; i++) {
-            if (g_streams[i].fd < 0) {
-                slot = i;
-                break;
+        int slot = find_free_slot();
+        if (slot < 0) {
+            /* Evict draining or unauthenticated pending sockets before giving up */
+            for (int i = 0; i < MAX_CONN; i++) {
+                if (g_streams[i].fd >= 0 && g_streams[i].draining) {
+                    slot = i;
+                    close_stream(&g_streams[slot]);
+                    break;
+                }
             }
         }
         if (slot < 0) {
-            /* Only evict unauthenticated pending sockets, never live authed streams */
             for (int i = 0; i < MAX_CONN; i++) {
                 if (g_streams[i].fd >= 0 && !g_streams[i].authed) {
                     slot = i;
@@ -533,6 +680,13 @@ static void handle_accept(void) {
         st->fd = cfd;
         st->authed = 0;
         st->connecting = 0;
+        st->epoll_out_armed = 0;
+        st->draining = 0;
+        st->wr_shut = 0;
+        st->slot_group = -1;
+        st->auth_seq = 0;
+        st->rotate_at = 0;
+        st->drain_started_at = 0;
         st->rx_len = 0;
         st->tx_head = 0;
         st->tx_tail = 0;
@@ -540,10 +694,80 @@ static void handle_accept(void) {
     }
 }
 
+static void maintain_streams(time_t now) {
+    for (int i = 0; i < MAX_CONN; i++) {
+        tcp_stream_t *st = &g_streams[i];
+        if (st->fd < 0) continue;
+        if (st->draining && (now - st->drain_started_at) >= DRAIN_GRACE_SECS) {
+            close_stream(st);
+        } else if (st->connecting && (now - st->last_attempt) >= CONNECT_TIMEOUT_SECS) {
+            /* Abort wedged SYN handshakes so lane retry/rotation recovers quickly */
+            close_stream(st);
+        }
+    }
+
+    if (g_mode == MODE_SERVER) {
+        int active_cnt = 0;
+        int oldest_idx = -1;
+        uint64_t oldest_seq = UINT64_MAX;
+        for (int i = 0; i < MAX_CONN; i++) {
+            if (g_streams[i].fd >= 0 && g_streams[i].authed && !g_streams[i].draining) {
+                active_cnt++;
+                if (g_streams[i].auth_seq < oldest_seq) {
+                    oldest_seq = g_streams[i].auth_seq;
+                    oldest_idx = i;
+                }
+            }
+        }
+        if (active_cnt <= g_num_streams) {
+            g_server_excess_since = 0;
+        } else if (g_server_excess_since == 0) {
+            g_server_excess_since = now;
+        } else if ((now - g_server_excess_since) >= 1 && oldest_idx >= 0) {
+            /* Persistent overflow (>1s) indicates orphaned client sockets rather than rotation overlap */
+            start_stream_drain(&g_streams[oldest_idx], now);
+            g_server_excess_since = now;
+        }
+        return;
+    }
+
+    for (int lane = 0; lane < g_num_streams; lane++) {
+        int has_active = 0;
+        int has_pending = 0;
+        int needs_rotate = 0;
+        for (int i = 0; i < MAX_CONN; i++) {
+            tcp_stream_t *st = &g_streams[i];
+            if (st->fd < 0 || st->slot_group != lane) continue;
+            if (st->connecting) {
+                has_pending = 1;
+            } else if (st->authed && !st->draining) {
+                has_active = 1;
+                if (g_stream_ttl > 0 && st->rotate_at > 0 && now >= st->rotate_at) {
+                    needs_rotate = 1;
+                }
+            }
+        }
+        if (!has_active && !has_pending) {
+            if ((now - g_lane_last_attempt[lane]) >= 2) {
+                int slot = find_free_slot();
+                if (slot >= 0) {
+                    client_connect_stream(slot, lane, 1);
+                }
+            }
+        } else if (needs_rotate && !has_pending && (now - g_lane_last_attempt[lane]) >= 2) {
+            int slot = find_free_slot();
+            if (slot >= 0) {
+                client_connect_stream(slot, lane, 0);
+            }
+        }
+    }
+}
+
 static void usage(const char *prog) {
     fprintf(stderr,
         "Usage: %s --mode <server|client> --ifname <tun> --port <port> "
-        "[--remote <ip>] [--streams <1-16>] [--race <1-4>] [--race-small <1-6>] [--psk <secret>]\n",
+        "[--remote <ip>] [--streams <1-16>] [--race <1-4>] [--race-small <1-6>] "
+        "[--stream-ttl <0-3600>] [--psk <secret>]\n",
         prog);
 }
 
@@ -570,6 +794,10 @@ int main(int argc, char **argv) {
             g_race_small = atoi(argv[++i]);
             if (g_race_small < 1) g_race_small = 1;
             if (g_race_small > MAX_STREAMS) g_race_small = MAX_STREAMS;
+        } else if (strcmp(argv[i], "--stream-ttl") == 0 && i + 1 < argc) {
+            g_stream_ttl = atoi(argv[++i]);
+            if (g_stream_ttl < 0) g_stream_ttl = 0;
+            if (g_stream_ttl > 3600) g_stream_ttl = 3600;
         } else if (strcmp(argv[i], "--psk") == 0 && i + 1 < argc) {
             snprintf(g_psk, sizeof(g_psk), "%s", argv[++i]);
         } else {
@@ -578,6 +806,10 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (g_port < 1 || g_port > 65535) {
+        fprintf(stderr, "Error: --port must be between 1 and 65535 (got %d)\n", g_port);
+        return 1;
+    }
     if (g_mode == MODE_CLIENT && g_remote_ip[0] == '\0') {
         fprintf(stderr, "Error: --remote is required in client mode\n");
         return 1;
@@ -590,7 +822,9 @@ int main(int argc, char **argv) {
     dedup_reset();
     for (int i = 0; i < MAX_CONN; i++) {
         g_streams[i].fd = -1;
+        g_streams[i].slot_group = -1;
     }
+    memset(g_lane_last_attempt, 0, sizeof(g_lane_last_attempt));
 
     g_tun_fd = open_tun(g_ifname);
     if (g_tun_fd < 0) return 1;
@@ -607,23 +841,25 @@ int main(int argc, char **argv) {
         g_listen_fd = create_listener(g_port);
         if (g_listen_fd < 0) return 1;
         epoll_add(g_listen_fd, EPOLLIN, &g_listen_fd);
-        fprintf(stderr, "[INFO] tcptun server listening on 0.0.0.0:%d (ifname=%s, streams=%d, race=%d/%d)\n",
-                g_port, g_ifname, g_num_streams, g_race_data, g_race_small);
+        fprintf(stderr, "[INFO] tcptun server listening on 0.0.0.0:%d (ifname=%s, streams=%d, race=%d/%d, ttl=%ds)\n",
+                g_port, g_ifname, g_num_streams, g_race_data, g_race_small, g_stream_ttl);
     } else {
-        fprintf(stderr, "[INFO] tcptun client connecting to %s:%d (ifname=%s, streams=%d, race=%d/%d)\n",
-                g_remote_ip, g_port, g_ifname, g_num_streams, g_race_data, g_race_small);
+        fprintf(stderr, "[INFO] tcptun client connecting to %s:%d (ifname=%s, streams=%d, race=%d/%d, ttl=%ds)\n",
+                g_remote_ip, g_port, g_ifname, g_num_streams, g_race_data, g_race_small, g_stream_ttl);
         for (int i = 0; i < g_num_streams; i++) {
-            client_connect_stream(&g_streams[i]);
+            client_connect_stream(i, i, 1);
         }
     }
 
     struct epoll_event events[64];
+    int wait_ms = (g_stream_ttl > 0) ? 500 : 1000;
     while (g_running) {
-        int nfds = epoll_wait(g_epoll_fd, events, 64, 1000);
+        int nfds = epoll_wait(g_epoll_fd, events, 64, wait_ms);
         if (nfds < 0) {
             if (errno == EINTR) continue;
             break;
         }
+        time_t now = time(NULL);
         for (int i = 0; i < nfds; i++) {
             void *ptr = events[i].data.ptr;
             uint32_t ev = events[i].events;
@@ -647,8 +883,13 @@ int main(int argc, char **argv) {
                     }
                     st->connecting = 0;
                     st->authed = 1;
-                    epoll_mod(st->fd, EPOLLIN, st);
+                    st->auth_seq = ++g_auth_seq;
+                    st->rotate_at = compute_rotate_deadline(now, st->slot_group, 0);
+                    set_epoll_out(st, 0);
                     send_auth_frame(st);
+                    if (st->fd >= 0) {
+                        drain_other_lane_streams(st, now);
+                    }
                 }
                 if (st->fd >= 0 && (ev & EPOLLIN)) {
                     handle_stream_read(st);
@@ -660,15 +901,7 @@ int main(int argc, char **argv) {
                 }
             }
         }
-
-        if (g_mode == MODE_CLIENT) {
-            time_t now = time(NULL);
-            for (int i = 0; i < g_num_streams; i++) {
-                if (g_streams[i].fd < 0 && (now - g_streams[i].last_attempt) >= 2) {
-                    client_connect_stream(&g_streams[i]);
-                }
-            }
-        }
+        maintain_streams(now);
     }
 
     for (int i = 0; i < MAX_CONN; i++) {
