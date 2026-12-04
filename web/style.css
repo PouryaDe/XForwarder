@@ -2943,12 +2943,12 @@ input:-webkit-autofill:active {
 .tunnel-card {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 7px;
     min-width: 0;
     background: var(--raise-2);
     border: 1px solid var(--line);
     border-radius: 12px;
-    padding: 12px 14px;
+    padding: 10px 13px;
     transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
 
@@ -3107,7 +3107,7 @@ input:-webkit-autofill:active {
 .tunnel-body {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
     margin-bottom: 0;
 }
 
@@ -3115,14 +3115,14 @@ input:-webkit-autofill:active {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 0.79rem;
+    font-size: 0.78rem;
     gap: 8px;
     min-width: 0;
 }
 
 .tunnel-label {
     color: var(--text-muted);
-    font-size: 0.73rem;
+    font-size: 0.72rem;
     flex-shrink: 0;
 }
 
@@ -3138,13 +3138,13 @@ input:-webkit-autofill:active {
     align-items: center;
     justify-content: flex-end;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 5px;
     direction: ltr;
     min-width: 0;
 }
 
 .tunnel-remote-name {
-    font-size: 0.69rem;
+    font-size: 0.68rem;
     font-weight: 600;
     color: var(--accent-text);
     background: var(--accent-wash);
@@ -3162,9 +3162,9 @@ input:-webkit-autofill:active {
     justify-content: space-between;
     align-items: center;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 6px;
     margin-top: auto;
-    padding-top: 8px;
+    padding-top: 7px;
     border-top: 1px solid var(--border-color);
 }
 
@@ -3172,7 +3172,7 @@ input:-webkit-autofill:active {
     display: inline-flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 5px;
     min-width: 0;
 }
 
@@ -3181,8 +3181,9 @@ input:-webkit-autofill:active {
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
-    padding: 5px 9px;
-    font-size: 0.74rem;
+    padding: 4px 8px;
+    border-radius: 9999px;
+    font-size: 0.7rem;
     font-weight: 700;
     line-height: 1;
 }
@@ -3203,13 +3204,13 @@ input:-webkit-autofill:active {
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
-    gap: 6px;
+    gap: 5px;
     font-family: var(--font-mono);
-    font-size: 0.74rem;
+    font-size: 0.7rem;
     font-weight: 700;
     line-height: 1;
-    padding: 5px 9px;
-    border-radius: 6px;
+    padding: 4px 8px;
+    border-radius: 9999px;
 }
 
 .tunnel-ping-pill span {
@@ -8747,14 +8748,22 @@ input:-webkit-autofill:active {
 /* ── Tunnel Traffic Bar & Buttons ── */
 .tunnel-traffic-bar {
     display: flex;
-    flex-direction: column;
-    gap: 4px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     margin: 0;
-    padding: 8px 10px;
+    padding: 7px 9px;
     background: var(--raise);
     border: 1px solid var(--line);
     border-radius: 9px;
-    font-size: 0.74rem;
+    font-size: 0.73rem;
+    min-width: 0;
+}
+.tunnel-traffic-info-col {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     min-width: 0;
 }
 .tunnel-traffic-head {
@@ -8776,7 +8785,7 @@ input:-webkit-autofill:active {
 .tunnel-traffic-val { color: var(--accent-text); font-weight: 700; }
 .tunnel-traffic-sub {
     color: var(--ink-2);
-    font-size: 0.7rem;
+    font-size: 0.69rem;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -8863,7 +8872,7 @@ input:-webkit-autofill:active {
 
 @media (max-width: 480px) {
     .tunnel-card {
-        padding: 10px 12px;
+        padding: 10px 11px;
     }
     .tunnel-card-footer {
         flex-direction: column;

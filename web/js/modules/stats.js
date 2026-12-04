@@ -875,9 +875,12 @@ export function renderNetworkTopology(network) {
                 const tTrafficHtml = tTraffic ? `
                     <div class="tunnel-traffic-bar">
                         <div class="tunnel-traffic-head">
-                            <div class="tunnel-traffic-total">
-                                <span class="tunnel-traffic-label">Cycle:</span>
-                                <span class="tunnel-traffic-val font-mono">${formatBytes(tTraffic.cycle_total)}</span>
+                            <div class="tunnel-traffic-info-col">
+                                <div class="tunnel-traffic-total">
+                                    <span class="tunnel-traffic-label">Cycle:</span>
+                                    <span class="tunnel-traffic-val font-mono">${formatBytes(tTraffic.cycle_total)}</span>
+                                </div>
+                                <div class="tunnel-traffic-sub font-mono">↑ ${formatBytes(tTraffic.cycle_rx)} · ↓ ${formatBytes(tTraffic.cycle_tx)}</div>
                             </div>
                             <div class="tunnel-traffic-actions">
                                 <button type="button" class="btn-tunnel-traffic" onclick="openTrafficModal('tunnel', decodeURIComponent('${encodedTName}'))" title="View Tunnel Bandwidth Analytics">
@@ -889,7 +892,6 @@ export function renderNetworkTopology(network) {
                                 </button>
                             </div>
                         </div>
-                        <div class="tunnel-traffic-sub font-mono">↑ ${formatBytes(tTraffic.cycle_rx)} · ↓ ${formatBytes(tTraffic.cycle_tx)}</div>
                     </div>
                 ` : '';
 
@@ -925,6 +927,7 @@ export function renderNetworkTopology(network) {
                                 <span class="tunnel-name">${escapeHtml(effTun.name)}</span>
                                 <span class="tunnel-type-tag">${escapeHtml(effTun.type)}</span>
                                 ${effTun.direction ? `<span class="tunnel-dir-tag ${effTun.direction === 'reverse' ? 'dir-reverse' : 'dir-direct'}">${effTun.direction === 'reverse' ? '⇄ Reverse' : '→ Direct'}</span>` : ""}
+                                <span class="tunnel-mtu-tag">MTU ${effTun.mtu || 1500}</span>
                             </div>
                             <span class="tunnel-status-pill ${isUp ? 'pill-online' : 'pill-offline'}"><span class="pill-dot"></span><span>${escapeHtml(effTun.state)}</span></span>
                         </div>
@@ -966,7 +969,6 @@ export function renderNetworkTopology(network) {
                             <div class="tunnel-footer-actions">
                                 ${portsBadgeHtml}
                                 ${testBtnHtml}
-                                <span class="tunnel-mtu-tag">MTU ${effTun.mtu || 1500}</span>
                             </div>
                         </div>
                     </div>
