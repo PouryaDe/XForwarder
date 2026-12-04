@@ -287,7 +287,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.17.6</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.17.7</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2082,7 +2082,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.17.6</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.17.7</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3657,6 +3657,27 @@
             <div id="tunnelTestBody" class="tunnel-test-body"></div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-primary" id="btnDoneTunnelTest" data-i18n="tunnels.wiz_done">Done</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Tunnel Configuration & Specs Modal -->
+    <div class="modal-backdrop" id="tunnelDetailsModal">
+        <div class="modal-card" style="max-width: 680px;">
+            <div class="modal-header">
+                <div>
+                    <h3 id="tunnelDetailsTitle" data-i18n="tunnels.details_title">Tunnel Configuration &amp; Specs</h3>
+                    <p class="modal-subtitle" id="tunnelDetailsSub" data-i18n="tunnels.details_sub">Selected protocol settings, spoof IPs, MTU, and live endpoint state</p>
+                </div>
+                <button type="button" class="modal-close" id="btnCloseTunnelDetails">&times;</button>
+            </div>
+            <div id="tunnelDetailsBody" class="tun-details-body"></div>
+            <div class="modal-footer tun-details-footer">
+                <div class="tun-details-footer-left">
+                    <button type="button" class="btn btn-ghost-subtle btn-sm" id="btnCopyTunnelSpecs" data-i18n="tunnels.details_copy_json">Copy JSON</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btnDetailsRebuildTunnel" data-i18n="tunnels.btn_rebuild">Rebuild</button>
+                </div>
+                <button type="button" class="btn btn-primary" id="btnDoneTunnelDetails" data-i18n="tunnels.wiz_done">Done</button>
             </div>
         </div>
     </div>

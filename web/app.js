@@ -149,6 +149,8 @@ import {
     openCreateTunnelModal,
     openRebuildTunnelModal,
     closeRebuildTunnelModal,
+    openTunnelDetailsModal,
+    closeTunnelDetailsModal,
     triggerTunnelAction,
     runTunnelTest,
     useTunnelInPortRule
@@ -177,6 +179,8 @@ window.deleteNodeItem = deleteNodeItem;
 window.openCreateTunnelModal = openCreateTunnelModal;
 window.openRebuildTunnelModal = openRebuildTunnelModal;
 window.closeRebuildTunnelModal = closeRebuildTunnelModal;
+window.openTunnelDetailsModal = openTunnelDetailsModal;
+window.closeTunnelDetailsModal = closeTunnelDetailsModal;
 window.triggerTunnelAction = triggerTunnelAction;
 window.runTunnelTest = runTunnelTest;
 window.useTunnelInPortRule = useTunnelInPortRule;

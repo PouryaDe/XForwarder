@@ -2967,6 +2967,117 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         for key in ("tunnels.wiz_fill_half_spoof", "tunnels.reb_clear_spoof", "tunnels.wiz_stream_ttl", "tunnels.wiz_tcp_obfs", "tunnels.wiz_ecmp_guard"):
             self.assertEqual(i18n_js.count(f'"{key}"'), 2)
 
+    def test_tunnel_specs_details_discovery_and_ui(self):
+        """Verifies enriched protocol/spoof/WAN discovery and Tunnel Details UI across Canvas, Cards, Modal, CSS, and i18n."""
+        from pathlib import Path
+        from core import tunnel_discovery
+
+        # 1. Discovery script & pairing attach all spec fields without exposing raw secrets
+        script = tunnel_discovery._NODE_DISCOVERY_SCRIPT
+        for expected_field in ('"if_wan"', '"if_id"', '"gre_key"', '"local_spoof"', '"remote_spoof"'):
+            self.assertIn(expected_field, script)
+        self.assertNotIn('"psk"', script)
+
+        gre_ir = {
+            "node_id": "primary", "id": 14, "protocol": "gre_fou", "ifname": "gre14", "role": "iran",
+            "local_real": "198.51.100.1", "remote_real": "203.0.113.14", "if_wan": "eth0",
+            "local_tun": "10.89.14.1/30", "remote_tun": "10.89.14.2", "subnet_prefix": "10.89.14",
+            "mtu": 1392, "port": 4514, "gre_key": 14,
+            "local_spoof": "198.51.100.1", "remote_spoof": "194.225.152.14",
+            "service": "gre-tunnel-14.service", "status": "active", "link_up": True,
+        }
+        gre_kh_unpaired = {
+            "node_id": "kh-only", "id": 15, "protocol": "tcp_tun", "ifname": "tcptun15", "role": "kharej",
+            "mode": "server", "local_real": "203.0.113.99", "remote_real": "198.51.100.99", "if_wan": "ens3",
+            "local_tun": "10.88.15.2/30", "remote_tun": "10.88.15.1", "subnet_prefix": "10.88.15",
+            "mtu": 1400, "port": 8443, "streams": 4, "race": 1, "race_small": 2,
+            "stream_ttl": 12, "obfs": "xor", "ecmp_guard": 1,
+            "local_spoof": "194.225.152.15", "remote_spoof": "198.51.100.99",
+            "service": "tcptun-tunnel-15.service", "status": "active", "link_up": True,
+        }
+        esp_ir = {
+            "node_id": "primary", "id": 22, "protocol": "esp_direct", "ifname": "esp22", "role": "iran",
+            "mode": "xforwarder", "if_id": "0x4266", "if_wan": "eth0",
+            "local_real": "198.51.100.1", "remote_real": "203.0.113.22",
+            "local_tun": "10.87.22.1/30", "remote_tun": "10.87.22.2", "subnet_prefix": "10.87.22",
+            "mtu": 1400, "port": 4501, "encap": "yes", "local_port": 4502, "remote_port": 45260,
+            "service": "esp-tunnel-22.service", "status": "active", "link_up": True,
+        }
+        paired = tunnel_discovery.pair_discovered_tunnels(
+            [gre_ir, gre_kh_unpaired, esp_ir], [],
+            {
+                "primary": {"id": "primary", "host": "198.51.100.1"},
+                "kh-only": {"id": "kh-only", "host": "203.0.113.99"},
+            },
+        )
+        by_id = {p["pair_id"]: p for p in paired}
+        self.assertEqual(by_id["gre_fou:primary:14"].get("gre_key"), 14)
+        self.assertEqual(by_id["gre_fou:primary:14"].get("remote_spoof"), "194.225.152.14")
+        # Unpaired Kharej endpoints also inherit protocol-specific fields cleanly and preserve Iran/Kharej spoof direction
+        self.assertEqual(by_id["tcp_tun:kh-only:15"].get("streams"), 4)
+        self.assertEqual(by_id["tcp_tun:kh-only:15"].get("obfs"), "xor")
+        self.assertEqual(by_id["tcp_tun:kh-only:15"].get("local_spoof"), "198.51.100.99")
+        self.assertEqual(by_id["tcp_tun:kh-only:15"].get("remote_spoof"), "194.225.152.15")
+        self.assertEqual(by_id["esp_direct:primary:22"].get("mode"), "xforwarder")
+        self.assertEqual(by_id["esp_direct:primary:22"].get("if_id"), "0x4266")
+
+        # Unit fallback extracts LOCAL_SPOOF / REMOTE_SPOOF / IF_WAN safely via extract_tcptun_up_info
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            up_file = os.path.join(tmp, "tcptun-up-28.sh")
+            with open(up_file, "w", encoding="utf-8") as uf:
+                uf.write("LOCAL_TUN='10.88.28.1/30'\nMTU=1400\nLOCAL_SPOOF='198.51.100.1'\nREMOTE_SPOOF='194.225.152.28'\nIF_WAN='eth0'\n")
+            ns = {}
+            script_body = script.split("python3 - <<'PY' 2>/dev/null || true\n", 1)[1].split("\nresults = []", 1)[0]
+            exec(script_body, ns)
+            ltun, mtu_val, extra = ns["extract_tcptun_up_info"]([up_file])
+            self.assertEqual(ltun, "10.88.28.1/30")
+            self.assertEqual(mtu_val, 1400)
+            self.assertEqual(extra.get("REMOTE_SPOOF"), "194.225.152.28")
+            self.assertEqual(extra.get("IF_WAN"), "eth0")
+
+        # 2. UI elements, Canvas node details button, Inspector chips, Card footer, Modal, CSS, and i18n parity
+        repo = Path(__file__).resolve().parent.parent
+        html = (repo / "web" / "index.html").read_text(encoding="utf-8")
+        app_js = (repo / "web" / "app.js").read_text(encoding="utf-8")
+        tunnels_js = (repo / "web" / "js" / "modules" / "tunnels.js").read_text(encoding="utf-8")
+        canvas_js = (repo / "web" / "js" / "modules" / "tunnels_canvas.js").read_text(encoding="utf-8")
+        modals_css = (repo / "web" / "css" / "modals.css").read_text(encoding="utf-8")
+        comp_css = (repo / "web" / "css" / "components.css").read_text(encoding="utf-8")
+        rtl_css = (repo / "web" / "css" / "rtl.css").read_text(encoding="utf-8")
+        i18n_js = (repo / "web" / "js" / "modules" / "i18n.js").read_text(encoding="utf-8")
+
+        for el_id in (
+            "tunnelDetailsModal", "tunnelDetailsTitle", "tunnelDetailsSub",
+            "tunnelDetailsBody", "btnCloseTunnelDetails", "btnDoneTunnelDetails",
+            "btnCopyTunnelSpecs", "btnDetailsRebuildTunnel",
+        ):
+            self.assertIn(el_id, html)
+            self.assertIn(el_id, tunnels_js)
+
+        self.assertIn("openTunnelDetailsModal", app_js)
+        self.assertIn("window.openTunnelDetailsModal", app_js)
+        self.assertIn("window.openTunnelDetailsModal(${idx})", tunnels_js)
+        self.assertIn("export function buildTunnelSpecModel", canvas_js)
+        self.assertIn("n8n-node-spec-btn", canvas_js)
+        self.assertIn('data-act="tunnel-details"', canvas_js)
+        self.assertIn("onInspectTunnel", canvas_js)
+        self.assertIn("onInspectTunnel", tunnels_js)
+        self.assertIn("stripSecretFields", canvas_js)
+
+        self.assertIn(".n8n-node-spec-btn", comp_css)
+        self.assertIn(".tun-spec-grid", modals_css)
+        self.assertIn(".tun-spec-ep-card", modals_css)
+        self.assertIn(".tun-spec-v.ltr-mono", rtl_css)
+
+        for key in (
+            "tunnels.btn_details", "tunnels.btn_details_hint", "tunnels.details_title",
+            "tunnels.details_sub", "tunnels.details_sub_named", "tunnels.details_copy_json",
+            "tunnels.spec_iran_spoof", "tunnels.spec_kharej_spoof", "tunnels.spec_gre_key",
+            "tunnels.spec_ike_port",
+        ):
+            self.assertEqual(i18n_js.count(f'"{key}"'), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

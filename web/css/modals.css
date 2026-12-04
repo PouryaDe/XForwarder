@@ -3589,7 +3589,187 @@ input#formCategory::-webkit-list-button {
     font-size: 0.82rem;
 }
 
+/* Tunnel Configuration & Specs Details Modal */
+.tun-details-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.tun-details-footer {
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.tun-details-footer-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.tun-spec-overview {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+    flex-wrap: wrap;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+}
+
+.tun-spec-overview-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.tun-spec-overview-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+}
+
+.tun-spoof-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 0.68rem;
+    font-weight: 700;
+    background: var(--accent-wash);
+    border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+    color: var(--accent-text);
+}
+
+.tun-spec-section-title {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-top: 2px;
+}
+
+.tun-spec-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.tun-spec-cell {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.tun-spec-cell.is-highlight {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: color-mix(in srgb, var(--accent-wash) 45%, var(--raise-2));
+}
+
+.tun-spec-cell-label {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+}
+
+.tun-spec-cell-val {
+    font-size: 0.84rem;
+    font-weight: 650;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+}
+
+.tun-spec-ep-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.tun-spec-ep-card {
+    padding: 12px;
+    border-radius: 12px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+
+.tun-spec-ep-card.is-unpaired {
+    border-style: dashed;
+    opacity: 0.85;
+}
+
+.tun-spec-ep-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.tun-spec-ep-role {
+    font-size: 0.70rem;
+    color: var(--text-muted);
+    margin-bottom: 2px;
+}
+
+.tun-spec-ep-node {
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tun-spec-ep-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.tun-spec-ep-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.76rem;
+}
+
+.tun-spec-k {
+    color: var(--text-secondary);
+    flex-shrink: 0;
+}
+
+.tun-spec-v {
+    color: var(--text-primary);
+    font-weight: 600;
+    text-align: right;
+    overflow-wrap: anywhere;
+}
+
+.tun-spec-v.is-highlight {
+    color: var(--accent-text);
+}
+
 @media (max-width: 640px) {
+    .tun-spec-grid,
+    .tun-spec-ep-grid {
+        grid-template-columns: 1fr;
+    }
     .form-row-2,
     .form-row-3,
     .wiz-proto-grid {

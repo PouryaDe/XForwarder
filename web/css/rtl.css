@@ -1061,9 +1061,18 @@
 [dir="rtl"] .n8n-node-sub,
 [dir="rtl"] .n8n-node-meta,
 [dir="rtl"] .n8n-insp-host,
-[dir="rtl"] .n8n-insp-route {
+[dir="rtl"] .n8n-insp-route,
+[dir="rtl"] .tun-spec-overview-meta,
+[dir="rtl"] .tun-spec-cell-val.ltr-mono,
+[dir="rtl"] .tun-spec-v.ltr-mono {
     direction: ltr !important;
     unicode-bidi: embed !important;
+}
+
+[dir="rtl"] .tun-spec-ep-card,
+[dir="rtl"] .tun-spec-cell,
+[dir="rtl"] .tun-spec-section-title {
+    text-align: right !important;
 }
 
 [dir="rtl"] .bridge-arrow svg,

@@ -1,13 +1,13 @@
 {
-  "last_updated": "2026-12-04T03:30:00+03:30",
-  "active_task": "Resilient Tunnel Job Polling and ESP Deployment Error Handling (v1.17.3)",
+  "last_updated": "2026-12-04T10:14:00+03:30",
+  "active_task": "Tunnel Configuration & Specs Inspector Modal Across Canvas & Cards (v1.17.7)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Added bounded progressive-backoff transient retries in web/js/modules/tunnels.js (pollModalJobProgress and pollTunnelActionJob) using shared DRY helpers (isRetryableJobPollError, beginModalJobTracking, closeJobProgressModal) and parseJsonSafe",
-    "Surfaced verification warnings via .wiz-job-status.is-warn and ensured stale workspaces refresh on modal close/Done when loadTunnelsWorkspace had not yet succeeded",
-    "Hardened core/tunnel_manager.py with _format_node_command_error (ANSI-stripped [ERR] stdout extraction), 15s Kharej ECMP responder deadline + fast Kharej SSH failure fallback, and non-fatal post-deploy test_tunnel_end_to_end logging",
-    "Added unit & edge-case tests in tests/test_tunnels_and_nodes.py, bumped SemVer PATCH to v1.17.3 across synchronized targets, logged Experience 032, updated AGENTS.md, and verified via verify-all.py"
+    "Enriched core/tunnel_discovery.py with if_wan, if_id, gre_key, tcptun-up fallback spoof extraction, and directional unpaired-Kharej spoof normalization without leaking secrets",
+    "Added shared buildTunnelSpecModel and stripSecretFields in web/js/modules/tunnels_canvas.js feeding Canvas node quick-spec button (.n8n-node-spec-btn) and enriched Inspector chips",
+    "Added secret-free #tunnelDetailsModal, Card view Details button, key-resilient resolveDetailsTarget() tracking, dual-theme/RTL CSS, and full EN/FA i18n parity",
+    "Added unit & edge-case tests in tests/test_tunnels_and_nodes.py, synchronized SemVer v1.17.7, updated .agents/AGENTS.md, and verified via verify-all.py"
   ],
   "next_steps": [],
   "notes": "Verified via .agents/scripts/verify-all.py and updated graphify-out."

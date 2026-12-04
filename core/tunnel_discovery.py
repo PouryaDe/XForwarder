@@ -179,6 +179,7 @@ def parse_tcptun_tokens(tokens):
 def extract_tcptun_up_info(paths, extra_text=""):
     ltun = ""
     mtu = 0
+    extra = {}
     texts = [extra_text] if extra_text else []
     for p in paths:
         if p and os.path.isfile(p):
@@ -190,6 +191,9 @@ def extract_tcptun_up_info(paths, extra_text=""):
                     mtu = int(v["MTU"])
                 except Exception:
                     pass
+            for ek in ("LOCAL_REAL", "REMOTE_REAL", "LOCAL_SPOOF", "REMOTE_SPOOF", "IF_WAN"):
+                if v.get(ek) and not extra.get(ek):
+                    extra[ek] = v[ek]
             try:
                 with open(p, "r", encoding="utf-8", errors="replace") as f:
                     texts.append(f.read())
@@ -207,7 +211,7 @@ def extract_tcptun_up_info(paths, extra_text=""):
                     mtu = int(m_mtu.group(1))
                 except Exception:
                     pass
-    return ltun, mtu
+    return ltun, mtu, extra
 
 def derive_remote(ltun):
     parts = ltun.split("/")[0].strip().split(".")
@@ -270,6 +274,7 @@ for up in sorted(glob.glob("/usr/local/bin/esp*-up.sh")):
         "role": v.get("ROLE") or ("kharej" if ltun.split("/")[0].endswith(".2") else "iran"),
         "mode": v.get("DSR_MODE", "xforwarder"),
         "local_real": v.get("LOCAL_REAL", ""), "remote_real": v.get("REMOTE_REAL", ""),
+        "if_wan": v.get("IF_WAN", ""), "if_id": v.get("IF_ID", ""),
         "local_tun": ltun, "remote_tun": v.get("REMOTE_TUN") or derive_remote(ltun),
         "mtu": int(v.get("TUN_MTU") or live_mtu or 1400), "port": ike_port,
         "encap": encap_val, "local_port": lport, "remote_port": rport,
@@ -290,6 +295,7 @@ for proto, prefix, default_mtu in (("gre_fou", "gre", 1392), ("ipip_fou", "ipip"
             "id": tid, "protocol": proto, "ifname": ifn,
             "role": "kharej" if ltun.split("/")[0].endswith(".2") else "iran",
             "local_real": v.get("LOCAL_REAL", ""), "remote_real": v.get("REMOTE_REAL", ""),
+            "if_wan": v.get("IF_WAN", ""),
             "local_tun": ltun, "remote_tun": derive_remote(ltun),
             "mtu": int(v.get("TUN_MTU") or live_mtu or default_mtu), "port": int(v.get("FOU_PORT") or 4500),
             "local_spoof": v.get("LOCAL_SPOOF", ""), "remote_spoof": v.get("REMOTE_SPOOF", ""),
@@ -324,6 +330,7 @@ for cfg in sorted(glob.glob("/etc/tcptun/tcptun-*.conf")):
         "id": tid, "protocol": "tcp_tun", "ifname": ifn,
         "role": "kharej" if mode == "server" else "iran", "mode": mode,
         "local_real": v.get("LOCAL_REAL", "") or get_wan_ip(), "remote_real": v.get("REMOTE_REAL", ""),
+        "if_wan": v.get("IF_WAN", ""),
         "local_tun": ltun, "remote_tun": v.get("REMOTE_TUN") or derive_remote(ltun),
         "mtu": int(v.get("MTU") or live_mtu or 1400), "port": int(v.get("PORT") or 4433),
         "streams": int(v.get("STREAMS") or 8), "race": int(v.get("RACE_DATA") or 2), "race_small": int(v.get("RACE_SMALL") or 3),
@@ -390,7 +397,7 @@ for unit in sorted(set(unit_files)):
     if m_up:
         up_candidates.insert(0, m_up.group(1))
     up_ok, live_mtu = link_info(ifn)
-    ltun, script_mtu = extract_tcptun_up_info(up_candidates, exec_post)
+    ltun, script_mtu, up_extra = extract_tcptun_up_info(up_candidates, exec_post)
     if not ltun:
         ltun = live_ipv4_cidr(ifn)
     mode = args.get("--mode") or ("server" if ltun.split("/")[0].endswith(".2") else "client")
@@ -401,7 +408,11 @@ for unit in sorted(set(unit_files)):
     results.append({
         "id": tid, "protocol": "tcp_tun", "ifname": ifn,
         "role": role, "mode": mode,
-        "local_real": get_wan_ip(), "remote_real": args.get("--remote", ""),
+        "local_real": up_extra.get("LOCAL_REAL") or get_wan_ip(),
+        "remote_real": args.get("--remote", "") or up_extra.get("REMOTE_REAL", ""),
+        "if_wan": up_extra.get("IF_WAN", ""),
+        "local_spoof": up_extra.get("LOCAL_SPOOF", ""),
+        "remote_spoof": up_extra.get("REMOTE_SPOOF", ""),
         "local_tun": ltun, "remote_tun": derive_remote(ltun),
         "mtu": int(live_mtu or script_mtu or 1400),
         "port": int(args.get("--port") or 4433),
@@ -600,26 +611,37 @@ def pair_discovered_tunnels(
             score += 10
         return score
 
-    def _attach_protocol_pair_fields(pair_rec: Dict[str, Any], ir_ep: Dict[str, Any], mrec_row: Optional[Dict[str, Any]]) -> None:
-        p = ir_ep["protocol"]
+    def _attach_protocol_pair_fields(pair_rec: Dict[str, Any], ep: Dict[str, Any], mrec_row: Optional[Dict[str, Any]]) -> None:
+        p = ep["protocol"]
+        is_kh_only = ep.get("role") == "kharej" and pair_rec.get("iran") is None
         if p == "esp_direct":
-            pair_rec["encap"] = ir_ep.get("encap") or (mrec_row or {}).get("encap") or "no"
-            if ir_ep.get("local_port") or (mrec_row or {}).get("local_port"):
-                pair_rec["local_port"] = ir_ep.get("local_port") or (mrec_row or {}).get("local_port")
-            if ir_ep.get("remote_port") or (mrec_row or {}).get("remote_port"):
-                pair_rec["remote_port"] = ir_ep.get("remote_port") or (mrec_row or {}).get("remote_port")
+            pair_rec["encap"] = ep.get("encap") or (mrec_row or {}).get("encap") or "no"
+            if ep.get("local_port") or (mrec_row or {}).get("local_port"):
+                pair_rec["local_port"] = ep.get("local_port") or (mrec_row or {}).get("local_port")
+            if ep.get("remote_port") or (mrec_row or {}).get("remote_port"):
+                pair_rec["remote_port"] = ep.get("remote_port") or (mrec_row or {}).get("remote_port")
+            if ep.get("mode") or (mrec_row or {}).get("mode"):
+                pair_rec["mode"] = ep.get("mode") or (mrec_row or {}).get("mode")
+            if ep.get("if_id"):
+                pair_rec["if_id"] = ep.get("if_id")
+        elif p == "gre_fou":
+            if ep.get("gre_key") or (mrec_row or {}).get("gre_key"):
+                pair_rec["gre_key"] = ep.get("gre_key") or (mrec_row or {}).get("gre_key")
         elif p == "tcp_tun":
-            pair_rec["streams"] = ir_ep.get("streams") or (mrec_row or {}).get("streams")
-            pair_rec["race"] = ir_ep.get("race") or (mrec_row or {}).get("race")
-            pair_rec["race_small"] = ir_ep.get("race_small") or (mrec_row or {}).get("race_small")
-            pair_rec["stream_ttl"] = ir_ep.get("stream_ttl") if ir_ep.get("stream_ttl") is not None else (mrec_row or {}).get("stream_ttl", 0)
-            pair_rec["obfs"] = ir_ep.get("obfs") or (mrec_row or {}).get("obfs") or "none"
-            pair_rec["ecmp_guard"] = ir_ep.get("ecmp_guard") if ir_ep.get("ecmp_guard") is not None else (mrec_row or {}).get("ecmp_guard", 1)
+            pair_rec["streams"] = ep.get("streams") or (mrec_row or {}).get("streams")
+            pair_rec["race"] = ep.get("race") or (mrec_row or {}).get("race")
+            pair_rec["race_small"] = ep.get("race_small") or (mrec_row or {}).get("race_small")
+            pair_rec["stream_ttl"] = ep.get("stream_ttl") if ep.get("stream_ttl") is not None else (mrec_row or {}).get("stream_ttl", 0)
+            pair_rec["obfs"] = ep.get("obfs") or (mrec_row or {}).get("obfs") or "none"
+            pair_rec["ecmp_guard"] = ep.get("ecmp_guard") if ep.get("ecmp_guard") is not None else (mrec_row or {}).get("ecmp_guard", 1)
         if p in ("gre_fou", "ipip_fou", "tcp_tun"):
-            if ir_ep.get("local_spoof") or (mrec_row or {}).get("local_spoof"):
-                pair_rec["local_spoof"] = ir_ep.get("local_spoof") or (mrec_row or {}).get("local_spoof")
-            if ir_ep.get("remote_spoof") or (mrec_row or {}).get("remote_spoof"):
-                pair_rec["remote_spoof"] = ir_ep.get("remote_spoof") or (mrec_row or {}).get("remote_spoof")
+            # Pair schema always stores Iran-side spoof in local_spoof and Kharej-side spoof in remote_spoof
+            ls = ep.get("remote_spoof") if is_kh_only else (ep.get("local_spoof") or (mrec_row or {}).get("local_spoof"))
+            rs = ep.get("local_spoof") if is_kh_only else (ep.get("remote_spoof") or (mrec_row or {}).get("remote_spoof"))
+            if ls:
+                pair_rec["local_spoof"] = ls
+            if rs:
+                pair_rec["remote_spoof"] = rs
 
     for ir in irans:
         best_kh = None
@@ -680,12 +702,7 @@ def pair_discovered_tunnels(
             "mtu": kh.get("mtu"), "port": kh.get("port"), "subnet_prefix": kh.get("subnet_prefix"),
             "iran": None, "kharej": kh, "created_at": None,
         }
-        if kh["protocol"] == "esp_direct":
-            pair_rec["encap"] = kh.get("encap") or "no"
-            if kh.get("local_port"):
-                pair_rec["local_port"] = kh.get("local_port")
-            if kh.get("remote_port"):
-                pair_rec["remote_port"] = kh.get("remote_port")
+        _attach_protocol_pair_fields(pair_rec, kh, None)
         paired_list.append(pair_rec)
 
     return paired_list

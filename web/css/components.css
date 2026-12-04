@@ -8241,6 +8241,41 @@
     gap: 8px;
 }
 
+.n8n-node-top-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+}
+
+.n8n-node-spec-btn {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--raise-2);
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
+}
+
+.n8n-node-spec-btn:hover {
+    background: var(--accent-wash);
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+    color: var(--accent-text);
+    transform: translateY(-1px);
+}
+
+.n8n-node-spec-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
 .n8n-node-title {
     font-size: 0.89rem;
     font-weight: 700;
@@ -8432,6 +8467,13 @@
     border: 1px solid var(--line);
     font-size: 0.72rem;
     color: var(--text-primary);
+}
+
+.n8n-insp-pill.is-accent {
+    background: var(--accent-wash);
+    border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
+    color: var(--accent-text);
+    font-weight: 650;
 }
 
 .n8n-insp-actions {

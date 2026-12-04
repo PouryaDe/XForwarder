@@ -3,8 +3,8 @@
 // ============================================================================
 
 import { API_BASE } from "./api.js";
-import { showToast, escapeHtml, askConfirm } from "./utils.js";
-import { t } from "./i18n.js";
+import { showToast, escapeHtml, askConfirm, copyJsonToClipboard } from "./utils.js";
+import { t, onLanguageChanged } from "./i18n.js";
 import { switchSection } from "./navigation.js";
 import { openAddRuleModal, prefillRuleModalFromTunnel } from "./rule_modal.js";
 import {
@@ -13,6 +13,7 @@ import {
     renderTunnelsCanvasSkeleton,
     renderTunnelsCanvasError,
     classifyWorkspaceTunnel,
+    buildTunnelSpecModel,
 } from "./tunnels_canvas.js";
 
 let cachedNodes = [];
@@ -25,6 +26,8 @@ let wizardProto = "ipip_fou";
 let wizardJobPollTimer = null;
 let rebuildJobPollTimer = null;
 let rebuildTargetIdx = -1;
+let detailsTargetIdx = -1;
+let detailsTargetKey = "";
 let editingNodeId = null;
 let recRequestSeq = 0;
 const pendingTunnelActions = new Set();
@@ -644,6 +647,7 @@ function renderTunnelsGrid(tunnelEntries = getTunnelEntriesSorted()) {
             <div class="tunnel-pair-footer">
                 <div class="tunnel-actions-primary">
                     <button type="button" class="btn btn-primary btn-xs" onclick="window.runTunnelTest(${idx})">${escapeHtml(t("tunnels.btn_test", {}, "Test Tunnel"))}</button>
+                    <button type="button" class="btn btn-secondary btn-xs" onclick="window.openTunnelDetailsModal(${idx})">${escapeHtml(t("tunnels.btn_details", {}, "Specs"))}</button>
                     ${ir ? `<button type="button" class="btn btn-secondary btn-xs" onclick="window.useTunnelInPortRule(${idx})">${escapeHtml(t("tunnels.btn_use_rule", {}, "Use in Port Rule"))}</button>` : ""}
                 </div>
                 <div class="tunnel-actions-secondary">
@@ -1728,6 +1732,151 @@ export function closeTunnelTestModal() {
     document.getElementById("tunnelTestModal")?.classList.remove("show");
 }
 
+function renderTunnelSpecEndpointCard(roleTitle, ep, protocol) {
+    const isSpoofable = protocol === "tcp_tun" || protocol === "gre_fou" || protocol === "ipip_fou";
+    const epStatusCls = !ep.present
+        ? "badge-muted"
+        : ((ep.status === "active" && ep.linkUp) ? "badge-up" : (ep.status === "active" ? "badge-warn" : "badge-down"));
+    const epStatusText = !ep.present
+        ? t("tunnels.unpaired_side", {}, "External / Unpaired")
+        : `${ep.status.toUpperCase()} · ${ep.linkUp ? "LINK UP" : "LINK DOWN"}`;
+
+    return `
+    <div class="tun-spec-ep-card ${ep.present ? "" : "is-unpaired"}">
+        <div class="tun-spec-ep-head">
+            <div>
+                <div class="tun-spec-ep-role">${escapeHtml(roleTitle)}</div>
+                <div class="tun-spec-ep-node" title="${escapeHtml(ep.nodeLabel)}">${escapeHtml(ep.nodeLabel)}</div>
+            </div>
+            <span class="tunnel-state-pill ${epStatusCls}">${escapeHtml(epStatusText)}</span>
+        </div>
+        <div class="tun-spec-ep-rows">
+            <div class="tun-spec-ep-row">
+                <span class="tun-spec-k">${escapeHtml(t("tunnels.details_iface", {}, "Interface"))}</span>
+                <span class="tun-spec-v font-mono ltr-mono">${escapeHtml(ep.ifname)}</span>
+            </div>
+            <div class="tun-spec-ep-row">
+                <span class="tun-spec-k">${escapeHtml(t("tunnels.details_tun_ip", {}, "Tunnel IP"))}</span>
+                <span class="tun-spec-v font-mono ltr-mono">${escapeHtml(ep.localTun)}</span>
+            </div>
+            <div class="tun-spec-ep-row">
+                <span class="tun-spec-k">${escapeHtml(t("tunnels.details_real_ip", {}, "Public IP"))}</span>
+                <span class="tun-spec-v font-mono ltr-mono">${escapeHtml(ep.realIp)}${ep.ifWan ? ` (${escapeHtml(ep.ifWan)})` : ""}</span>
+            </div>
+            ${isSpoofable ? `
+            <div class="tun-spec-ep-row">
+                <span class="tun-spec-k">${escapeHtml(t("tunnels.details_spoof_ip", {}, "Spoof IP"))}</span>
+                <span class="tun-spec-v font-mono ltr-mono ${ep.customSpoof ? "is-highlight" : ""}">${escapeHtml(ep.spoofIp)}${ep.customSpoof ? ` · ${escapeHtml(t("tunnels.details_spoof_active", {}, "Spoofed"))}` : ""}</span>
+            </div>` : ""}
+            <div class="tun-spec-ep-row">
+                <span class="tun-spec-k">${escapeHtml(t("tunnels.details_service", {}, "Service"))}</span>
+                <span class="tun-spec-v font-mono ltr-mono">${escapeHtml(ep.service)}</span>
+            </div>
+        </div>
+    </div>`;
+}
+
+function renderTunnelDetailsModalBody(tun) {
+    const bodyEl = document.getElementById("tunnelDetailsBody");
+    const titleEl = document.getElementById("tunnelDetailsTitle");
+    const subEl = document.getElementById("tunnelDetailsSub");
+    const rebuildBtn = document.getElementById("btnDetailsRebuildTunnel");
+    if (!bodyEl || !tun) return;
+
+    const model = buildTunnelSpecModel(tun, id => getNodeById(id));
+    if (titleEl) {
+        titleEl.textContent = `${model.protocolName} · ${model.ifname}${tun.label ? ` (${tun.label})` : ""}`;
+    }
+    if (subEl) {
+        subEl.textContent = t(
+            "tunnels.details_sub_named",
+            { id: model.tunnelId || "?", subnet: model.subnet, mtu: model.mtu },
+            `Tunnel #${model.tunnelId || "?"} · ${model.subnet} · MTU ${model.mtu}`
+        );
+    }
+    if (rebuildBtn) {
+        rebuildBtn.disabled = !model.paired;
+        rebuildBtn.title = model.paired ? "" : t("tunnels.reb_unpaired_warn", {}, "Rebuild requires both Iran and Kharej servers to be registered and paired.");
+    }
+
+    const stCls = !model.paired
+        ? "badge-muted"
+        : (model.status === "up" ? "badge-up" : (model.status === "degraded" ? "badge-warn" : "badge-down"));
+    const stText = !model.paired
+        ? t("tunnels.unreg_badge", {}, "UNREGISTERED")
+        : String(model.status || "down").toUpperCase();
+    const sourceText = model.source === "managed"
+        ? t("tunnels.src_panel", {}, "Panel")
+        : t("tunnels.src_discovered", {}, "Discovered");
+
+    const specsHtml = model.specs.map(item => `
+        <div class="tun-spec-cell ${item.highlight ? "is-highlight" : ""}">
+            <div class="tun-spec-cell-label">${escapeHtml(item.label)}</div>
+            <div class="tun-spec-cell-val ${item.mono ? "font-mono ltr-mono" : ""}">${escapeHtml(item.value)}</div>
+        </div>`).join("");
+
+    bodyEl.innerHTML = `
+        <div class="tun-spec-overview">
+            <div class="tun-spec-overview-badges">
+                <span class="tunnel-proto-tag">${escapeHtml(model.protocolName)}</span>
+                <span class="tunnel-state-pill ${stCls}">${escapeHtml(stText)}</span>
+                <span class="tunnel-source-tag ${model.source === "managed" ? "src-managed" : "src-discovered"}">${escapeHtml(sourceText)}</span>
+                ${model.hasSpoof ? `<span class="tun-spoof-pill">${escapeHtml(model.isHalfSpoof ? "Half-Spoof" : t("tunnels.details_spoof_active", {}, "Spoofed"))}</span>` : ""}
+            </div>
+            <div class="tun-spec-overview-meta font-mono ltr-mono">
+                <span>ID #${escapeHtml(String(model.tunnelId || "--"))}</span>
+                <span>&middot;</span>
+                <span>${escapeHtml(model.subnet)}</span>
+                <span>&middot;</span>
+                <span>MTU ${escapeHtml(String(model.mtu))}</span>
+            </div>
+        </div>
+
+        <div class="tun-spec-section-title">${escapeHtml(t("tunnels.details_cfg_heading", {}, "Selected Protocol & Anti-DPI Settings"))}</div>
+        <div class="tun-spec-grid">${specsHtml}</div>
+
+        <div class="tun-spec-section-title">${escapeHtml(t("tunnels.details_endpoints_heading", {}, "Tunnel Endpoints"))}</div>
+        <div class="tun-spec-ep-grid">
+            ${renderTunnelSpecEndpointCard(t("tunnels.role_iran", {}, "Iran / Relay"), model.endpoints.iran, model.protocol)}
+            ${renderTunnelSpecEndpointCard(t("tunnels.role_kharej", {}, "Kharej / Exit"), model.endpoints.kharej, model.protocol)}
+        </div>
+    `;
+}
+
+/** Resolves the live tunnel entry for an open Details modal cleanly across workspace refreshes. */
+function resolveDetailsTarget() {
+    if (detailsTargetKey) {
+        const foundIdx = cachedTunnels.findIndex((item, i) => getTunnelPairKey(item, i) === detailsTargetKey);
+        if (foundIdx >= 0) {
+            detailsTargetIdx = foundIdx;
+            return { idx: foundIdx, tun: cachedTunnels[foundIdx] };
+        }
+    }
+    if (Number.isInteger(detailsTargetIdx) && detailsTargetIdx >= 0 && cachedTunnels[detailsTargetIdx]) {
+        return { idx: detailsTargetIdx, tun: cachedTunnels[detailsTargetIdx] };
+    }
+    return { idx: -1, tun: null };
+}
+
+/** Opens the detailed configuration & live specs modal for any selected tunnel pair or CLI tunnel. */
+export function openTunnelDetailsModal(idx) {
+    if (!Number.isInteger(idx) || idx < 0) return;
+    const tun = cachedTunnels[idx];
+    const modal = document.getElementById("tunnelDetailsModal");
+    if (!tun || !modal) return;
+    detailsTargetIdx = idx;
+    detailsTargetKey = getTunnelPairKey(tun, idx);
+    renderTunnelDetailsModalBody(tun);
+    modal.classList.add("show");
+}
+
+/** Closes the Tunnel Configuration & Specs modal and resets its active selection key. */
+export function closeTunnelDetailsModal() {
+    detailsTargetIdx = -1;
+    detailsTargetKey = "";
+    document.getElementById("tunnelDetailsModal")?.classList.remove("show");
+}
+
 export function useTunnelInPortRule(idx) {
     const tun = cachedTunnels[idx];
     if (!tun || !tun.iran) return;
@@ -1767,6 +1916,7 @@ export function initTunnelsSection() {
         onRefreshNode: nodeId => refreshNodeItem(nodeId),
         onDeleteNode: nodeId => deleteNodeItem(nodeId),
         onTestTunnel: idx => runTunnelTest(idx),
+        onInspectTunnel: idx => openTunnelDetailsModal(idx),
         onUseTunnelRule: idx => useTunnelInPortRule(idx),
         onRebuildTunnel: idx => openRebuildTunnelModal(idx),
         onTunnelAction: (idx, op) => triggerTunnelAction(idx, op),
@@ -1826,4 +1976,29 @@ export function initTunnelsSection() {
 
     document.getElementById("btnCloseTunnelTest")?.addEventListener("click", closeTunnelTestModal);
     document.getElementById("btnDoneTunnelTest")?.addEventListener("click", closeTunnelTestModal);
+
+    document.getElementById("btnCloseTunnelDetails")?.addEventListener("click", closeTunnelDetailsModal);
+    document.getElementById("btnDoneTunnelDetails")?.addEventListener("click", closeTunnelDetailsModal);
+    document.getElementById("btnCopyTunnelSpecs")?.addEventListener("click", () => {
+        const { tun } = resolveDetailsTarget();
+        if (!tun) return;
+        const model = buildTunnelSpecModel(tun, id => getNodeById(id));
+        copyJsonToClipboard(
+            JSON.stringify(model.sanitizedJson, null, 2),
+            t("tunnels.details_copied", {}, "Tunnel specs JSON copied (secrets omitted)!")
+        );
+    });
+    document.getElementById("btnDetailsRebuildTunnel")?.addEventListener("click", () => {
+        const { idx, tun } = resolveDetailsTarget();
+        if (idx < 0 || !tun) return;
+        closeTunnelDetailsModal();
+        openRebuildTunnelModal(idx);
+    });
+
+    onLanguageChanged(() => {
+        if (document.getElementById("tunnelDetailsModal")?.classList.contains("show")) {
+            const { tun } = resolveDetailsTarget();
+            if (tun) renderTunnelDetailsModalBody(tun);
+        }
+    });
 }

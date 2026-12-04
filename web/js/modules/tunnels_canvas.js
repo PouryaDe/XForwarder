@@ -27,6 +27,217 @@ const SERVER_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none"
 const UNREG_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a14 14 0 0 0 0 18"/><path d="M12 3a14 14 0 0 1 0 18"/></svg>`;
 const PLUS_ICON_SM = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
 const PLUS_ICON_MD = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+const SPECS_ICON_SM = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`;
+
+/** Recursively strips sensitive credentials (PSK, shared secrets, private keys) before UI export. */
+function stripSecretFields(value) {
+    if (Array.isArray(value)) return value.map(stripSecretFields);
+    if (value && typeof value === "object") {
+        const clean = {};
+        for (const [k, v] of Object.entries(value)) {
+            if (/psk|secret|password|private_key/i.test(k)) continue;
+            clean[k] = stripSecretFields(v);
+        }
+        return clean;
+    }
+    return value;
+}
+
+/**
+ * Normalizes complete technical configuration and live endpoint specs for any tunnel protocol
+ * so the Canvas node, Inspector bar, Grid cards, and Details modal stay consistent without duplication.
+ */
+export function buildTunnelSpecModel(tun, nodeLookup = null) {
+    const ir = tun?.iran || null;
+    const kh = tun?.kharej || null;
+    const proto = String(tun?.protocol || ir?.protocol || kh?.protocol || "ipip_fou");
+    const resolveNode = id => {
+        if (!id) return null;
+        if (typeof nodeLookup === "function") return nodeLookup(id);
+        if (nodeLookup instanceof Map) return nodeLookup.get(id) || null;
+        return lastState.nodes.find(n => n.id === id) || null;
+    };
+
+    const irNode = ir ? resolveNode(ir.node_id) : null;
+    const khNode = kh ? resolveNode(kh.node_id) : null;
+    const irLabel = ir ? (irNode?.label || ir.node_label || ir.node_id) : (kh?.remote_real || t("tunnels.unpaired_side", {}, "External / Unpaired"));
+    const khLabel = kh ? (khNode?.label || kh.node_label || kh.node_id) : (ir?.remote_real || t("tunnels.unpaired_side", {}, "External / Unpaired"));
+    const tunnelId = ir?.id || kh?.id || tun?.tunnel_id || "";
+    const ifname = ir?.ifname || kh?.ifname || "--";
+    const mtu = tun?.mtu || ir?.mtu || kh?.mtu || "--";
+    const subnet = tun?.subnet_prefix ? `${tun.subnet_prefix}.0/30` : "--";
+    const port = tun?.port || ir?.port || kh?.port || "";
+
+    const irReal = String(ir?.local_real || kh?.remote_real || "").trim();
+    const khReal = String(kh?.local_real || ir?.remote_real || "").trim();
+    // Always orient spoof IPs by Iran/Kharej role even on unpaired Kharej-only endpoints
+    const irSpoof = String(ir?.local_spoof || kh?.remote_spoof || (ir ? tun?.local_spoof : "") || "").trim();
+    const khSpoof = String(kh?.local_spoof || ir?.remote_spoof || tun?.remote_spoof || "").trim();
+    const hasCustomIrSpoof = Boolean(irSpoof && irReal && irSpoof !== irReal);
+    const hasCustomKhSpoof = Boolean(khSpoof && khReal && khSpoof !== khReal);
+    const hasSpoof = hasCustomIrSpoof || hasCustomKhSpoof;
+    const isHalfSpoof = hasCustomKhSpoof && !hasCustomIrSpoof;
+
+    const specs = [];
+    const chips = [{ text: `MTU ${mtu}`, tone: "neutral" }];
+
+    if (proto === "tcp_tun") {
+        const streams = tun?.streams ?? ir?.streams ?? kh?.streams ?? 8;
+        const race = tun?.race ?? ir?.race ?? kh?.race ?? 2;
+        const raceSmall = tun?.race_small ?? ir?.race_small ?? kh?.race_small ?? 3;
+        const streamTtl = parseInt(tun?.stream_ttl ?? ir?.stream_ttl ?? kh?.stream_ttl ?? 0, 10) || 0;
+        const obfs = String(tun?.obfs || ir?.obfs || kh?.obfs || "none").toLowerCase();
+        const ecmpGuard = Number(tun?.ecmp_guard ?? ir?.ecmp_guard ?? kh?.ecmp_guard ?? 1) !== 0;
+
+        if (port) chips.push({ text: `TCP :${port}`, tone: "accent" });
+        chips.push({ text: `${streams} ${t("tunnels.spec_streams_short", {}, "Streams")} · ${race}/${raceSmall}`, tone: "neutral" });
+        if (obfs === "xor") chips.push({ text: "XOR", tone: "neutral" });
+        if (streamTtl > 0) chips.push({ text: `TTL ${streamTtl}s`, tone: "neutral" });
+        if (ecmpGuard) chips.push({ text: "ECMP Guard", tone: "neutral" });
+        if (hasSpoof) chips.push({ text: isHalfSpoof ? `Half-Spoof ${khSpoof}` : "Spoof", tone: "accent" });
+
+        specs.push(
+            { key: "port", label: t("tunnels.wiz_port", {}, "Transport Port"), value: port ? `TCP ${port}` : "--", mono: true },
+            { key: "streams", label: t("tunnels.wiz_streams", {}, "TCP Streams"), value: String(streams), mono: true },
+            { key: "race", label: t("tunnels.spec_race_pair", {}, "Data / Small Race"), value: `${race} / ${raceSmall}`, mono: true },
+            {
+                key: "stream_ttl",
+                label: t("tunnels.wiz_stream_ttl", {}, "Stream Rotation TTL (s)"),
+                value: streamTtl > 0 ? `${streamTtl}s` : t("tunnels.spec_disabled", {}, "Disabled"),
+                mono: streamTtl > 0,
+            },
+            {
+                key: "obfs",
+                label: t("tunnels.wiz_tcp_obfs", {}, "DPI Obfuscation"),
+                value: obfs === "xor" ? t("tunnels.tcp_obfs_xor", {}, "PSK Stream Mask (Recommended)") : t("tunnels.tcp_obfs_none", {}, "None (Legacy XMTUN2)"),
+                mono: false,
+            },
+            {
+                key: "ecmp_guard",
+                label: t("tunnels.wiz_ecmp_guard", {}, "ECMP Slow-RTT Guard"),
+                value: ecmpGuard ? t("tunnels.spec_enabled", {}, "Enabled") : t("tunnels.spec_disabled", {}, "Disabled"),
+                mono: false,
+            },
+        );
+    } else if (proto === "esp_direct") {
+        const encap = String(tun?.encap || ir?.encap || kh?.encap || "no").toLowerCase() === "yes" ? "yes" : "no";
+        const localPort = tun?.local_port || ir?.local_port || kh?.remote_port || port;
+        const remotePort = tun?.remote_port || ir?.remote_port || kh?.local_port || port;
+        const dsrMode = String(tun?.mode || ir?.mode || kh?.mode || "xforwarder");
+        const ifId = tun?.if_id || ir?.if_id || kh?.if_id || "";
+
+        if (encap === "yes") {
+            chips.push({ text: localPort && remotePort ? `ESP-UDP ${localPort}↔${remotePort}` : "ESP-UDP", tone: "accent" });
+        } else {
+            chips.push({ text: "Raw ESP · Proto 50", tone: "accent" });
+        }
+        if (port) chips.push({ text: `IKE :${port}`, tone: "neutral" });
+        chips.push({ text: dsrMode === "standalone" ? "Standalone DSR" : "XForwarder DSR", tone: "neutral" });
+
+        specs.push(
+            {
+                key: "encap",
+                label: t("tunnels.wiz_esp_encap", {}, "ESP Transport Encapsulation"),
+                value: encap === "yes"
+                    ? t("tunnels.esp_encap_yes", {}, "ESP-in-UDP (Asymmetric ECMP Bypass)")
+                    : t("tunnels.esp_encap_no", {}, "Raw ESP (Proto 50 · Default)"),
+                mono: false,
+            },
+            { key: "ike_port", label: t("tunnels.spec_ike_port", {}, "IKEv2 Control Port"), value: port ? `UDP ${port}` : "--", mono: true },
+        );
+        if (encap === "yes") {
+            specs.push(
+                { key: "local_port", label: t("tunnels.wiz_esp_local_port", {}, "Iran UDP Port"), value: localPort ? `UDP ${localPort}` : "--", mono: true },
+                { key: "remote_port", label: t("tunnels.wiz_esp_remote_port", {}, "Kharej UDP Port"), value: remotePort ? `UDP ${remotePort}` : "--", mono: true },
+            );
+        }
+        specs.push({
+            key: "dsr_mode",
+            label: t("tunnels.wiz_esp_mode", {}, "ESP Integration Mode"),
+            value: dsrMode === "standalone" ? t("tunnels.esp_mode_standalone", {}, "Standalone") : t("tunnels.esp_mode_xfwd", {}, "XForwarder Native"),
+            mono: false,
+        });
+        if (ifId) {
+            specs.push({ key: "if_id", label: t("tunnels.spec_xfrm_ifid", {}, "XFRM Interface ID"), value: String(ifId), mono: true });
+        }
+    } else {
+        const greKey = proto === "gre_fou" ? (tun?.gre_key || ir?.gre_key || kh?.gre_key || tunnelId) : null;
+        if (port) chips.push({ text: `UDP :${port}`, tone: "accent" });
+        if (greKey) chips.push({ text: `Key ${greKey}`, tone: "neutral" });
+        if (hasSpoof) chips.push({ text: isHalfSpoof ? `Half-Spoof ${khSpoof}` : "Spoof", tone: "accent" });
+
+        specs.push(
+            { key: "port", label: t("tunnels.spec_fou_port", {}, "FOU UDP Port"), value: port ? `UDP ${port}` : "--", mono: true },
+        );
+        if (greKey) {
+            specs.push({ key: "gre_key", label: t("tunnels.spec_gre_key", {}, "GRE Key"), value: String(greKey), mono: true });
+        }
+    }
+
+    if (proto === "tcp_tun" || proto === "gre_fou" || proto === "ipip_fou") {
+        let spoofLabel = t("tunnels.spec_spoof_none", {}, "None (Real Server IP)");
+        if (isHalfSpoof) {
+            spoofLabel = t("tunnels.spec_spoof_half", {}, "Half-Spoof (Kharej White IP)");
+        } else if (hasSpoof) {
+            spoofLabel = t("tunnels.spec_spoof_custom", {}, "Custom Stateless Spoof");
+        }
+        specs.push(
+            { key: "spoof_mode", label: t("tunnels.spec_spoof_mode", {}, "Spoof / Anti-DPI Mode"), value: spoofLabel, mono: false, highlight: hasSpoof },
+            {
+                key: "local_spoof",
+                label: t("tunnels.spec_iran_spoof", {}, "Iran Spoof IP"),
+                value: irSpoof ? (hasCustomIrSpoof ? irSpoof : `${irSpoof} (${t("tunnels.spec_real_tag", {}, "Real")})`) : (irReal || "--"),
+                mono: true,
+                highlight: hasCustomIrSpoof,
+            },
+            {
+                key: "remote_spoof",
+                label: t("tunnels.spec_kharej_spoof", {}, "Kharej Spoof IP"),
+                value: khSpoof ? (hasCustomKhSpoof ? khSpoof : `${khSpoof} (${t("tunnels.spec_real_tag", {}, "Real")})`) : (khReal || "--"),
+                mono: true,
+                highlight: hasCustomKhSpoof,
+            },
+        );
+    }
+
+    const buildEp = (ep, fallbackLabel, realIp, spoofIp, customSpoof) => ({
+        present: Boolean(ep),
+        nodeLabel: fallbackLabel,
+        ifname: ep?.ifname || "--",
+        localTun: ep?.local_tun || "--",
+        remoteTun: ep?.remote_tun || "--",
+        realIp: realIp || ep?.local_real || "--",
+        peerRealIp: ep?.remote_real || "--",
+        spoofIp: spoofIp || ep?.local_spoof || realIp || "--",
+        customSpoof,
+        ifWan: ep?.if_wan || "",
+        service: ep?.service || "--",
+        status: ep?.status || "inactive",
+        linkUp: Boolean(ep?.link_up),
+    });
+
+    return {
+        protocol: proto,
+        protocolName: tun?.protocol_name || proto,
+        tunnelId,
+        ifname,
+        mtu,
+        subnet,
+        port,
+        source: tun?.source || "discovered",
+        status: tun?.status || "down",
+        paired: Boolean(ir && kh),
+        hasSpoof,
+        isHalfSpoof,
+        chips,
+        specs,
+        endpoints: {
+            iran: buildEp(ir, irLabel, irReal, irSpoof, hasCustomIrSpoof),
+            kharej: buildEp(kh, khLabel, khReal, khSpoof, hasCustomKhSpoof),
+        },
+        sanitizedJson: stripSecretFields(tun || {}),
+    };
+}
 
 function getStoredView() {
     try {
@@ -404,6 +615,10 @@ function renderTunnelCanvasNode(item, enteringTunnelKeys = null) {
     const ir = tun.iran;
     const ifaceText = ir?.ifname || tun.kharej?.ifname || "--";
     const subnetText = tun.subnet_prefix ? `${tun.subnet_prefix}.0/30` : "--";
+    const specModel = buildTunnelSpecModel(tun);
+    const metaParts = [specModel.chips[0]?.text || `MTU ${tun.mtu || "--"}`];
+    if (specModel.chips[1]?.text) metaParts.push(specModel.chips[1].text);
+    if (tun.source === "discovered") metaParts.push("CLI");
     const toneMap = { ipip_fou: "tone-emerald", gre_fou: "tone-cyan", esp_direct: "tone-indigo", tcp_tun: "tone-amber" };
     const iconTone = isRegistered ? (toneMap[tun.protocol] || "tone-emerald") : "tone-muted";
 
@@ -417,10 +632,17 @@ function renderTunnelCanvasNode(item, enteringTunnelKeys = null) {
         <div class="n8n-node-body">
             <div class="n8n-node-top">
                 <span class="n8n-node-title" title="${escapeHtml(labelText)}">${escapeHtml(labelText)}</span>
-                <span class="tunnel-state-pill ${statusCls}">${escapeHtml(statusText)}</span>
+                <div class="n8n-node-top-right">
+                    <span class="tunnel-state-pill ${statusCls}">${escapeHtml(statusText)}</span>
+                    <button type="button" class="n8n-node-spec-btn" data-act="tunnel-details" data-idx="${item.idx}"
+                            title="${escapeHtml(t("tunnels.btn_details_hint", {}, "View tunnel settings & specs"))}"
+                            aria-label="${escapeHtml(t("tunnels.btn_details", {}, "Specs"))}">
+                        ${SPECS_ICON_SM}
+                    </button>
+                </div>
             </div>
             <div class="n8n-node-sub font-mono ltr-mono">${escapeHtml(ifaceText)} &middot; ${escapeHtml(subnetText)}</div>
-            <div class="n8n-node-meta font-mono ltr-mono">MTU ${escapeHtml(String(tun.mtu || "--"))}${tun.source === "discovered" ? " · CLI" : ""}</div>
+            <div class="n8n-node-meta font-mono ltr-mono">${escapeHtml(metaParts.join(" · "))}</div>
         </div>
         <span class="n8n-port n8n-port-out" data-port-out="tun:${escapeHtml(key)}" aria-hidden="true"></span>
     </div>`;
@@ -458,6 +680,10 @@ function renderInspector(layout) {
         const khEndpointMeta = kh
             ? `${kh.ifname || "--"} · ${kh.local_tun || "--"}`
             : `${ir?.remote_tun || "--"}`;
+        const specModel = buildTunnelSpecModel(tun);
+        const inspChipsHtml = specModel.chips
+            .map(ch => `<span class="n8n-insp-pill${ch.tone === "accent" ? " is-accent" : ""}">${escapeHtml(ch.text)}</span>`)
+            .join("");
 
         bar.innerHTML = `
         <div class="n8n-insp-info">
@@ -471,16 +697,12 @@ function renderInspector(layout) {
                 <span>${escapeHtml(irLabel)} (${escapeHtml(irEndpointMeta)})</span>
                 <span class="n8n-insp-sep">&rarr;</span>
                 <span>${escapeHtml(khLabel)} (${escapeHtml(khEndpointMeta)})</span>
-                <span class="n8n-insp-pill">MTU ${escapeHtml(String(tun.mtu || "--"))}</span>
-                ${tun.protocol === "esp_direct"
-                    ? (tun.encap === "yes" && tun.local_port && tun.remote_port
-                        ? `<span class="n8n-insp-pill">ESP-UDP ${escapeHtml(String(tun.local_port))}&harr;${escapeHtml(String(tun.remote_port))}</span>`
-                        : `<span class="n8n-insp-pill">ESP Proto 50</span>`)
-                    : (tun.port ? `<span class="n8n-insp-pill">Port ${escapeHtml(String(tun.port))}</span>` : "")}
+                ${inspChipsHtml}
             </div>
         </div>
         <div class="n8n-insp-actions">
             ${!isRegistered && missingHost ? `<button type="button" class="btn btn-secondary btn-xs" data-act="enroll-unreg" data-host="${escapeHtml(missingHost)}" data-role="${missingRole}">${PLUS_ICON_SM}<span>${escapeHtml(t("tunnels.enroll_ssh", {}, "Register Server (SSH)"))}</span></button>` : ""}
+            <button type="button" class="btn btn-secondary btn-xs" data-act="tunnel-details" data-idx="${idx}">${SPECS_ICON_SM}<span>${escapeHtml(t("tunnels.btn_details", {}, "Specs"))}</span></button>
             <button type="button" class="btn btn-primary btn-xs" data-act="test-tunnel" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_test", {}, "Test Tunnel"))}</span></button>
             ${ir ? `<button type="button" class="btn btn-secondary btn-xs" data-act="use-rule" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_use_rule", {}, "Use in Port Rule"))}</span></button>` : ""}
             <button type="button" class="btn btn-ghost-subtle btn-xs" data-act="tunnel-op" data-op="restart" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_restart", {}, "Restart"))}</span></button>
@@ -756,6 +978,19 @@ export function initTunnelsCanvas(handlers) {
         }
 
         stage.addEventListener("click", e => {
+            const specBtn = e.target.closest("button[data-act='tunnel-details']");
+            if (specBtn) {
+                e.stopPropagation();
+                const idx = parseInt(specBtn.getAttribute("data-idx") || "-1", 10);
+                const parentCard = specBtn.closest("[data-entity-kind='tunnel']");
+                const tunId = parentCard?.getAttribute("data-entity-id");
+                if (tunId && (selectedItem?.kind !== "tunnel" || selectedItem?.id !== tunId)) {
+                    selectedItem = { kind: "tunnel", id: tunId };
+                    renderTunnelsCanvas(lastState.nodes, lastState.tunnels, lastState.nodeErrors, lastState.protoMeta);
+                }
+                if (idx >= 0) actionHandlers.onInspectTunnel?.(idx);
+                return;
+            }
             const addFromBtn = e.target.closest("[data-add-from-node]");
             if (addFromBtn) {
                 e.stopPropagation();
@@ -810,6 +1045,7 @@ export function initTunnelsCanvas(handlers) {
         const act = btn.getAttribute("data-act");
         const idx = parseInt(btn.getAttribute("data-idx") || "-1", 10);
         const nodeId = btn.getAttribute("data-node-id") || "";
+        if (act === "tunnel-details" && idx >= 0) actionHandlers.onInspectTunnel?.(idx);
         if (act === "test-tunnel" && idx >= 0) actionHandlers.onTestTunnel?.(idx);
         if (act === "use-rule" && idx >= 0) actionHandlers.onUseTunnelRule?.(idx);
         if (act === "rebuild-tunnel" && idx >= 0) actionHandlers.onRebuildTunnel?.(idx);
