@@ -772,6 +772,20 @@ def _find_next_free_port(protocol: str, endpoints: List[Dict[str, Any]], iran_id
     return next((c for c in candidates if c not in used_ports), 14000 + (len(used_ports) % 1000))
 
 
+def _pick_node_public_ipv4(node: Dict[str, Any], profile: Dict[str, Any]) -> str:
+    """Prefers the node's configured non-loopback IPv4 `host` over secondary-sorted `wan_ips[0]`."""
+    host = str(node.get("host", "") or "").strip()
+    if _is_valid_ipv4(host):
+        addr = ipaddress.IPv4Address(host)
+        if not addr.is_loopback and not addr.is_unspecified:
+            return host
+    for candidate in (profile.get("wan_ips") or []):
+        c = str(candidate or "").strip()
+        if _is_valid_ipv4(c):
+            return c
+    return host
+
+
 def recommend_tunnel_params(
     protocol: str,
     iran_node: Dict[str, Any],
@@ -824,12 +838,8 @@ def recommend_tunnel_params(
     if min_wan_mtu < 1500:
         warnings.append(f"WAN MTU is {min_wan_mtu} bytes; tunnel MTU adjusted to {safe_mtu} to prevent packet fragmentation.")
 
-    iran_ip = (prof_ir.get("wan_ips") or [iran_node.get("host", "")])[0]
-    kharej_ip = (prof_kh.get("wan_ips") or [kharej_node.get("host", "")])[0]
-    if not _is_valid_ipv4(iran_ip):
-        iran_ip = iran_node.get("host", "")
-    if not _is_valid_ipv4(kharej_ip):
-        kharej_ip = kharej_node.get("host", "")
+    iran_ip = _pick_node_public_ipv4(iran_node, prof_ir)
+    kharej_ip = _pick_node_public_ipv4(kharej_node, prof_kh)
 
     rec: Dict[str, Any] = {
         "protocol": protocol,

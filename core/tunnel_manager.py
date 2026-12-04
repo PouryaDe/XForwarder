@@ -25,12 +25,14 @@ try:
         _atomic_write_json,
         _get_storage_dir,
         _resolve_node_proxy,
+        get_primary_node_record,
         load_nodes_store,
         run_node_command,
         sync_directory_to_node,
     )
     from core.tunnel_discovery import (
         TUNNEL_PROTOCOLS,
+        _pick_node_public_ipv4,
         discover_all_tunnels as _discover_all_tunnels_impl,
         discover_node_tunnels,
         get_cached_tunnel_count as _get_cached_tunnel_count_impl,
@@ -46,12 +48,14 @@ except ImportError:
         _atomic_write_json,
         _get_storage_dir,
         _resolve_node_proxy,
+        get_primary_node_record,
         load_nodes_store,
         run_node_command,
         sync_directory_to_node,
     )
     from tunnel_discovery import (
         TUNNEL_PROTOCOLS,
+        _pick_node_public_ipv4,
         discover_all_tunnels as _discover_all_tunnels_impl,
         discover_node_tunnels,
         get_cached_tunnel_count as _get_cached_tunnel_count_impl,
@@ -515,18 +519,21 @@ def build_lifecycle_command(
     *,
     encap: Optional[str] = None,
     ike_port: Optional[int] = None,
+    local_port: Optional[int] = None,
+    remote_port: Optional[int] = None,
 ) -> str:
     """Builds a shell-quoted non-interactive lifecycle command."""
     args = ["bash", script_path, "--non-interactive", "--action", action, "--id", str(tunnel_id)]
     if encap in ("yes", "no"):
         args.extend(["--encap", encap])
-    if ike_port is not None and not isinstance(ike_port, bool):
-        try:
-            port_num = int(ike_port)
-            if 1 <= port_num <= 65535:
-                args.extend(["--ike-port", str(port_num)])
-        except (TypeError, ValueError):
-            pass
+    for flag, val in (("--ike-port", ike_port), ("--local-port", local_port), ("--remote-port", remote_port)):
+        if val is not None and not isinstance(val, bool):
+            try:
+                port_num = int(val)
+                if 1 <= port_num <= 65535:
+                    args.extend([flag, str(port_num)])
+            except (TypeError, ValueError):
+                pass
     return " ".join(shlex.quote(a) for a in args)
 
 
@@ -865,16 +872,18 @@ def _probe_clean_esp_remote_port(
     if not (_is_valid_ipv4(iran_ip) and _is_valid_ipv4(kharej_ip)):
         return candidates[0], f"Using deterministic Kharej ESP-in-UDP port {candidates[0]}."
 
-    probe_ports = candidates[:10]
+    probe_ports = candidates[:12]
     nonce = secrets.token_hex(4)
     kh_code = (
         "import select,socket,time\n"
-        f"ports={probe_ports!r}; nonce={nonce!r}; socks={{}}\n"
+        f"ports={probe_ports!r}; nonce={nonce!r}; bind_ip={kharej_ip!r}; socks={{}}\n"
         "try:\n"
         " for p in ports:\n"
         "  s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n"
         "  try:\n"
-        "   s.bind(('0.0.0.0',p)); s.setblocking(False); socks[s]=p\n"
+        "   try: s.bind((bind_ip,p))\n"
+        "   except OSError: s.bind(('0.0.0.0',p))\n"
+        "   s.setblocking(False); socks[s]=p\n"
         "  except Exception:\n"
         "   s.close()\n"
         " dl=time.monotonic()+15.0\n"
@@ -926,7 +935,7 @@ def _probe_clean_esp_remote_port(
         "    tx.sendto(pkt,(dst,0)); sent[(dp,rnd)]=time.monotonic()\n"
         "   except Exception: pass\n"
         "   while True:\n"
-        "    r,_,_=select.select([rx],[],[],0.002)\n"
+        "    r,_,_=select.select([rx],[],[],0)\n"
         "    if not r: break\n"
         "    try:\n"
         "     raw,addr=rx.recvfrom(2048)\n"
@@ -1344,6 +1353,8 @@ def _execute_single_tunnel_endpoint(
     *,
     encap: Optional[str] = None,
     ike_port: Optional[int] = None,
+    local_port: Optional[int] = None,
+    remote_port: Optional[int] = None,
     skip_sync: bool = False,
     nodes_path_override: Optional[str] = None,
     ssh_dir_override: Optional[str] = None,
@@ -1373,7 +1384,12 @@ def _execute_single_tunnel_endpoint(
             if not sync_res.get("ok"):
                 return sync_res
     return run_node_command(
-        nid, build_lifecycle_command(script_path, cli_action, tid, encap=encap, ike_port=ike_port), timeout=45.0,
+        nid,
+        build_lifecycle_command(
+            script_path, cli_action, tid,
+            encap=encap, ike_port=ike_port, local_port=local_port, remote_port=remote_port,
+        ),
+        timeout=45.0,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
 
@@ -1386,6 +1402,7 @@ def _run_tunnel_targets(
     *,
     encap: Optional[str] = None,
     ike_port: Optional[int] = None,
+    esp_ports_by_node: Optional[Dict[str, Tuple[int, int]]] = None,
     skip_sync: bool = False,
     nodes_path_override: Optional[str] = None,
     ssh_dir_override: Optional[str] = None,
@@ -1393,26 +1410,33 @@ def _run_tunnel_targets(
 ) -> Tuple[List[str], Dict[str, Any]]:
     """Executes lifecycle command sequentially (1 target or ESP optimize Kharej->Iran) or in parallel."""
     per_target_res: Dict[int, Dict[str, Any]] = {}
+    ports_map = esp_ports_by_node or {}
     if len(targets) == 1:
         nid, tid = targets[0]
+        lp, rp = ports_map.get(nid, (None, None))
         per_target_res[0] = _execute_single_tunnel_endpoint(
-            nid, tid, proto, cli_action, local_dir, encap=encap, ike_port=ike_port, skip_sync=skip_sync,
+            nid, tid, proto, cli_action, local_dir,
+            encap=encap, ike_port=ike_port, local_port=lp, remote_port=rp, skip_sync=skip_sync,
             nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
         )
     elif cli_action == "optimize" and proto == "esp_direct" and len(targets) == 2:
         # Run responder (Kharej, idx 1) before initiator (Iran, idx 0) so port/encap changes converge before probing
         for i in (1, 0):
             nid, tid = targets[i]
+            lp, rp = ports_map.get(nid, (None, None))
             per_target_res[i] = _execute_single_tunnel_endpoint(
-                nid, tid, proto, cli_action, local_dir, encap=encap, ike_port=ike_port, skip_sync=skip_sync,
+                nid, tid, proto, cli_action, local_dir,
+                encap=encap, ike_port=ike_port, local_port=lp, remote_port=rp, skip_sync=skip_sync,
                 nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
             )
     else:
         res_lock = threading.Lock()
 
         def _worker(idx_t: int, target_nid: str, target_tid: int) -> None:
+            lp, rp = ports_map.get(target_nid, (None, None))
             r = _execute_single_tunnel_endpoint(
-                target_nid, target_tid, proto, cli_action, local_dir, encap=encap, ike_port=ike_port, skip_sync=skip_sync,
+                target_nid, target_tid, proto, cli_action, local_dir,
+                encap=encap, ike_port=ike_port, local_port=lp, remote_port=rp, skip_sync=skip_sync,
                 nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
             )
             with res_lock:
@@ -1680,6 +1704,7 @@ def _maybe_auto_switch_esp_encap(
     tunnels_path_override: Optional[str] = None,
     ssh_dir_override: Optional[str] = None,
     runner: Optional[Callable] = None,
+    port_prober: Optional[Callable[..., Optional[int]]] = None,
 ) -> Tuple[Dict[str, Any], Optional[str]]:
     """
     When `optimize` runs cleanly on an ESP-Direct pair and `XFWD_DIAG` reports severe
@@ -1703,8 +1728,44 @@ def _maybe_auto_switch_esp_encap(
     alt_encap = suggested["suggest_encap"]
     orig_loss = _effective_esp_tun_loss(diags)
 
+    esp_ports_by_node: Optional[Dict[str, Tuple[int, int]]] = None
+    persisted_ports: Dict[str, Any] = {}
+    if alt_encap == "yes" and (runner is None or port_prober is not None):
+        iran_nid, iran_tid = targets[0]
+        kharej_nid, _ = targets[1]
+        nodes_by_id = {n["id"]: n for n in load_nodes_store(nodes_path_override)}
+        if iran_nid == PRIMARY_NODE_ID and PRIMARY_NODE_ID not in nodes_by_id:
+            try:
+                nodes_by_id[PRIMARY_NODE_ID] = get_primary_node_record()
+            except Exception:
+                pass
+        ir_node = nodes_by_id.get(iran_nid, {})
+        kh_node = nodes_by_id.get(kharej_nid, {})
+        iran_ip = _pick_node_public_ipv4(ir_node, ir_node.get("profile") or {})
+        kharej_ip = _pick_node_public_ipv4(kh_node, kh_node.get("profile") or {})
+        if _is_valid_ipv4(iran_ip) and _is_valid_ipv4(kharej_ip):
+            ike_base = int(ike_port or suggested.get("ike_port") or 4501)
+            iran_lp = 4500 if ike_base == 500 else (ike_base + 1 if ike_base < 65535 else 4502)
+            picked_port, _ = _probe_clean_esp_remote_port(
+                iran_nid, kharej_nid, iran_tid,
+                {
+                    "iran_public_ip": iran_ip,
+                    "kharej_public_ip": kharej_ip,
+                    "port": ike_base,
+                    "local_port": iran_lp,
+                },
+                nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+                runner=runner, port_prober=port_prober,
+            )
+            esp_ports_by_node = {
+                iran_nid: (iran_lp, picked_port),
+                kharej_nid: (picked_port, iran_lp),
+            }
+            persisted_ports = {"local_port": iran_lp, "remote_port": picked_port}
+
     alt_errors, alt_results = _run_tunnel_targets(
-        targets, proto, "optimize", local_dir, encap=alt_encap, ike_port=ike_port, skip_sync=True,
+        targets, proto, "optimize", local_dir,
+        encap=alt_encap, ike_port=ike_port, esp_ports_by_node=esp_ports_by_node, skip_sync=True,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
     alt_diags = [d for d in (_parse_xfwd_diag(str(r.get("stdout", ""))) for r in alt_results.values()) if d]
@@ -1714,7 +1775,7 @@ def _maybe_auto_switch_esp_encap(
     alt_sa_ok = (not alt_sa_values) or (1 in alt_sa_values)
 
     if not alt_errors and alt_diags and alt_sa_ok and alt_loss <= orig_loss - 5:
-        _update_managed_tunnel_fields(pair_id, {"encap": alt_encap}, tunnels_path_override)
+        _update_managed_tunnel_fields(pair_id, {"encap": alt_encap, **persisted_ports}, tunnels_path_override)
         return alt_results, f"Auto-switched ESP encap '{orig_encap}' -> '{alt_encap}' (tunnel loss {orig_loss}% -> {alt_loss}%)."
 
     _run_tunnel_targets(
@@ -1800,7 +1861,7 @@ def execute_tunnel_action(
             targets, proto, cli_action, local_dir, results,
             ike_port=aligned_port, pair_id=pair_id,
             nodes_path_override=nodes_path_override, tunnels_path_override=tunnels_path_override,
-            ssh_dir_override=ssh_dir_override, runner=runner,
+            ssh_dir_override=ssh_dir_override, runner=runner, port_prober=port_prober,
         )
         if cli_action == "optimize" and proto == "esp_direct" and len(targets) == 2 and pair_id and not auto_note:
             final_diags = [d for d in (_parse_xfwd_diag(str(r.get("stdout", ""))) for r in results.values()) if d]

@@ -2496,6 +2496,87 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         self.assertIn('"tunnels.job_done_warn":', i18n_js)
         self.assertIn('"tunnels.job_lost_conn":', i18n_js)
 
+    def test_secondary_ip_recommendation_and_auto_encap_port_probe(self):
+        """Verifies secondary-IP host preference, Kharej IP-bound ECMP probing, and optimize encap port probing."""
+        from unittest.mock import patch
+        from core import ssh_nodes, tunnel_discovery, tunnel_manager
+
+        # 1) Secondary IP configured as node['host'] must not be overridden by primary wan_ips[0]
+        iran_primary = {"id": "primary", "host": "127.0.0.1", "profile": {"wan_ips": ["198.51.100.1"], "wan_iface": "eth0"}}
+        kh_secondary = {
+            "id": "kh-sec",
+            "host": "203.0.113.26",
+            "profile": {"wan_ips": ["203.0.113.10", "203.0.113.26"], "wan_iface": "ens3"},
+        }
+        rec = tunnel_discovery.recommend_tunnel_params("esp_direct", iran_primary, kh_secondary, existing_endpoints=[])
+        self.assertEqual(rec["iran_public_ip"], "198.51.100.1")
+        self.assertEqual(rec["kharej_public_ip"], "203.0.113.26")
+
+        # 2) _probe_clean_esp_remote_port binds kharej_ip first (with OSError fallback) and probes >=12 ports incl. 45260
+        seen_cmds = []
+        def fake_probe_cmd(nid, cmd, timeout=12.0, **kwargs):
+            seen_cmds.append((nid, cmd))
+            if nid == "primary":
+                return {"ok": True, "returncode": 0, "stdout": json.dumps({"45260": {"rx": 25, "avg": 88.0}}) + "\n"}
+            return {"ok": True, "returncode": 0, "stdout": ""}
+
+        with patch("core.tunnel_manager.discover_node_tunnels", return_value={"ok": True, "tunnels": []}), \
+             patch("core.tunnel_manager.run_node_command", side_effect=fake_probe_cmd), \
+             patch.object(tunnel_manager.time, "sleep"):
+            picked, note = tunnel_manager._probe_clean_esp_remote_port(
+                "primary", "kh-sec", 28,
+                {"iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.26", "local_port": 4502, "port": 4501},
+            )
+        self.assertEqual(picked, 45260)
+        kh_cmd = next(c for nid, c in seen_cmds if nid == "kh-sec")
+        self.assertIn("203.0.113.26", kh_cmd)
+        self.assertIn("bind_ip=", kh_cmd)
+        self.assertIn("s.bind((bind_ip,p))", kh_cmd)
+        self.assertIn("45260", kh_cmd)
+
+        # 3) _maybe_auto_switch_esp_encap probes & passes symmetric --local-port/--remote-port when switching no -> yes
+        with tempfile.TemporaryDirectory() as tmp:
+            tun_file = os.path.join(tmp, "tunnels.json")
+            nodes_file = os.path.join(tmp, "nodes.json")
+            ssh_dir = os.path.join(tmp, "ssh")
+            os.makedirs(ssh_dir, exist_ok=True)
+            with open(os.path.join(ssh_dir, "id_ed25519"), "w", encoding="utf-8") as kf:
+                kf.write("MOCK_KEY")
+            ssh_nodes.save_nodes_store([kh_secondary], nodes_file)
+            pair_id = "esp_direct:primary:28->kh-sec:28"
+            tunnel_manager.save_managed_tunnels([{
+                "pair_id": pair_id, "protocol": "esp_direct", "iran_node_id": "primary",
+                "kharej_node_id": "kh-sec", "tunnel_id": 28, "kharej_tunnel_id": 28,
+                "encap": "no", "port": 4501,
+            }], tun_file)
+            exec_cmds = []
+            def fake_switch_cmd(nid, cmd, **kwargs):
+                exec_cmds.append((nid, cmd))
+                return {"ok": True, "stdout": "XFWD_DIAG: id=28 encap=yes ike_port=4501 charon_port=4501 sa_installed=1 port_conflict=0 tun_loss=0 wan_loss=0\n"}
+
+            orig_results = {
+                "primary:28": {"ok": True, "stdout": "XFWD_DIAG: id=28 encap=no ike_port=4501 charon_port=4501 sa_installed=1 port_conflict=0 tun_loss=30 wan_loss=0 suggest_encap=yes\n"},
+                "kh-sec:28": {"ok": True, "stdout": "XFWD_DIAG: id=28 encap=no ike_port=4501 charon_port=4501 sa_installed=1 port_conflict=0 tun_loss=20 wan_loss=0\n"},
+            }
+            with patch("core.tunnel_manager.get_primary_node_record", return_value=iran_primary), \
+                 patch("core.tunnel_manager.discover_node_tunnels", return_value={"ok": True, "tunnels": []}), \
+                 patch("core.tunnel_manager.run_node_command", side_effect=fake_switch_cmd):
+                _, auto_note = tunnel_manager._maybe_auto_switch_esp_encap(
+                    [("primary", 28), ("kh-sec", 28)], "esp_direct", "optimize", tmp, orig_results,
+                    ike_port=4501, pair_id=pair_id, nodes_path_override=nodes_file,
+                    tunnels_path_override=tun_file, ssh_dir_override=ssh_dir,
+                    port_prober=lambda *a, **kw: 45260,
+                )
+            self.assertIn("Auto-switched ESP encap 'no' -> 'yes'", auto_note)
+            kh_opt = next(c for nid, c in exec_cmds if nid == "kh-sec")
+            ir_opt = next(c for nid, c in exec_cmds if nid == "primary")
+            self.assertIn("--local-port 45260 --remote-port 4502", kh_opt)
+            self.assertIn("--local-port 4502 --remote-port 45260", ir_opt)
+            saved = tunnel_manager.load_managed_tunnels(tun_file)[0]
+            self.assertEqual(saved["encap"], "yes")
+            self.assertEqual(saved["local_port"], 4502)
+            self.assertEqual(saved["remote_port"], 45260)
+
 
 if __name__ == "__main__":
     unittest.main()
