@@ -963,11 +963,18 @@ export function renderNetworkTopology(network) {
 
                 const cleanType = String(effTun.type || "").replace(/\s+Tunnel\b/gi, "").trim();
                 const dirPart = effTun.direction
-                    ? ` <span class="tunnel-dir-tag ${effTun.direction === 'reverse' ? 'dir-reverse' : 'dir-direct'}">&middot; ${effTun.direction === 'reverse' ? 'Reverse' : 'Direct'}</span>`
+                    ? `<span class="tunnel-dir-tag ${effTun.direction === 'reverse' ? 'dir-reverse' : 'dir-direct'}"> &middot; ${effTun.direction === 'reverse' ? 'Reverse' : 'Direct'}</span>`
                     : "";
 
-                const liveRx = _formatTunnelRate(effTun.rx_rate_bps);
-                const liveTx = _formatTunnelRate(effTun.tx_rate_bps);
+                const rxBps = Number(effTun.rx_rate_bps) || 0;
+                const txBps = Number(effTun.tx_rate_bps) || 0;
+                const showLiveRate = (rxBps * 8 >= 1000000) || (txBps * 8 >= 1000000);
+                const liveRateHtml = showLiveRate ? `
+                            <div class="tunnel-live-rate font-mono ltr-mono" title="Live interface throughput (Download / Upload)">
+                                <span class="rate-rx">↓ ${_formatTunnelRate(rxBps)}</span>
+                                <span class="rate-sep">&middot;</span>
+                                <span class="rate-tx">↑ ${_formatTunnelRate(txBps)}</span>
+                            </div>` : "";
 
                 return `
                     <div class="tunnel-card ${isUp ? 'is-up' : 'is-down'}">
@@ -978,36 +985,36 @@ export function renderNetworkTopology(network) {
                                 <span class="tunnel-type-tag">${escapeHtml(cleanType)}${dirPart}</span>
                                 <span class="tunnel-mtu-tag">MTU ${effTun.mtu || 1500}</span>
                             </div>
-                            <div class="tunnel-live-rate font-mono ltr-mono" title="Live interface throughput (Download / Upload)">
-                                <span class="rate-rx">↓ ${liveRx}</span>
-                                <span class="rate-sep">&middot;</span>
-                                <span class="rate-tx">↑ ${liveTx}</span>
-                            </div>
+                            ${liveRateHtml}
                         </div>
                         <div class="tunnel-body">
-                            <div class="tunnel-ip-row">
-                                <span class="tunnel-label">Local</span>
-                                <span class="tunnel-val-wrap">
-                                    <span class="tunnel-val">${escapeHtml(effTun.ip)}</span>
-                                    ${localIpClean && localIpClean !== "-" ? `<button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(localIpClean)}'), this)" title="Copy ${escapeHtml(localIpClean)}">${copySvg}</button>` : ""}
-                                </span>
+                            <div class="tunnel-ip-pair-box">
+                                <div class="tunnel-ip-row">
+                                    <span class="tunnel-label">Local</span>
+                                    <span class="tunnel-val-wrap">
+                                        <span class="tunnel-val">${escapeHtml(effTun.ip)}</span>
+                                        ${localIpClean && localIpClean !== "-" ? `<button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(localIpClean)}'), this)" title="Copy ${escapeHtml(localIpClean)}">${copySvg}</button>` : ""}
+                                    </span>
+                                </div>
+                                ${effTun.peer_ip ? `
+                                <div class="tunnel-ip-row">
+                                    <span class="tunnel-label">Peer</span>
+                                    <span class="tunnel-val-wrap">
+                                        <span class="tunnel-val text-cyan">${escapeHtml(effTun.peer_ip)}</span>
+                                        ${peerIpClean && peerIpClean !== "-" ? `<button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(peerIpClean)}'), this)" title="Copy ${escapeHtml(peerIpClean)}">${copySvg}</button>` : ""}
+                                    </span>
+                                </div>` : ""}
                             </div>
-                            ${effTun.peer_ip ? `
-                            <div class="tunnel-ip-row">
-                                <span class="tunnel-label">Peer</span>
-                                <span class="tunnel-val-wrap">
-                                    <span class="tunnel-val text-cyan">${escapeHtml(effTun.peer_ip)}</span>
-                                    ${peerIpClean && peerIpClean !== "-" ? `<button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(peerIpClean)}'), this)" title="Copy ${escapeHtml(peerIpClean)}">${copySvg}</button>` : ""}
-                                </span>
-                            </div>` : ""}
                             ${remoteIpClean ? `
-                            <div class="tunnel-ip-row tunnel-remote-row">
-                                <span class="tunnel-label">${escapeHtml(t("overview.tunnel_remote", {}, "Server"))}</span>
-                                <span class="tunnel-val-wrap">
-                                    ${remoteLabelClean ? `<span class="tunnel-remote-name" title="${escapeHtml(remoteLabelClean)}">${escapeHtml(remoteLabelClean)}</span>` : ""}
-                                    <span class="tunnel-val">${escapeHtml(remoteIpClean)}</span>
-                                    <button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(remoteIpClean)}'), this)" title="Copy ${escapeHtml(remoteIpClean)}">${copySvg}</button>
-                                </span>
+                            <div class="tunnel-server-box">
+                                <div class="tunnel-ip-row tunnel-remote-row">
+                                    <span class="tunnel-label">${escapeHtml(t("overview.tunnel_remote", {}, "Server"))}</span>
+                                    <span class="tunnel-val-wrap">
+                                        ${remoteLabelClean ? `<span class="tunnel-remote-name" title="${escapeHtml(remoteLabelClean)}">${escapeHtml(remoteLabelClean)}</span>` : ""}
+                                        <span class="tunnel-val">${escapeHtml(remoteIpClean)}</span>
+                                        <button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(remoteIpClean)}'), this)" title="Copy ${escapeHtml(remoteIpClean)}">${copySvg}</button>
+                                    </span>
+                                </div>
                             </div>` : ""}
                         </div>
                         <div class="tunnel-card-footer">
