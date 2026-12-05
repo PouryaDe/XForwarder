@@ -751,17 +751,15 @@
                         </div>
                         <div class="telemetry-card-body">
                             <div class="telemetry-details" style="width:100%;">
-                                <div class="telemetry-val-row" style="display:flex; justify-content:space-between; align-items:center;">
+                                <div class="telemetry-val-row" style="display:flex; justify-content:space-between; align-items:baseline; gap:8px;">
                                     <span class="telemetry-main-text font-mono text-emerald" id="ramText"><span class="ram-full">RAM: 0%</span><span class="ram-short">0%</span></span>
+                                    <span class="telemetry-subtext font-mono" id="ovRamText">0 / 0 MB (0%)</span>
                                     <span class="telemetry-val-chip text-emerald" id="ovRamPctChip" style="display:none;">0%</span>
                                 </div>
                                 <div class="telemetry-bar-wrap">
                                     <div class="telemetry-bar-track">
                                         <div class="telemetry-bar-fill fill-emerald" id="ovRamBar" style="width: 0%;"></div>
                                     </div>
-                                </div>
-                                <div style="display:flex; justify-content:space-between; align-items:center;">
-                                    <span class="telemetry-subtext font-mono" id="ovRamText">0 / 0 MB (0%)</span>
                                 </div>
                                 <div class="telemetry-disk-row" id="ovDiskRow">
                                     <div class="telemetry-disk-head">
