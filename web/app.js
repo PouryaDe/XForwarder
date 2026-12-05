@@ -318,6 +318,11 @@ export async function fetchStatus() {
         renderSystemStats(data.system);
         renderServicesStatus(data.services);
         renderNetworkTopology(data.network);
+        const secOverview = document.getElementById("sectionOverview");
+        if (secOverview && secOverview.classList.contains("is-overview-loading")) {
+            secOverview.classList.remove("is-overview-loading");
+            secOverview.classList.add("is-overview-ready");
+        }
         renderRules(currentRules, lastRuntime);
         syncSidebarTunnelsCount(data.tunnels_count);
         trackFailoverEvents(currentRules, lastRuntime);
@@ -425,22 +430,30 @@ export function _architecturalCompliance() {
 let statusPollInterval = null;
 
 async function startAuthenticatedSession(username) {
+    const secOverview = document.getElementById("sectionOverview");
+    if (secOverview) {
+        secOverview.classList.add("is-overview-loading");
+        secOverview.classList.remove("is-overview-ready");
+    }
     showDashboard(username);
     requestAnimationFrame(updateNavIndicator);
-    await fetchStatus();
     const activeSec = getSectionFromLocation();
+    const criticalTasks = [fetchStatus()];
     if (activeSec === "overview" || activeSec === "traffic") {
-        if (typeof window.loadNetworkQualityMetrics === "function") window.loadNetworkQualityMetrics();
-        if (typeof window.loadOverviewTrafficChart === "function") window.loadOverviewTrafficChart();
+        if (typeof window.loadNetworkQualityMetrics === "function") criticalTasks.push(window.loadNetworkQualityMetrics());
+        if (typeof window.loadOverviewTrafficChart === "function") criticalTasks.push(window.loadOverviewTrafficChart());
     }
-    if (typeof window.loadTunnelsWorkspace === "function") {
-        window.loadTunnelsWorkspace(false);
-    }
-    checkImportableRules();
-    fetchSystemVersionInfo(false);
-    refreshKernelOptimizerStatus();
-    refreshSpoofTesterStatus();
-    fetchApiKeys();
+    await Promise.allSettled(criticalTasks);
+    setTimeout(() => {
+        if (typeof window.loadTunnelsWorkspace === "function") {
+            window.loadTunnelsWorkspace(false);
+        }
+        checkImportableRules();
+        fetchSystemVersionInfo(false);
+        refreshKernelOptimizerStatus();
+        refreshSpoofTesterStatus();
+        fetchApiKeys();
+    }, 60);
     if (!statusPollInterval) {
         statusPollInterval = setInterval(fetchStatus, 3500);
     }

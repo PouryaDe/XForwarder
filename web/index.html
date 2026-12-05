@@ -937,13 +937,24 @@
 
                         <!-- Tunnel Interfaces Adaptive Grid -->
                         <div class="tunnel-grid" id="tunnelGrid">
-                            <!-- Dynamically populated via stats.js -->
+                            <div class="tunnel-card tunnel-card-skeleton" aria-hidden="true">
+                                <div class="ov-skel-row"><span class="ov-skel-box is-icon"></span><span class="ov-skel-box is-title"></span><span class="ov-skel-box is-badge"></span></div>
+                                <div class="ov-skel-row"><span class="ov-skel-box is-sub"></span><span class="ov-skel-box is-pill"></span></div>
+                            </div>
+                            <div class="tunnel-card tunnel-card-skeleton" aria-hidden="true">
+                                <div class="ov-skel-row"><span class="ov-skel-box is-icon"></span><span class="ov-skel-box is-title"></span><span class="ov-skel-box is-badge"></span></div>
+                                <div class="ov-skel-row"><span class="ov-skel-box is-sub"></span><span class="ov-skel-box is-pill"></span></div>
+                            </div>
+                            <div class="tunnel-card tunnel-card-skeleton" aria-hidden="true">
+                                <div class="ov-skel-row"><span class="ov-skel-box is-icon"></span><span class="ov-skel-box is-title"></span><span class="ov-skel-box is-badge"></span></div>
+                                <div class="ov-skel-row"><span class="ov-skel-box is-sub"></span><span class="ov-skel-box is-pill"></span></div>
+                            </div>
                         </div>
                     </div>
                 </div>
 
                 <!-- Daily Traffic & Bandwidth Analytics Card (Full Width Interactive Chart) -->
-                <div class="overview-card full-width-card" id="cardDailyTrafficAnalytics" style="margin-top: 18px; margin-bottom: 20px;">
+                <div class="overview-card full-width-card is-traffic-loading" id="cardDailyTrafficAnalytics" style="margin-top: 18px; margin-bottom: 20px;">
                     <div class="overview-card-header" style="flex-wrap: wrap; gap: 12px;">
                         <div class="overview-card-title">
                             <div class="stat-icon icon-cyan" style="width:36px;height:36px;">
@@ -1017,9 +1028,13 @@
                                 </div>
                             </div>
                             <div class="ov-traffic-bars-container" id="ovTrafficBarsContainer">
-                                <div style="display:flex;align-items:center;justify-content:center;height:100%;width:100%;color:var(--text-muted);font-size:0.8rem;gap:8px;">
-                                    <span class="btn-spinner" style="width:14px;height:14px;display:inline-block;"></span>
-                                    <span>Loading hourly traffic chart...</span>
+                                <div class="ov-traffic-skel-bars" aria-hidden="true">
+                                    <span class="ov-skel-bar" style="height:28%"></span><span class="ov-skel-bar" style="height:44%"></span><span class="ov-skel-bar" style="height:36%"></span><span class="ov-skel-bar" style="height:62%"></span>
+                                    <span class="ov-skel-bar" style="height:52%"></span><span class="ov-skel-bar" style="height:74%"></span><span class="ov-skel-bar" style="height:40%"></span><span class="ov-skel-bar" style="height:58%"></span>
+                                    <span class="ov-skel-bar" style="height:82%"></span><span class="ov-skel-bar" style="height:66%"></span><span class="ov-skel-bar" style="height:48%"></span><span class="ov-skel-bar" style="height:70%"></span>
+                                    <span class="ov-skel-bar" style="height:88%"></span><span class="ov-skel-bar" style="height:54%"></span><span class="ov-skel-bar" style="height:64%"></span><span class="ov-skel-bar" style="height:76%"></span>
+                                    <span class="ov-skel-bar" style="height:46%"></span><span class="ov-skel-bar" style="height:60%"></span><span class="ov-skel-bar" style="height:72%"></span><span class="ov-skel-bar" style="height:42%"></span>
+                                    <span class="ov-skel-bar" style="height:68%"></span><span class="ov-skel-bar" style="height:50%"></span><span class="ov-skel-bar" style="height:78%"></span><span class="ov-skel-bar" style="height:56%"></span>
                                 </div>
                             </div>
                             <div class="timeline-ticks" id="ovTrafficTimelineTicks" style="display:flex; justify-content:space-between; font-size:0.72rem; color:var(--text-muted); margin-top:8px; padding:0 8px; font-family:var(--font-mono); user-select:none;">

@@ -11067,6 +11067,187 @@ input:-webkit-autofill:active {
     gap: 8px;
 }
 
+/* ── Overview Page Skeleton Loading & Smooth Reveal (Zero Layout Shift) ── */
+#sectionOverview.is-overview-loading :is(
+    .telemetry-main-text,
+    .telemetry-subtext,
+    .telemetry-badge,
+    .telemetry-load-chip,
+    .cpu-spec-pill,
+    .stat-number,
+    .stat-badge,
+    .stat-subtext,
+    .wan-iface-tag,
+    .net-pill-badge,
+    .ip-pill-loading
+),
+#cardDailyTrafficAnalytics.is-traffic-loading :is(
+    .metrics-kpi-card .kpi-value,
+    .metrics-kpi-card .kpi-sub
+) {
+    color: transparent !important;
+    border-color: transparent !important;
+    background: color-mix(in srgb, var(--raise-3) 76%, transparent) !important;
+    border-radius: 6px;
+    position: relative;
+    overflow: hidden;
+    user-select: none;
+    pointer-events: none;
+}
+
+#sectionOverview.is-overview-loading :is(
+    .telemetry-main-text,
+    .telemetry-subtext,
+    .telemetry-badge,
+    .telemetry-load-chip,
+    .cpu-spec-pill,
+    .stat-number,
+    .stat-badge,
+    .stat-subtext,
+    .wan-iface-tag,
+    .net-pill-badge,
+    .ip-pill-loading
+) *,
+#cardDailyTrafficAnalytics.is-traffic-loading :is(
+    .metrics-kpi-card .kpi-value,
+    .metrics-kpi-card .kpi-sub
+) * {
+    opacity: 0;
+}
+
+#sectionOverview.is-overview-loading :is(
+    .telemetry-main-text,
+    .telemetry-subtext,
+    .telemetry-badge,
+    .telemetry-load-chip,
+    .cpu-spec-pill,
+    .stat-number,
+    .stat-badge,
+    .stat-subtext,
+    .wan-iface-tag,
+    .net-pill-badge,
+    .ip-pill-loading
+)::after,
+#cardDailyTrafficAnalytics.is-traffic-loading :is(
+    .metrics-kpi-card .kpi-value,
+    .metrics-kpi-card .kpi-sub
+)::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink) 10%, transparent), transparent);
+    animation: xfwdSkelShimmer 1.3s ease-in-out infinite;
+    pointer-events: none;
+}
+
+#sectionOverview.is-overview-loading :is(.telemetry-bar-track, .socket-ratio-bar, .net-meter-track) {
+    position: relative;
+    overflow: hidden;
+}
+
+#sectionOverview.is-overview-loading :is(.telemetry-bar-fill, .socket-segment, .net-meter-fill) {
+    opacity: 0;
+}
+
+#sectionOverview.is-overview-loading :is(.telemetry-bar-track, .socket-ratio-bar, .net-meter-track)::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink) 10%, transparent), transparent);
+    animation: xfwdSkelShimmer 1.3s ease-in-out infinite;
+}
+
+.tunnel-card-skeleton {
+    pointer-events: none;
+    user-select: none;
+    min-height: 92px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 16px;
+}
+
+.ov-skel-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.ov-skel-box {
+    display: inline-block;
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--raise-3) 76%, transparent);
+    position: relative;
+    overflow: hidden;
+}
+
+.ov-skel-box::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink) 10%, transparent), transparent);
+    animation: xfwdSkelShimmer 1.3s ease-in-out infinite;
+}
+
+.ov-skel-box.is-icon { width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0; }
+.ov-skel-box.is-title { width: 42%; height: 15px; }
+.ov-skel-box.is-badge { width: 58px; height: 18px; margin-inline-start: auto; border-radius: 99px; }
+.ov-skel-box.is-sub { width: 55%; height: 12px; }
+.ov-skel-box.is-pill { width: 48px; height: 16px; margin-inline-start: auto; border-radius: 99px; }
+
+.ov-traffic-skel-bars {
+    display: flex;
+    align-items: flex-end;
+    gap: 4px;
+    width: 100%;
+    height: 100%;
+    padding: 4px 2px 0;
+}
+
+.ov-skel-bar {
+    flex: 1;
+    min-width: 4px;
+    border-radius: 5px 5px 2px 2px;
+    background: color-mix(in srgb, var(--raise-3) 78%, transparent);
+    position: relative;
+    overflow: hidden;
+}
+
+.ov-skel-bar::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink) 10%, transparent), transparent);
+    animation: xfwdSkelShimmer 1.3s ease-in-out infinite;
+}
+
+@keyframes ovRevealFade {
+    from {
+        opacity: 0.25;
+        transform: translateY(3px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+#sectionOverview.is-overview-ready :is(.telemetry-main-text, .stat-number, .tunnel-card) {
+    animation: ovRevealFade 0.28s var(--ease) both;
+}
+
+#cardDailyTrafficAnalytics.is-traffic-ready :is(.metrics-kpi-card .kpi-value, .traffic-bar-col) {
+    animation: ovRevealFade 0.28s var(--ease) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #sectionOverview.is-overview-ready :is(.telemetry-main-text, .stat-number, .tunnel-card),
+    #cardDailyTrafficAnalytics.is-traffic-ready :is(.metrics-kpi-card .kpi-value, .traffic-bar-col) {
+        animation: none;
+    }
+}
+
 /* ==========================================================================
    XForwarder Modals, Forms & Notification Toast Styles
    ========================================================================== */

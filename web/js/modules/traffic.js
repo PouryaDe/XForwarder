@@ -633,6 +633,12 @@ export async function loadOverviewTrafficChart(period = currentOverviewPeriod) {
         }
     }
 
+    const trafficCard = document.getElementById("cardDailyTrafficAnalytics");
+    if (trafficCard && barsContainer && !barsContainer.querySelector(".traffic-bar-col")) {
+        trafficCard.classList.add("is-traffic-loading");
+        trafficCard.classList.remove("is-traffic-ready");
+    }
+
     try {
         const [sumRes, tsRes] = await Promise.all([
             fetch(`${API_BASE}/traffic/summary?entity_type=all&entity_id=all&period=${encodeURIComponent(period)}`),
@@ -677,6 +683,10 @@ export async function loadOverviewTrafficChart(period = currentOverviewPeriod) {
         }
     } finally {
         overviewTrafficLoading = false;
+        if (trafficCard) {
+            trafficCard.classList.remove("is-traffic-loading");
+            trafficCard.classList.add("is-traffic-ready");
+        }
     }
 }
 
