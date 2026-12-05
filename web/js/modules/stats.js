@@ -15,8 +15,10 @@ const _recentTunnelTestResults = new Map();
 const _RECENT_TEST_TTL_MS = 25000;
 
 export let _trafficModeRate = true;
+export let _socketsModeDsrSync = false;
 if (typeof window !== "undefined") {
     window._trafficModeRate = true;
+    window._socketsModeDsrSync = false;
 }
 export let lastSystemStats = null;
 
@@ -287,17 +289,25 @@ export function renderSystemStats(sys) {
         }
     }
 
-    // 5. Active Sockets (TCP & UDP)
+    // 5. Active Sockets (TCP & UDP) + Click Toggle for DSR Conntrack Sync
     if (connsText) {
         const tcpVal = sys.tcp_connections !== undefined ? sys.tcp_connections : (sys.established_conns_tcp !== undefined ? sys.established_conns_tcp : "--");
         const udpVal = sys.udp_connections !== undefined ? sys.udp_connections : (sys.active_conns_udp !== undefined ? sys.active_conns_udp : "--");
         const tcp = typeof tcpVal === "number" ? tcpVal.toLocaleString() : tcpVal;
         const udp = typeof udpVal === "number" ? udpVal.toLocaleString() : udpVal;
-        connsText.textContent = `${tcp} TCP · ${udp} UDP`;
+        const dsrSync = (sys.dsr_ct_sync && typeof sys.dsr_ct_sync === "object") ? sys.dsr_ct_sync : {};
+        const dsrActive = Boolean(dsrSync.active);
+        const trackedNum = Number(dsrSync.tracked_synack) || 0;
+        const rstNum = Number(dsrSync.synced_on_rst) || 0;
+        const finNum = Number(dsrSync.synced_on_fin) || 0;
+        const idleNum = Number(dsrSync.synced_on_idle) || 0;
+        const activeSlotsNum = Number(dsrSync.active_slots) || 0;
+        const txErrNum = Number(dsrSync.tx_err) || 0;
+        const idleSecNum = Number(dsrSync.idle_sec) || 600;
 
-        if (connsPill) {
-            connsPill.title = `Active Sockets: ${tcp} TCP connections, ${udp} UDP connections`;
-        }
+        const defaultView = document.getElementById("ovSocketsDefaultView");
+        const dsrView = document.getElementById("ovSocketsDsrView");
+        const ovConnsBadge = document.getElementById("ovConnsBadge");
         const ovConnsText = document.getElementById("ovConnsText");
         if (ovConnsText) {
             ovConnsText.textContent = `${tcp} TCP · ${udp} UDP`;
@@ -319,6 +329,64 @@ export function renderSystemStats(sys) {
         }
         if (ovTcpCount) ovTcpCount.innerText = tcp;
         if (ovUdpCount) ovUdpCount.innerText = udp;
+
+        if (_socketsModeDsrSync) {
+            if (defaultView) defaultView.style.display = "none";
+            if (dsrView) dsrView.style.display = "";
+            connsText.textContent = `${activeSlotsNum.toLocaleString()} slots · tx_err: ${txErrNum.toLocaleString()}`;
+            if (ovConnsBadge) {
+                ovConnsBadge.textContent = dsrActive
+                    ? t("overview.dsr_sync_badge_on", {}, "DSR Active")
+                    : t("overview.dsr_sync_badge_off", {}, "DSR Off");
+                ovConnsBadge.className = `telemetry-badge ${dsrActive ? "text-emerald" : "text-muted"}`;
+            }
+            const setNumEl = (id, val) => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = val.toLocaleString();
+            };
+            setNumEl("ovDsrTracked", trackedNum);
+            setNumEl("ovDsrRst", rstNum);
+            setNumEl("ovDsrFin", finNum);
+            setNumEl("ovDsrIdle", idleNum);
+            const setTip = (id, msg) => {
+                const el = document.getElementById(id);
+                if (el) el.title = msg;
+            };
+            setTip("ovDsrTrackedItem", t("overview.dsr_tip_tracked", {}, "tracked_synack: New DSR sessions registered"));
+            setTip("ovDsrRstItem", t("overview.dsr_tip_rst", {}, "synced_on_rst: Closed immediately on client RST"));
+            setTip("ovDsrFinItem", t("overview.dsr_tip_fin", {}, "synced_on_fin: Closed after client FIN"));
+            setTip("ovDsrIdleItem", t("overview.dsr_tip_idle", { idle: idleSecNum }, `synced_on_idle: Swept after ${idleSecNum}s silence`));
+
+            const ovDsrSubText = document.getElementById("ovDsrSubText");
+            if (ovDsrSubText) {
+                ovDsrSubText.textContent = dsrActive
+                    ? t("overview.dsr_sub_active", { idle: idleSecNum }, `Idle sweep ${idleSecNum}s · Click for sockets`)
+                    : t("overview.dsr_sub_inactive", {}, "DSR Conntrack Sync off · Enable in Security");
+            }
+        } else {
+            if (defaultView) defaultView.style.display = "";
+            if (dsrView) dsrView.style.display = "none";
+            connsText.textContent = `${tcp} TCP · ${udp} UDP`;
+            if (ovConnsBadge) {
+                ovConnsBadge.textContent = dsrActive ? "Online · DSR" : "Online";
+                ovConnsBadge.className = "telemetry-badge text-violet";
+            }
+        }
+
+        if (connsPill) {
+            connsPill.title = _socketsModeDsrSync
+                ? `tracked_synack=${trackedNum} | synced_on_rst=${rstNum} | synced_on_fin=${finNum} | synced_on_idle=${idleNum} | active_slots=${activeSlotsNum} | tx_err=${txErrNum} (idle=${idleSecNum}s)`
+                : `Active Sockets: ${tcp} TCP connections, ${udp} UDP connections (Click card to view DSR Conntrack Sync stats)`;
+            if (!connsPill._hasToggle) {
+                connsPill._hasToggle = true;
+                connsPill.style.cursor = "pointer";
+                connsPill.addEventListener("click", () => {
+                    _socketsModeDsrSync = !_socketsModeDsrSync;
+                    if (typeof window !== "undefined") window._socketsModeDsrSync = _socketsModeDsrSync;
+                    if (lastSystemStats) renderSystemStats(lastSystemStats);
+                });
+            }
+        }
     }
 }
 

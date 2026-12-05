@@ -25,8 +25,10 @@
 #define TX_BATCH_MAX 512
 
 #define FIN_GRACE_SEC 4u
-#define DEFAULT_IDLE_MAX_SEC 3600u
+#define DEFAULT_IDLE_MAX_SEC 600u
 #define STATS_INTERVAL_SEC 30u
+#define STATS_FILE_INTERVAL_SEC 5u
+#define DEFAULT_STATS_PATH "/run/xforwarder/dsr_ct_sync_stats.json"
 #define PORT_CHECK_INTERVAL_SEC 5u
 
 #define SLOT_EMPTY 0u
@@ -65,6 +67,33 @@ static uint64_t stat_synced_rst = 0;
 static uint64_t stat_synced_fin = 0;
 static uint64_t stat_synced_idle = 0;
 static uint64_t stat_tx_errors = 0;
+
+static void write_stats_json(const char *stats_path) {
+    if (!stats_path || !stats_path[0]) return;
+    char tmp_path[512];
+    int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", stats_path);
+    if (n < 0 || (size_t)n >= sizeof(tmp_path)) return;
+    FILE *fp = fopen(tmp_path, "w");
+    if (!fp) return;
+    fprintf(
+        fp,
+        "{\"tracked_synack\":%llu,\"synced_on_rst\":%llu,\"synced_on_fin\":%llu,"
+        "\"synced_on_idle\":%llu,\"active_slots\":%u,\"tx_err\":%llu,"
+        "\"idle_sec\":%u,\"table_size\":%u,\"pid\":%ld,\"ts\":%lld}\n",
+        (unsigned long long)stat_tracked_synack,
+        (unsigned long long)stat_synced_rst,
+        (unsigned long long)stat_synced_fin,
+        (unsigned long long)stat_synced_idle,
+        active_slots,
+        (unsigned long long)stat_tx_errors,
+        idle_max_sec,
+        table_size,
+        (long)getpid(),
+        (long long)time(NULL)
+    );
+    fclose(fp);
+    rename(tmp_path, stats_path);
+}
 
 static volatile sig_atomic_t running = 1;
 static int tx_sock = -1;
@@ -402,6 +431,7 @@ int main(int argc, char **argv) {
     const char *iface = "eth0";
     const char *ip_str = "";
     const char *ports_path = "/run/xforwarder/dsr_synack_ports.txt";
+    const char *stats_path = DEFAULT_STATS_PATH;
     uint32_t fwmark = 0x4273u;
     uint32_t req_slots = 0u;
     uint32_t req_idle = DEFAULT_IDLE_MAX_SEC;
@@ -410,6 +440,7 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--iface") == 0) iface = argv[++i];
         else if (strcmp(argv[i], "--ip") == 0) ip_str = argv[++i];
         else if (strcmp(argv[i], "--ports-file") == 0) ports_path = argv[++i];
+        else if (strcmp(argv[i], "--stats-file") == 0) stats_path = argv[++i];
         else if (strcmp(argv[i], "--mark") == 0) fwmark = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "--slots") == 0) req_slots = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "--idle-sec") == 0) req_idle = (uint32_t)strtoul(argv[++i], NULL, 0);
@@ -558,9 +589,11 @@ int main(int argc, char **argv) {
     fprintf(stdout, "[START] xfwd-dsr-ct-sync listening on %s (fallback=%s), mark=0x%x, slots=%u, idle=%us\n",
             iface, ip_str[0] ? ip_str : "per-port", fwmark, table_size, idle_max_sec);
     fflush(stdout);
+    write_stats_json(stats_path);
 
     uint32_t sweep_cursor = 0;
     uint32_t last_stats_ts = mono_sec();
+    uint32_t last_stats_file_ts = last_stats_ts;
     uint32_t last_port_chk_ts = last_stats_ts;
     uint64_t last_sweep_ms = 0;
     struct timespec sleep_ts = { .tv_sec = 0, .tv_nsec = 25000000L };
@@ -621,6 +654,11 @@ int main(int argc, char **argv) {
             reload_ports_file(ports_path, &ports_sig);
         }
 
+        if (now - last_stats_file_ts >= STATS_FILE_INTERVAL_SEC) {
+            last_stats_file_ts = now;
+            write_stats_json(stats_path);
+        }
+
         if (now - last_stats_ts >= STATS_INTERVAL_SEC) {
             last_stats_ts = now;
             fprintf(stdout, "[STATS] tracked_synack=%llu synced_on_rst=%llu synced_on_fin=%llu synced_on_idle=%llu active_slots=%u tx_err=%llu\n",
@@ -635,6 +673,9 @@ int main(int argc, char **argv) {
     }
 
     flush_tx_batch();
+    if (stats_path && stats_path[0]) {
+        unlink(stats_path);
+    }
     close(rx_sock);
     close(tx_sock);
     free(table);

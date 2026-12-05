@@ -24,6 +24,7 @@ _PREV_NET_IO: Dict[str, Any] = {"rx": 0, "tx": 0, "time": 0.0}
 _NET_IO_LOCK = threading.Lock()
 _TUNNEL_IO_PREV: Dict[str, Tuple[int, int, float]] = {}
 _TUNNEL_IO_LOCK = threading.Lock()
+DSR_CT_SYNC_STATS_PATH = "/run/xforwarder/dsr_ct_sync_stats.json"
 
 _SERVICES_CACHE: Dict[str, Any] = {"data": None, "expires": 0}
 _SERVICES_LOCK = threading.Lock()
@@ -136,6 +137,44 @@ def _get_cpu_hardware_info() -> Dict[str, Any]:
             pass
     _CPU_HW_CACHE = info
     return info
+
+
+def _read_dsr_ct_sync_stats(stats_path: str = DSR_CT_SYNC_STATS_PATH) -> Dict[str, Any]:
+    """Reads live telemetry counters emitted by xfwd_dsr_ct_sync from tmpfs."""
+    res: Dict[str, Any] = {
+        "active": False,
+        "tracked_synack": 0,
+        "synced_on_rst": 0,
+        "synced_on_fin": 0,
+        "synced_on_idle": 0,
+        "active_slots": 0,
+        "tx_err": 0,
+        "idle_sec": 600,
+        "ts": 0,
+    }
+    try:
+        if not stats_path or not os.path.isfile(stats_path):
+            return res
+        with open(stats_path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            return res
+        ts = int(raw.get("ts", 0) or 0)
+        age = time.time() - float(ts)
+        res.update({
+            "active": (-5.0 <= age <= 30.0),
+            "tracked_synack": max(0, int(raw.get("tracked_synack", 0) or 0)),
+            "synced_on_rst": max(0, int(raw.get("synced_on_rst", 0) or 0)),
+            "synced_on_fin": max(0, int(raw.get("synced_on_fin", 0) or 0)),
+            "synced_on_idle": max(0, int(raw.get("synced_on_idle", 0) or 0)),
+            "active_slots": max(0, int(raw.get("active_slots", 0) or 0)),
+            "tx_err": max(0, int(raw.get("tx_err", 0) or 0)),
+            "idle_sec": max(60, int(raw.get("idle_sec", 600) or 600)),
+            "ts": ts,
+        })
+    except Exception:
+        pass
+    return res
 
 
 def get_system_stats() -> dict:
@@ -314,6 +353,7 @@ def get_system_stats() -> dict:
                 _PREV_NET_IO["time"] = now
         except Exception:
             pass
+    stats["dsr_ct_sync"] = _read_dsr_ct_sync_stats()
 
     return stats
 

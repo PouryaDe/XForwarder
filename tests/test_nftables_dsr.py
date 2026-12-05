@@ -2310,6 +2310,37 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertFalse(migrated["dsr_ct_sync_enabled"])
             self.assertEqual(migrated["dsr_ct_sync_idle_seconds"], 600)
 
+            # Live telemetry snapshot reader validates freshness & fields for Active Sockets toggle
+            import time
+            from core.system_info import _read_dsr_ct_sync_stats, get_system_stats
+            stats_p = os.path.join(tmp, "dsr_ct_sync_stats.json")
+            fresh_payload = {
+                "tracked_synack": 51516,
+                "synced_on_rst": 22306,
+                "synced_on_fin": 1439,
+                "synced_on_idle": 0,
+                "active_slots": 21492,
+                "tx_err": 0,
+                "idle_sec": 600,
+                "ts": int(time.time()),
+            }
+            with open(stats_p, "w", encoding="utf-8") as f:
+                json.dump(fresh_payload, f)
+            fresh = _read_dsr_ct_sync_stats(stats_p)
+            self.assertTrue(fresh["active"])
+            self.assertEqual(fresh["tracked_synack"], 51516)
+            self.assertEqual(fresh["synced_on_rst"], 22306)
+            self.assertEqual(fresh["synced_on_fin"], 1439)
+            self.assertEqual(fresh["active_slots"], 21492)
+            self.assertEqual(fresh["idle_sec"], 600)
+
+            stale_payload = dict(fresh_payload, ts=int(time.time()) - 120)
+            with open(stats_p, "w", encoding="utf-8") as f:
+                json.dump(stale_payload, f)
+            stale = _read_dsr_ct_sync_stats(stats_p)
+            self.assertFalse(stale["active"])
+            self.assertIn("dsr_ct_sync", get_system_stats())
+
 
 if __name__ == "__main__":
     unittest.main()

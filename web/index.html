@@ -287,7 +287,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.20.3</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.20.4</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -775,7 +775,7 @@
                     </div>
 
                     <!-- Active Sockets Card -->
-                    <div class="telemetry-card" id="connsPill" title="Active Sockets: TCP & UDP">
+                    <div class="telemetry-card" id="connsPill" title="Active Sockets: TCP &amp; UDP (Click to view DSR Conntrack Sync stats)">
                         <div class="telemetry-card-header">
                             <div class="telemetry-icon-box icon-violet">
                                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -793,16 +793,40 @@
                                 <div class="telemetry-val-row">
                                     <span class="telemetry-main-text font-mono" id="connsText">-- TCP · -- UDP</span>
                                 </div>
-                                <div class="telemetry-socket-ratio">
-                                    <div class="socket-ratio-bar">
-                                        <div class="socket-segment segment-tcp" id="ovSocketTcpSeg" style="width: 70%;" title="TCP Connections"></div>
-                                        <div class="socket-segment segment-udp" id="ovSocketUdpSeg" style="width: 30%;" title="UDP Streams"></div>
+                                <div id="ovSocketsDefaultView">
+                                    <div class="telemetry-socket-ratio">
+                                        <div class="socket-ratio-bar">
+                                            <div class="socket-segment segment-tcp" id="ovSocketTcpSeg" style="width: 70%;" title="TCP Connections"></div>
+                                            <div class="socket-segment segment-udp" id="ovSocketUdpSeg" style="width: 30%;" title="UDP Streams"></div>
+                                        </div>
+                                        <div class="socket-legend-row" style="display:flex; justify-content:space-between; align-items:center;">
+                                            <span class="socket-leg-item"><span class="socket-dot dot-tcp"></span> <span id="ovTcpCount">--</span> TCP</span>
+                                            <span class="socket-leg-item"><span class="socket-dot dot-udp"></span> <span id="ovUdpCount">--</span> UDP</span>
+                                            <span class="telemetry-subtext" id="ovConnsText" style="display:none;"></span>
+                                        </div>
                                     </div>
-                                    <div class="socket-legend-row" style="display:flex; justify-content:space-between; align-items:center;">
-                                        <span class="socket-leg-item"><span class="socket-dot dot-tcp"></span> <span id="ovTcpCount">--</span> TCP</span>
-                                        <span class="socket-leg-item"><span class="socket-dot dot-udp"></span> <span id="ovUdpCount">--</span> UDP</span>
-                                        <span class="telemetry-subtext" id="ovConnsText" style="display:none;"></span>
+                                    <span class="telemetry-subtext" id="ovConnsSub" data-i18n="overview.sockets_sub">TCP &amp; UDP &middot; Click for DSR Sync</span>
+                                </div>
+                                <div id="ovSocketsDsrView" style="display:none;">
+                                    <div class="dsr-sync-stats-grid font-mono">
+                                        <div class="dsr-sync-stat-item" id="ovDsrTrackedItem" title="tracked_synack">
+                                            <span class="dsr-sync-stat-lbl">SYN-ACK</span>
+                                            <span class="dsr-sync-stat-val text-cyan" id="ovDsrTracked">0</span>
+                                        </div>
+                                        <div class="dsr-sync-stat-item" id="ovDsrRstItem" title="synced_on_rst">
+                                            <span class="dsr-sync-stat-lbl">RST</span>
+                                            <span class="dsr-sync-stat-val text-emerald" id="ovDsrRst">0</span>
+                                        </div>
+                                        <div class="dsr-sync-stat-item" id="ovDsrFinItem" title="synced_on_fin">
+                                            <span class="dsr-sync-stat-lbl">FIN</span>
+                                            <span class="dsr-sync-stat-val text-emerald" id="ovDsrFin">0</span>
+                                        </div>
+                                        <div class="dsr-sync-stat-item" id="ovDsrIdleItem" title="synced_on_idle">
+                                            <span class="dsr-sync-stat-lbl">IDLE</span>
+                                            <span class="dsr-sync-stat-val text-amber" id="ovDsrIdle">0</span>
+                                        </div>
                                     </div>
+                                    <span class="telemetry-subtext" id="ovDsrSubText">--</span>
                                 </div>
                             </div>
                         </div>
@@ -2099,7 +2123,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.20.3</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.20.4</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
