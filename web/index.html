@@ -709,7 +709,7 @@
                                 <div class="telemetry-val-row" style="display:flex; justify-content:space-between; align-items:center;">
                                     <span class="telemetry-main-text font-mono" id="cpuText">CPU: 0%</span>
                                     <span id="loadPill" class="telemetry-load-chip" title="System Load Average (1m · 5m · 15m)">
-                                        <span class="font-mono text-amber" id="loadText" style="font-size:0.75rem; font-weight:700;">Load: 0.00</span>
+                                        <span class="font-mono" id="loadText" style="font-size:0.75rem; font-weight:700;">Load: 0.00</span>
                                     </span>
                                 </div>
                                 <div class="telemetry-bar-wrap">
@@ -719,10 +719,13 @@
                                 </div>
                                 <div class="cpu-meta-row">
                                     <span class="telemetry-subtext font-mono" id="ovLoadText" style="font-size:0.71rem;">1m: 0.00 · 5m: 0.00 · 15m: 0.00</span>
-                                    <span class="cpu-spec-pill">
-                                        <span class="font-mono text-cyan" id="ovCpuText" data-i18n="overview.cpu_load">Processor Load</span>
-                                        <span class="info-tip cpu-info-tip" id="ovCpuInfoTip" data-tip="CPU Cores &amp; Clock Speed" title="CPU Cores &amp; Clock Speed">i</span>
-                                    </span>
+                                    <div class="cpu-meta-bottom">
+                                        <span class="cpu-spec-pill">
+                                            <span class="font-mono text-cyan" id="ovCpuText" data-i18n="overview.cpu_load">Processor Load</span>
+                                            <span class="info-tip cpu-info-tip" id="ovCpuInfoTip" data-tip="CPU Cores &amp; Clock Speed" title="CPU Cores &amp; Clock Speed">i</span>
+                                        </span>
+                                        <span class="cpu-uptime-pill font-mono ltr-mono" id="ovUptimeText" title="Server Uptime">Up: --</span>
+                                    </div>
                                     <span id="ovLoadBadge" style="display:none;">Balanced</span>
                                 </div>
                                 <div class="telemetry-load-bars" style="display:none;" aria-hidden="true">

@@ -6694,13 +6694,26 @@
 
 .telemetry-load-chip {
     padding: 2px 8px;
-    background: var(--warn-wash);
-    border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+    background: color-mix(in srgb, var(--raise-2) 88%, transparent);
+    border: 1px solid var(--line-strong);
+    color: var(--text-secondary);
     border-radius: 6px;
     display: inline-flex;
     align-items: center;
     cursor: default;
-    transition: background var(--fast) var(--ease);
+    transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.telemetry-load-chip.is-warn {
+    background: var(--warn-wash);
+    border-color: color-mix(in srgb, var(--warn) 34%, transparent);
+    color: var(--warn);
+}
+
+.telemetry-load-chip.is-critical {
+    background: var(--bad-wash);
+    border-color: color-mix(in srgb, var(--bad) 36%, transparent);
+    color: var(--bad);
 }
 
 .telemetry-card {
@@ -6786,8 +6799,10 @@
 .telemetry-bar-fill.fill-cyan { background: linear-gradient(90deg, var(--accent-2), var(--accent)); }
 .telemetry-bar-fill.fill-emerald { background: linear-gradient(90deg, var(--accent-2), var(--good)); }
 .telemetry-subtext { font-size: 0.71rem; color: var(--ink-3); font-family: var(--font-mono); white-space: normal; line-height: 1.35; }
-.cpu-meta-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-top: 2px; }
-.cpu-spec-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 0.7rem; color: var(--accent-2); font-family: var(--font-mono); font-weight: 600; }
+.cpu-meta-row { display: flex; flex-direction: column; gap: 5px; margin-top: 2px; width: 100%; }
+.cpu-meta-bottom { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+.cpu-spec-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 0.7rem; color: var(--accent-2); font-family: var(--font-mono); font-weight: 600; min-width: 0; }
+.cpu-uptime-pill { display: inline-flex; align-items: center; font-size: 0.69rem; color: var(--text-muted); font-family: var(--font-mono); font-weight: 600; padding: 1px 7px; border-radius: 5px; background: color-mix(in srgb, var(--raise-2) 78%, transparent); border: 1px solid var(--line); white-space: nowrap; flex-shrink: 0; }
 .cpu-info-tip { width: 15px; height: 15px; font-size: 0.62rem; flex-shrink: 0; cursor: help; }
 
 .telemetry-load-bars { display: flex; gap: 5px; align-items: flex-end; height: 24px; margin: 0; }
@@ -9136,6 +9151,7 @@
     .telemetry-badge,
     .telemetry-load-chip,
     .cpu-spec-pill,
+    .cpu-uptime-pill,
     .stat-number,
     .stat-badge,
     .stat-subtext,
@@ -9163,6 +9179,7 @@
     .telemetry-badge,
     .telemetry-load-chip,
     .cpu-spec-pill,
+    .cpu-uptime-pill,
     .stat-number,
     .stat-badge,
     .stat-subtext,
@@ -9183,6 +9200,7 @@
     .telemetry-badge,
     .telemetry-load-chip,
     .cpu-spec-pill,
+    .cpu-uptime-pill,
     .stat-number,
     .stat-badge,
     .stat-subtext,

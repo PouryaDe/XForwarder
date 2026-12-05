@@ -151,10 +151,39 @@ export function renderSystemStats(sys) {
             ovLoadText.textContent = `1m: ${l1} · 5m: ${l5} · 15m: ${l15}`;
         }
 
-        // Graphical 3-tier visual load bars
+        // Graphical 3-tier visual load bars & Load chip severity (neutral unless load > cores)
         const val1 = Number(sys.load_1) || 0;
         const val5 = Number(sys.load_5) || 0;
         const val15 = Number(sys.load_15) || 0;
+        const coreCount = Math.max(1, Number(sys.cpu_count) || 1);
+        if (loadPill) {
+            if (val1 > coreCount * 1.5) {
+                loadPill.className = "telemetry-load-chip is-critical";
+            } else if (val1 > coreCount) {
+                loadPill.className = "telemetry-load-chip is-warn";
+            } else {
+                loadPill.className = "telemetry-load-chip";
+            }
+        }
+        const ovUptimeText = document.getElementById("ovUptimeText");
+        if (ovUptimeText) {
+            const upSec = Number(sys.uptime_seconds);
+            if (Number.isFinite(upSec) && upSec > 0) {
+                const days = Math.floor(upSec / 86400);
+                const hours = Math.floor((upSec % 86400) / 3600);
+                const mins = Math.floor((upSec % 3600) / 60);
+                let upLabel = `${mins}m`;
+                if (days > 0) {
+                    upLabel = `${days}d ${hours}h`;
+                } else if (hours > 0) {
+                    upLabel = `${hours}h ${mins}m`;
+                }
+                ovUptimeText.textContent = `Up: ${upLabel}`;
+                ovUptimeText.title = `Server Uptime: ${days}d ${hours}h ${mins}m`;
+            } else {
+                ovUptimeText.textContent = "Up: --";
+            }
+        }
         const b1 = document.getElementById("ovLoadBar1m");
         const b5 = document.getElementById("ovLoadBar5m");
         const b15 = document.getElementById("ovLoadBar15m");

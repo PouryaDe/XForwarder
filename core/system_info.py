@@ -151,6 +151,7 @@ def get_system_stats() -> dict:
         "load_5": 0.0,
         "load_15": 0.0,
         "load_str": "0.00",
+        "uptime_seconds": 0,
         "tcp_connections": 0,
         "udp_connections": 0,
         "net_rx_mb": 0.0,
@@ -195,6 +196,16 @@ def get_system_stats() -> dict:
                     stats["load_str"] = f"{l1:.2f}"
                     cpu_count = os.cpu_count() or 1
                     stats["cpu_percent"] = min(100.0, round((l1 / cpu_count) * 100, 1))
+        except Exception:
+            pass
+
+    # 2b. System Uptime (/proc/uptime)
+    if os.path.exists("/proc/uptime"):
+        try:
+            with open("/proc/uptime", "r", encoding="utf-8") as f:
+                raw_up = f.read().split()
+                if raw_up:
+                    stats["uptime_seconds"] = max(0, int(float(raw_up[0])))
         except Exception:
             pass
 
