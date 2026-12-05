@@ -905,75 +905,8 @@
                     <span id="statTrafficSubtext">↓ 0 B &middot; ↑ 0 B</span>
                 </div>
 
-                <!-- Topology & Relay Engines Stack (Compact, Zero-Waste Responsive Layout) -->
+                <!-- Server Network & Tunnel Topology Stack -->
                 <div class="topology-engines-grid">
-                    <!-- Relay Engines Compact Strip -->
-                    <div class="engines-card" id="servicesStatusBar">
-                        <div class="engines-card-header">
-                            <div class="engines-title-group">
-                                <div class="stat-icon icon-emerald" style="width:32px;height:32px;">
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                        <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
-                                    </svg>
-                                </div>
-                                <div class="engines-header-title">
-                                    <h3 data-i18n="overview.engines_title">Relay Engines</h3>
-                                    <span class="stat-badge badge-active" id="topRelayActiveBadge" data-i18n="overview.all_active">ALL ACTIVE</span>
-                                </div>
-                            </div>
-                            <div class="engines-footer">
-                                <span class="engines-footer-icon">
-                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                                </span>
-                                <span class="engines-footer-text" data-i18n="overview.zero_collision">Zero-Collision Isolation Active</span>
-                            </div>
-                        </div>
-
-                        <div class="engines-list">
-                            <!-- NFTables Subsystem Row -->
-                            <div class="engine-item" id="svcPillNft" title="NFTables Kernel Forwarding Subsystem">
-                                <div class="engine-item-left">
-                                    <div class="engine-sub-icon icon-amber">
-                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                                    </div>
-                                    <span class="engine-name" data-i18n="overview.nft_name">NFTables DNAT</span>
-                                </div>
-                                <div class="svc-status-pill">
-                                    <span class="svc-pill-dot dot-checking" id="svcDotNft"></span>
-                                    <span class="svc-pill-val" id="svcValNft" data-i18n="status.checking">Checking...</span>
-                                </div>
-                            </div>
-
-                            <!-- HAProxy Subsystem Row -->
-                            <div class="engine-item" id="svcPillHaproxy" title="HAProxy Layer-4 Relay Engine">
-                                <div class="engine-item-left">
-                                    <div class="engine-sub-icon icon-emerald">
-                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                                    </div>
-                                    <span class="engine-name" data-i18n="overview.haproxy_name">HAProxy Relay</span>
-                                </div>
-                                <div class="svc-status-pill">
-                                    <span class="svc-pill-dot dot-checking" id="svcDotHaproxy"></span>
-                                    <span class="svc-pill-val" id="svcValHaproxy" data-i18n="status.checking">Checking...</span>
-                                </div>
-                            </div>
-
-                            <!-- Nginx Subsystem Row -->
-                            <div class="engine-item" id="svcPillNginx" title="Nginx Stream Proxy Engine">
-                                <div class="engine-item-left">
-                                    <div class="engine-sub-icon icon-cyan">
-                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
-                                    </div>
-                                    <span class="engine-name" data-i18n="overview.nginx_name">Nginx Stream</span>
-                                </div>
-                                <div class="svc-status-pill">
-                                    <span class="svc-pill-dot dot-checking" id="svcDotNginx"></span>
-                                    <span class="svc-pill-val" id="svcValNginx" data-i18n="status.checking">Checking...</span>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
                     <!-- Server Network & Tunnel Topology Card -->
                     <div class="network-card" id="networkCard">
                         <div class="network-card-header">
@@ -1563,6 +1496,73 @@
                     </div>
                 </div>
                 <div class="services-page-stack">
+                    <!-- Relay Engines Compact Strip -->
+                    <div class="engines-card" id="servicesStatusBar">
+                        <div class="engines-card-header">
+                            <div class="engines-title-group">
+                                <div class="stat-icon icon-emerald" style="width:32px;height:32px;">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+                                    </svg>
+                                </div>
+                                <div class="engines-header-title">
+                                    <h3 data-i18n="overview.engines_title">Relay Engines</h3>
+                                    <span class="stat-badge badge-active" id="topRelayActiveBadge" data-i18n="overview.all_active">ALL ACTIVE</span>
+                                </div>
+                            </div>
+                            <div class="engines-footer">
+                                <span class="engines-footer-icon">
+                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                                </span>
+                                <span class="engines-footer-text" data-i18n="overview.zero_collision">Zero-Collision Isolation Active</span>
+                            </div>
+                        </div>
+
+                        <div class="engines-list">
+                            <!-- NFTables Subsystem Row -->
+                            <div class="engine-item" id="svcPillNft" title="NFTables Kernel Forwarding Subsystem">
+                                <div class="engine-item-left">
+                                    <div class="engine-sub-icon icon-amber">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                                    </div>
+                                    <span class="engine-name" data-i18n="overview.nft_name">NFTables DNAT</span>
+                                </div>
+                                <div class="svc-status-pill">
+                                    <span class="svc-pill-dot dot-checking" id="svcDotNft"></span>
+                                    <span class="svc-pill-val" id="svcValNft" data-i18n="status.checking">Checking...</span>
+                                </div>
+                            </div>
+
+                            <!-- HAProxy Subsystem Row -->
+                            <div class="engine-item" id="svcPillHaproxy" title="HAProxy Layer-4 Relay Engine">
+                                <div class="engine-item-left">
+                                    <div class="engine-sub-icon icon-emerald">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                                    </div>
+                                    <span class="engine-name" data-i18n="overview.haproxy_name">HAProxy Relay</span>
+                                </div>
+                                <div class="svc-status-pill">
+                                    <span class="svc-pill-dot dot-checking" id="svcDotHaproxy"></span>
+                                    <span class="svc-pill-val" id="svcValHaproxy" data-i18n="status.checking">Checking...</span>
+                                </div>
+                            </div>
+
+                            <!-- Nginx Subsystem Row -->
+                            <div class="engine-item" id="svcPillNginx" title="Nginx Stream Proxy Engine">
+                                <div class="engine-item-left">
+                                    <div class="engine-sub-icon icon-cyan">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+                                    </div>
+                                    <span class="engine-name" data-i18n="overview.nginx_name">Nginx Stream</span>
+                                </div>
+                                <div class="svc-status-pill">
+                                    <span class="svc-pill-dot dot-checking" id="svcDotNginx"></span>
+                                    <span class="svc-pill-val" id="svcValNginx" data-i18n="status.checking">Checking...</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
                     <div class="services-rows-list">
                         <!-- HAProxy Service Row -->
                         <div class="overview-card service-row-card">
