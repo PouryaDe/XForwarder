@@ -755,18 +755,18 @@ class TestUIAndAPIEdgeCases(unittest.TestCase):
             style_css = f.read()
 
         # 1. Ping threshold logic in stats.js
-        self.assertIn('effTun.latency_ms < 100 ? "lat-good" : (effTun.latency_ms <= 200 ? "lat-mid" : "lat-high")', stats_js)
+        self.assertIn('effTun.latency_ms < 120 ? "lat-good" : (effTun.latency_ms <= 200 ? "lat-mid" : "lat-high")', stats_js)
 
         def classify_tunnel_ping(is_up, reachable, latency_ms, target_to_ping="10.0.0.2"):
             if not is_up:
                 return "lat-down"
             if reachable and latency_ms is not None and latency_ms > 0:
-                return "lat-good" if latency_ms < 100 else ("lat-mid" if latency_ms <= 200 else "lat-high")
+                return "lat-good" if latency_ms < 120 else ("lat-mid" if latency_ms <= 200 else "lat-high")
             return "lat-unreachable" if target_to_ping else "lat-down"
 
         self.assertEqual(classify_tunnel_ping(True, True, 86.3), "lat-good")
-        self.assertEqual(classify_tunnel_ping(True, True, 99.9), "lat-good")
-        self.assertEqual(classify_tunnel_ping(True, True, 100.0), "lat-mid")
+        self.assertEqual(classify_tunnel_ping(True, True, 119.9), "lat-good")
+        self.assertEqual(classify_tunnel_ping(True, True, 120.0), "lat-mid")
         self.assertEqual(classify_tunnel_ping(True, True, 200.0), "lat-mid")
         self.assertEqual(classify_tunnel_ping(True, True, 200.1), "lat-high")
         self.assertEqual(classify_tunnel_ping(True, False, None, "10.0.0.2"), "lat-unreachable")

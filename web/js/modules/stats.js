@@ -822,11 +822,9 @@ function _renderTunnelLossBadge(t, isUp, useRecent = false) {
 }
 
 function _formatTunnelRate(bps) {
-    const v = Number(bps) || 0;
-    if (v <= 0) return "0 B/s";
-    if (v < 1024) return `${Math.round(v)} B/s`;
-    if (v < 1048576) return `${(v / 1024).toFixed(1)} KB/s`;
-    return `${(v / 1048576).toFixed(2)} MB/s`;
+    const mb = (Number(bps) || 0) / 1048576;
+    if (mb <= 0) return "0.00 MB";
+    return mb >= 10 ? `${mb.toFixed(1)} MB` : `${mb.toFixed(2)} MB`;
 }
 
 export function renderNetworkTopology(network) {
@@ -918,7 +916,7 @@ export function renderNetworkTopology(network) {
                 let pingTitle = "Interface Down";
                 if (isUp) {
                     if (effTun.reachable && effTun.latency_ms !== null && effTun.latency_ms !== undefined && effTun.latency_ms > 0) {
-                        pingClass = effTun.latency_ms < 100 ? "lat-good" : (effTun.latency_ms <= 200 ? "lat-mid" : "lat-high");
+                        pingClass = effTun.latency_ms < 120 ? "lat-good" : (effTun.latency_ms <= 200 ? "lat-mid" : "lat-high");
                         pingText = `${effTun.latency_ms} ms`;
                         pingTitle = "Real-time roundtrip latency probe";
                     } else if (effTun.target_to_ping) {
