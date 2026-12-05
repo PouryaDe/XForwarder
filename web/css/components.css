@@ -6795,7 +6795,10 @@
 
 .telemetry-bar-wrap { width: 100%; margin: 4px 0; }
 .telemetry-bar-track { width: 100%; height: 6px; border-radius: 3px; background: var(--unlit); overflow: hidden; }
+.telemetry-bar-track.is-slim { height: 4px; }
 .telemetry-bar-fill { height: 100%; border-radius: 3px; transition: width 0.5s var(--ease); }
+.telemetry-disk-row { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); width: 100%; }
+.telemetry-disk-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .telemetry-bar-fill.fill-cyan { background: linear-gradient(90deg, var(--accent-2), var(--accent)); }
 .telemetry-bar-fill.fill-emerald { background: linear-gradient(90deg, var(--accent-2), var(--good)); }
 .telemetry-subtext { font-size: 0.71rem; color: var(--ink-3); font-family: var(--font-mono); white-space: normal; line-height: 1.35; }

@@ -143,6 +143,9 @@ def get_system_stats() -> dict:
         "ram_used_mb": 0,
         "ram_total_mb": 0,
         "ram_percent": 0,
+        "disk_used_gb": 0.0,
+        "disk_total_gb": 0.0,
+        "disk_percent": 0.0,
         "cpu_percent": 0,
         "cpu_count": cpu_hw["cpu_count"],
         "cpu_model": cpu_hw["cpu_model"],
@@ -180,6 +183,17 @@ def get_system_stats() -> dict:
                 stats["ram_percent"] = round((used_kb / total_kb) * 100, 1)
         except Exception:
             pass
+
+    # 1b. Root Disk Usage
+    try:
+        du = shutil.disk_usage("/")
+        if du.total > 0:
+            gb_div = 1024 ** 3
+            stats["disk_total_gb"] = round(du.total / gb_div, 1)
+            stats["disk_used_gb"] = round(du.used / gb_div, 1)
+            stats["disk_percent"] = round((du.used / du.total) * 100, 1)
+    except Exception:
+        pass
 
     # 2. System Load & CPU Usage
     if os.path.exists("/proc/loadavg"):

@@ -135,6 +135,28 @@ export function renderSystemStats(sys) {
         }
     }
 
+    // 2b. Disk Usage (inside Memory card)
+    const ovDiskLabel = document.getElementById("ovDiskLabel");
+    const ovDiskText = document.getElementById("ovDiskText");
+    const ovDiskBar = document.getElementById("ovDiskBar");
+    if (sys.disk_total_gb > 0) {
+        const dUsed = Number(sys.disk_used_gb) || 0;
+        const dTotal = Number(sys.disk_total_gb) || 0;
+        const dPct = Number(sys.disk_percent) || 0;
+        if (ovDiskLabel) ovDiskLabel.textContent = `Disk: ${dPct}%`;
+        if (ovDiskText) ovDiskText.textContent = `${dUsed} / ${dTotal} GB`;
+        if (ovDiskBar) {
+            ovDiskBar.style.width = `${Math.min(100, Math.max(0, dPct))}%`;
+            if (dPct > 90) {
+                ovDiskBar.style.background = "var(--accent-rose)";
+            } else if (dPct > 75) {
+                ovDiskBar.style.background = "var(--accent-amber)";
+            } else {
+                ovDiskBar.style.background = "var(--accent-2)";
+            }
+        }
+    }
+
     // 3. System Load Average
     if (loadText) {
         const l1 = sys.load_str || (sys.load_1 !== undefined ? Number(sys.load_1).toFixed(2) : "--");
