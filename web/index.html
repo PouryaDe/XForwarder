@@ -846,75 +846,20 @@
                     </div>
                 </div>
 
-                <!-- Stats Overview Cards (Balanced 4-Card Operational Matrix) -->
-                <div class="stats-grid">
-                    <div class="stat-card">
-                        <div class="stat-icon icon-cyan">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                stroke-width="2">
-                                <path
-                                    d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
-                            </svg>
-                        </div>
-                        <div class="stat-content">
-                            <div class="stat-header-row">
-                                <span class="stat-title" data-i18n="overview.stat_forwarded">Forwarded Ports</span>
-                                <span class="stat-badge badge-active font-mono" id="engineStatusBadge">SYNCED</span>
-                            </div>
-                            <span class="stat-number font-mono" id="statTotalRules">0</span>
-                            <span class="stat-subtext" data-i18n="overview.stat_forwarded_sub">Active Inbound Mappings</span>
-                        </div>
-                    </div>
-
-                    <div class="stat-card">
-                        <div class="stat-icon icon-emerald">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                stroke-width="2">
-                                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-                            </svg>
-                        </div>
-                        <div class="stat-content">
-                            <span class="stat-title" data-i18n="overview.stat_proxy">Active Proxy (L4)</span>
-                            <span class="stat-number font-mono text-emerald" id="statActiveHaproxy">0</span>
-                            <span class="stat-subtext" id="statActiveProxyDetail" data-i18n="overview.stat_proxy_sub">Layer-4 Direct Relay</span>
-                        </div>
-                    </div>
-
-                    <div class="stat-card">
-                        <div class="stat-icon icon-amber">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                stroke-width="2">
-                                <rect x="2" y="2" width="20" height="8" rx="2" ry="2" />
-                                <rect x="2" y="14" width="20" height="8" rx="2" ry="2" />
-                                <line x1="6" y1="6" x2="6.01" y2="6" />
-                                <line x1="6" y1="18" x2="6.01" y2="18" />
-                            </svg>
-                        </div>
-                        <div class="stat-content">
-                            <span class="stat-title" data-i18n="overview.stat_nftables">Active NFTables (L3)</span>
-                            <span class="stat-number font-mono text-amber" id="statActiveNftables">0</span>
-                            <span class="stat-subtext" data-i18n="overview.stat_nftables_sub">Kernel Tunnel Routing</span>
-                        </div>
-                    </div>
-
-                    <div class="stat-card stat-card-clickable" id="statCardLoss" onclick="switchSection('traffic');" style="cursor:pointer;" title="Click to view Network Quality &amp; Disruption History">
-                        <div class="stat-icon icon-emerald" id="statLossIcon">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-                            </svg>
-                        </div>
-                        <div class="stat-content">
-                            <span class="stat-title" data-i18n="overview.stat_quality">Network Quality (24h)</span>
-                            <span class="stat-number font-mono text-emerald" id="statNetworkQuality">100%</span>
-                            <span class="stat-subtext" id="statLossSubtext" data-i18n="overview.stat_quality_sub">0% Loss &middot; 15m Engine</span>
-                        </div>
-                    </div>
-                </div>
-
                 <!-- Hidden Safe Fallback Elements for JS Module Bindings -->
                 <div style="display:none;" id="statCardTraffic" aria-hidden="true">
                     <span id="statTrafficTotal">0 B</span>
                     <span id="statTrafficSubtext">↓ 0 B &middot; ↑ 0 B</span>
+                    <span id="engineStatusBadge">SYNCED</span>
+                    <span id="statTotalRules">0</span>
+                    <span id="statActiveHaproxy">0</span>
+                    <span id="statActiveProxyDetail">Layer-4 Direct Relay</span>
+                    <span id="statActiveNftables">0</span>
+                    <div id="statCardLoss" onclick="switchSection('traffic');">
+                        <span id="statLossIcon"></span>
+                        <span id="statNetworkQuality">100%</span>
+                        <span id="statLossSubtext">0% Loss</span>
+                    </div>
                 </div>
 
                 <!-- Server Network & Tunnel Topology Stack -->
