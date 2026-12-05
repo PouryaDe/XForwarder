@@ -185,7 +185,7 @@ def parse_tcptun_tokens(tokens):
     while i < len(tokens):
         tok = tokens[i]
         if tok in (
-            "--mode", "--ifname", "--remote", "--port", "--streams", "--race", "--race-small",
+            "--mode", "--ifname", "--local-ip", "--remote", "--port", "--port-span", "--streams", "--race", "--race-small",
             "--stream-ttl", "--obfs", "--ecmp-guard", "--rotate-bytes", "--rotate-pkts", "--rotate-ms"
         ) and i + 1 < len(tokens):
             parsed[tok] = tokens[i + 1]

@@ -119,6 +119,7 @@ static int g_tun_fd = -1;
 static int g_listen_fds[MAX_PORTS];
 static run_mode_t g_mode = MODE_CLIENT;
 static char g_ifname[IFNAMSIZ] = "tcptun1";
+static char g_local_ip[64] = "";
 static char g_remote_ip[64] = "";
 static int g_port = 443;
 static int g_port_span = 1;
@@ -581,6 +582,18 @@ static void client_connect_stream(int slot, int lane, int staggered, int avoid_p
 
     set_nonblocking(fd);
     tune_tcp_socket(fd);
+
+    if (g_local_ip[0] != '\0') {
+        struct sockaddr_in laddr;
+        memset(&laddr, 0, sizeof(laddr));
+        laddr.sin_family = AF_INET;
+        laddr.sin_port = 0;
+        if (inet_pton(AF_INET, g_local_ip, &laddr.sin_addr) != 1 ||
+            bind(fd, (struct sockaddr *)&laddr, sizeof(laddr)) < 0) {
+            close(fd);
+            return;
+        }
+    }
 
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -1115,7 +1128,7 @@ static void maintain_streams(time_t now) {
 static void usage(const char *prog) {
     fprintf(stderr,
         "Usage: %s --mode <server|client> --ifname <tun> --port <port> [--port-span <1-16>] "
-        "[--remote <ip>] [--streams <1-16>] [--race <1-4>] [--race-small <1-6>] "
+        "[--local-ip <ip>] [--remote <ip>] [--streams <1-16>] [--race <1-4>] [--race-small <1-6>] "
         "[--stream-ttl <0-3600>] [--obfs <none|xor>] [--ecmp-guard <0|1>] [--psk <secret>]\n",
         prog);
 }
@@ -1127,6 +1140,8 @@ int main(int argc, char **argv) {
             g_mode = (strcmp(argv[i], "server") == 0) ? MODE_SERVER : MODE_CLIENT;
         } else if (strcmp(argv[i], "--ifname") == 0 && i + 1 < argc) {
             snprintf(g_ifname, sizeof(g_ifname), "%s", argv[++i]);
+        } else if (strcmp(argv[i], "--local-ip") == 0 && i + 1 < argc) {
+            snprintf(g_local_ip, sizeof(g_local_ip), "%s", argv[++i]);
         } else if (strcmp(argv[i], "--remote") == 0 && i + 1 < argc) {
             snprintf(g_remote_ip, sizeof(g_remote_ip), "%s", argv[++i]);
         } else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
@@ -1171,6 +1186,13 @@ int main(int argc, char **argv) {
     if (g_mode == MODE_CLIENT && g_remote_ip[0] == '\0') {
         fprintf(stderr, "Error: --remote is required in client mode\n");
         return 1;
+    }
+    if (g_local_ip[0] != '\0') {
+        struct in_addr tmp_addr;
+        if (inet_pton(AF_INET, g_local_ip, &tmp_addr) != 1) {
+            fprintf(stderr, "Error: invalid --local-ip '%s'\n", g_local_ip);
+            return 1;
+        }
     }
 
     signal(SIGINT, handle_sig);

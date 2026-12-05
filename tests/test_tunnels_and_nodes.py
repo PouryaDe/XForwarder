@@ -3484,8 +3484,14 @@ class TestUdpRotateProtocol(unittest.TestCase):
             "--port-span ${PORT_SPAN}",
             '--port-span) CLI_PORT_SPAN="${2:-1}"; shift 2 ;;',
             '"port_span":%s',
+            "--local-ip ${LOCAL_REAL}",
         ):
             self.assertIn(sh_marker, tcptun_sh)
+
+        self.assertIn('"--local-ip"', tcptun_c)
+        self.assertIn("bind(fd, (struct sockaddr *)&laddr, sizeof(laddr))", tcptun_c)
+        disc_py = (root / "core" / "tunnel_discovery.py").read_text(encoding="utf-8")
+        self.assertIn('"--mode", "--ifname", "--local-ip", "--remote", "--port", "--port-span"', disc_py)
 
 
 if __name__ == "__main__":

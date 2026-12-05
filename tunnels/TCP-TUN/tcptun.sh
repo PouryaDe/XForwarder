@@ -481,6 +481,9 @@ EOF
     [ "$ECMP_GUARD" = "0" ] && EXEC_ARGS="${EXEC_ARGS} --ecmp-guard 0"
     if [ "$MODE_STR" = "client" ]; then
         EXEC_ARGS="${EXEC_ARGS} --remote ${REMOTE_REAL}"
+        if [ -n "$LOCAL_REAL" ] && [ "$LOCAL_REAL" != "0.0.0.0" ]; then
+            EXEC_ARGS="${EXEC_ARGS} --local-ip ${LOCAL_REAL}"
+        fi
     fi
 
     cat <<EOF >"${SYSTEMD_DIR}/tcptun-tunnel-${TUN_ID}.service"
