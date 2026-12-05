@@ -379,6 +379,7 @@ for cfg in sorted(glob.glob("/etc/tcptun/tcptun-*.conf")):
         "if_wan": v.get("IF_WAN", ""),
         "local_tun": ltun, "remote_tun": v.get("REMOTE_TUN") or derive_remote(ltun),
         "mtu": int(v.get("MTU") or live_mtu or 1400), "port": int(v.get("PORT") or 4433),
+        "port_span": int(v.get("PORT_SPAN") or 1),
         "streams": int(v.get("STREAMS") or 8), "race": int(v.get("RACE_DATA") or 2), "race_small": int(v.get("RACE_SMALL") or 3),
         "stream_ttl": int(v.get("STREAM_TTL") or 0),
         "obfs": (v.get("OBFS") or "none").lower(), "ecmp_guard": int(v.get("ECMP_GUARD") if v.get("ECMP_GUARD") not in (None, "") else 1),
@@ -696,6 +697,7 @@ def parse_node_tunnels_output(stdout: str, node_id: str, node_label: str = "") -
             "subnet_prefix": _subnet_prefix_from_cidr(str(entry.get("local_tun", ""))),
             "mtu": int(entry.get("mtu", meta["default_mtu"]) or meta["default_mtu"]),
             "port": int(entry.get("port", meta["default_port"]) or meta["default_port"]),
+            "port_span": entry.get("port_span"),
             "gre_key": entry.get("gre_key"),
             "streams": entry.get("streams"),
             "race": entry.get("race"),
@@ -810,6 +812,7 @@ def pair_discovered_tunnels(
             if ep.get("gre_key") or (mrec_row or {}).get("gre_key"):
                 pair_rec["gre_key"] = ep.get("gre_key") or (mrec_row or {}).get("gre_key")
         elif p == "tcp_tun":
+            pair_rec["port_span"] = ep.get("port_span") or (mrec_row or {}).get("port_span") or 1
             pair_rec["streams"] = ep.get("streams") or (mrec_row or {}).get("streams")
             pair_rec["race"] = ep.get("race") or (mrec_row or {}).get("race")
             pair_rec["race_small"] = ep.get("race_small") or (mrec_row or {}).get("race_small")
@@ -1000,13 +1003,19 @@ def _find_next_free_tunnel_id(protocol: str, endpoints: List[Dict[str, Any]], ir
 
 
 def _find_next_free_port(protocol: str, endpoints: List[Dict[str, Any]], iran_id: str, kharej_id: str) -> int:
-    used_ports = {
-        int(ep.get("port", 0) or 0)
-        for ep in endpoints
-        if ep.get("node_id") in (iran_id, kharej_id) and int(ep.get("port", 0) or 0) > 0
-    }
+    used_ports: Set[int] = set()
+    for ep in endpoints:
+        if ep.get("node_id") in (iran_id, kharej_id):
+            base_p = int(ep.get("port", 0) or 0)
+            if base_p > 0:
+                span = max(1, min(32, int(ep.get("port_span", 1) or 1)))
+                used_ports.update(range(base_p, min(65536, base_p + span)))
     if protocol == "tcp_tun":
-        candidates = [4433, 8443, 2096, 2087, 443, 9443]
+        candidates = [8443, 8453, 8463, 8473, 4433, 2096, 2087, 9443]
+        for c in candidates:
+            if all((c + off) not in used_ports for off in range(8)):
+                return c
+        return 14000 + ((len(used_ports) * 10) % 1000)
     elif protocol == "udp_rotate":
         candidates = [8450, 8451, 8452, 3478, 2096, 4500]
     elif protocol == "backhaul":
@@ -1127,10 +1136,16 @@ def recommend_tunnel_params(
     elif protocol == "tcp_tun":
         if min_ram < 1000 or min_cores <= 1:
             rec["streams"], rec["race"], rec["race_small"] = 4, 1, 2
-        elif min_ram < 2500 or min_cores <= 2:
-            rec["streams"], rec["race"], rec["race_small"] = 6, 2, 3
         else:
-            rec["streams"], rec["race"], rec["race_small"] = 8, 2, 3
+            rec["streams"], rec["race"], rec["race_small"] = 8, 1, 2
+        rec["port_span"] = 8
+        rec["stream_ttl"] = 60
+        rec["obfs"] = "xor"
+        rec["ecmp_guard"] = 1
+        rec["direction"] = "reverse"
+        rec["half_spoof"] = True
+        rec["local_spoof"] = iran_ip
+        rec["remote_spoof"] = f"194.225.152.{tid}"
         rec["psk"] = f"xfwd-{secrets.token_hex(8)}"
     elif protocol == "udp_rotate":
         rec["rotate_bytes"] = 16384

@@ -467,19 +467,22 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
 
     if proto == "tcp_tun":
         raw_tcp_ints = (
-            raw.get("streams", 6),
-            raw.get("race", 2),
-            raw.get("race_small", 3),
+            raw.get("streams", 8),
+            raw.get("race", 1),
+            raw.get("race_small", 2),
             raw.get("stream_ttl", 0) or 0,
+            raw.get("port_span", 1) or 1,
         )
         if any(isinstance(v, bool) for v in raw_tcp_ints):
-            return False, "streams, race, race_small, and stream_ttl must be integers", {}
+            return False, "streams, race, race_small, stream_ttl, and port_span must be integers", {}
         try:
-            streams, race, race_small, stream_ttl = (int(v) for v in raw_tcp_ints)
+            streams, race, race_small, stream_ttl, port_span = (int(v) for v in raw_tcp_ints)
         except (TypeError, ValueError):
-            return False, "streams, race, race_small, and stream_ttl must be integers", {}
-        if not (1 <= streams <= 16) or not (1 <= race <= 4) or not (1 <= race_small <= 6) or not (0 <= stream_ttl <= 3600):
-            return False, "Invalid TCP-TUN stream/race/ttl counts", {}
+            return False, "streams, race, race_small, stream_ttl, and port_span must be integers", {}
+        if not (1 <= streams <= 16) or not (1 <= race <= 4) or not (1 <= race_small <= 6) or not (0 <= stream_ttl <= 3600) or not (1 <= port_span <= 32):
+            return False, "Invalid TCP-TUN stream/race/ttl/port_span counts", {}
+        if clean["port"] + port_span - 1 > 65535:
+            return False, "TCP-TUN port + port_span - 1 exceeds 65535", {}
         raw_obfs = str(raw.get("obfs", "none") or "none").strip().lower()
         if raw_obfs not in ("none", "xor"):
             return False, "TCP-TUN obfs must be 'none' or 'xor'", {}
@@ -494,7 +497,9 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
         psk = str(raw.get("psk", "") or "").strip() or f"xfwd-{secrets.token_hex(8)}"
         if not _PSK_SAFE_REGEX.fullmatch(psk):
             return False, "TCP-TUN PSK must be 4-64 alphanumeric, '-' or '_' characters", {}
-        clean["streams"], clean["race"], clean["race_small"], clean["stream_ttl"], clean["psk"] = streams, race, race_small, stream_ttl, psk
+        clean["streams"], clean["race"], clean["race_small"], clean["stream_ttl"], clean["port_span"], clean["psk"] = (
+            streams, race, race_small, stream_ttl, port_span, psk
+        )
         clean["obfs"], clean["ecmp_guard"] = raw_obfs, ecmp_guard
 
     if proto == "udp_rotate":
@@ -586,6 +591,8 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
             "--race", str(cfg["race"]), "--race-small", str(cfg["race_small"]), "--psk", cfg["psk"],
             "--direction", str(cfg.get("direction", "direct") or "direct"),
         ])
+        if int(cfg.get("port_span", 1) or 1) > 1:
+            args.extend(["--port-span", str(int(cfg["port_span"]))])
         if int(cfg.get("stream_ttl", 0) or 0) > 0:
             args.extend(["--stream-ttl", str(int(cfg["stream_ttl"]))])
         if str(cfg.get("obfs", "none") or "none").lower() == "xor":
@@ -826,6 +833,7 @@ def deploy_tunnel_pair_sync(
         if deploy_cfg.get("remote_spoof"):
             record["remote_spoof"] = deploy_cfg["remote_spoof"]
     if proto == "tcp_tun":
+        record["port_span"] = int(deploy_cfg.get("port_span", 1) or 1)
         record["streams"] = int(deploy_cfg["streams"])
         record["race"] = int(deploy_cfg["race"])
         record["race_small"] = int(deploy_cfg["race_small"])
@@ -1177,7 +1185,7 @@ def _read_endpoint_rebuild_metadata(
         " c=kv(cf)\n"
         " d={'local_real':c.get('LOCAL_REAL',''),'remote_real':c.get('REMOTE_REAL',''),'wan_iface':c.get('IF_WAN',''),"
         "'local_tun':c.get('LOCAL_TUN',''),'remote_tun':c.get('REMOTE_TUN',''),'mtu':c.get('MTU') or c.get('TUN_MTU',''),"
-        "'port':c.get('PORT') or c.get('SERVER_PORT',''),'psk':c.get('PSK',''),'streams':c.get('STREAMS',''),"
+        "'port':c.get('PORT') or c.get('SERVER_PORT',''),'port_span':c.get('PORT_SPAN',''),'psk':c.get('PSK',''),'streams':c.get('STREAMS',''),"
         "'race':c.get('RACE_DATA') or c.get('RACE',''),'race_small':c.get('RACE_SMALL',''),"
         "'stream_ttl':c.get('STREAM_TTL',''),'obfs':c.get('OBFS',''),'ecmp_guard':c.get('ECMP_GUARD',''),"
         "'rotate_bytes':c.get('ROTATE_BYTES',''),'rotate_pkts':c.get('ROTATE_PKTS',''),'rotate_ms':c.get('ROTATE_MS',''),"
@@ -1361,7 +1369,8 @@ def _collect_rebuild_cfg(
             raw_cfg["remote_port"] = overrides["remote_port"]
         raw_cfg["auto_probe_ports"] = bool(overrides.get("auto_probe_ports", "remote_port" not in overrides))
     elif proto == "tcp_tun":
-        raw_cfg["streams"] = _pick(overrides.get("streams"), (mrec or {}).get("streams"), ir_meta.get("streams"), kh_meta.get("streams"), ir_ep.get("streams"), 6)
+        raw_cfg["port_span"] = _pick(overrides.get("port_span"), (mrec or {}).get("port_span"), ir_meta.get("port_span"), kh_meta.get("port_span"), ir_ep.get("port_span"), 1)
+        raw_cfg["streams"] = _pick(overrides.get("streams"), (mrec or {}).get("streams"), ir_meta.get("streams"), kh_meta.get("streams"), ir_ep.get("streams"), 8)
         raw_cfg["race"] = _pick(overrides.get("race"), (mrec or {}).get("race"), ir_meta.get("race"), kh_meta.get("race"), ir_ep.get("race"), 2)
         raw_cfg["race_small"] = _pick(overrides.get("race_small"), (mrec or {}).get("race_small"), ir_meta.get("race_small"), kh_meta.get("race_small"), ir_ep.get("race_small"), 3)
         raw_cfg["stream_ttl"] = (

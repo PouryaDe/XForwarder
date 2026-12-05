@@ -3622,6 +3622,63 @@ class TestBackhaulProtocol(unittest.TestCase):
         self.assertFalse(diag_down["healthy"])
         self.assertTrue(any("Backhaul core process is not running" in d for d in diag_down["diagnosis"]))
 
+    def test_tcptun_reverse_half_spoof_and_port_span_defaults(self):
+        from core import tunnel_discovery, tunnel_manager
+        rec = tunnel_discovery.recommend_tunnel_params(
+            "tcp_tun",
+            {"id": "primary", "host": "198.51.100.10", "profile": {"ram_mb": 2048, "cpu_cores": 2, "wan_mtu": 1500, "capabilities": {"tcp_tun": "ready"}}},
+            {"id": "node-1", "host": "203.0.113.20", "profile": {"ram_mb": 2048, "cpu_cores": 2, "wan_mtu": 1500, "capabilities": {"tcp_tun": "ready"}}},
+            [{"node_id": "primary", "protocol": "tcp_tun", "id": 20, "port": 8443, "port_span": 8, "subnet_prefix": "10.88.20"}],
+        )
+        self.assertEqual(rec["direction"], "reverse")
+        self.assertTrue(rec["half_spoof"])
+        self.assertEqual(rec["port_span"], 8)
+        self.assertEqual(rec["streams"], 8)
+        self.assertEqual(rec["race"], 1)
+        self.assertEqual(rec["race_small"], 2)
+        self.assertEqual(rec["stream_ttl"], 60)
+        self.assertEqual(rec["obfs"], "xor")
+        self.assertEqual(rec["ecmp_guard"], 1)
+        self.assertEqual(rec["local_spoof"], "198.51.100.10")
+        self.assertEqual(rec["remote_spoof"], "194.225.152.1")
+        # Next free port must skip 8443..8450 span
+        self.assertEqual(rec["port"], 8453)
+
+        ok, err, clean = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "tcp_tun",
+            "iran_node_id": "primary",
+            "kharej_node_id": "node-1",
+            "iran_public_ip": "198.51.100.10",
+            "kharej_public_ip": "203.0.113.20",
+            "tunnel_id": 20,
+            "port": 8443,
+            "port_span": 8,
+            "streams": 8,
+            "race": 1,
+            "race_small": 2,
+            "stream_ttl": 60,
+            "obfs": "xor",
+            "ecmp_guard": 1,
+            "direction": "reverse",
+            "half_spoof": True,
+            "psk": "xfwd-test-20",
+        })
+        self.assertTrue(ok, err)
+        self.assertEqual(clean["port_span"], 8)
+        cmd = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/TCP-TUN/tcptun.sh", "iran", clean)
+        self.assertIn("--port-span 8", cmd)
+        self.assertIn("--stream-ttl 60", cmd)
+        self.assertIn("--obfs xor", cmd)
+        self.assertIn("--direction reverse", cmd)
+        self.assertIn("--remote-spoof 194.225.152.20", cmd)
+
+        # Reject out-of-range port_span or port overflow
+        self.assertFalse(tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "tcp_tun", "iran_node_id": "primary", "kharej_node_id": "node-1",
+            "iran_public_ip": "198.51.100.10", "kharej_public_ip": "203.0.113.20",
+            "tunnel_id": 20, "port": 65530, "port_span": 8,
+        })[0])
+
 
 if __name__ == "__main__":
     unittest.main()

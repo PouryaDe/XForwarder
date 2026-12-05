@@ -116,15 +116,16 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
             { key: "obfs", label: "Obfuscation", value: obfs.toUpperCase(), mono: true },
         );
     } else if (proto === "tcp_tun") {
+        const portSpan = parseInt(tun?.port_span ?? ir?.port_span ?? kh?.port_span ?? 1, 10) || 1;
         const streams = tun?.streams ?? ir?.streams ?? kh?.streams ?? 8;
-        const race = tun?.race ?? ir?.race ?? kh?.race ?? 2;
-        const raceSmall = tun?.race_small ?? ir?.race_small ?? kh?.race_small ?? 3;
+        const race = tun?.race ?? ir?.race ?? kh?.race ?? 1;
+        const raceSmall = tun?.race_small ?? ir?.race_small ?? kh?.race_small ?? 2;
         const streamTtl = parseInt(tun?.stream_ttl ?? ir?.stream_ttl ?? kh?.stream_ttl ?? 0, 10) || 0;
         const obfs = String(tun?.obfs || ir?.obfs || kh?.obfs || "none").toLowerCase();
         const ecmpGuard = Number(tun?.ecmp_guard ?? ir?.ecmp_guard ?? kh?.ecmp_guard ?? 1) !== 0;
         const dirMode = String(tun?.direction || ir?.direction || kh?.direction || "direct").toLowerCase();
 
-        if (port) chips.push({ text: `TCP :${port}`, tone: "accent" });
+        if (port) chips.push({ text: portSpan > 1 ? `TCP :${port}-${port + portSpan - 1}` : `TCP :${port}`, tone: "accent" });
         chips.push({ text: dirMode === "reverse" ? "⇄ Reverse" : "→ Direct", tone: dirMode === "reverse" ? "accent" : "neutral" });
         chips.push({ text: `${streams} ${t("tunnels.spec_streams_short", {}, "Streams")} · ${race}/${raceSmall}`, tone: "neutral" });
         if (obfs === "xor") chips.push({ text: "XOR", tone: "neutral" });
@@ -133,7 +134,7 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
         if (hasSpoof) chips.push({ text: isHalfSpoof ? `Half-Spoof ${khSpoof}` : "Spoof", tone: "accent" });
 
         specs.push(
-            { key: "port", label: t("tunnels.wiz_port", {}, "Transport Port"), value: port ? `TCP ${port}` : "--", mono: true },
+            { key: "port", label: t("tunnels.wiz_port", {}, "Transport Port"), value: port ? (portSpan > 1 ? `TCP ${port}-${port + portSpan - 1} (Span ${portSpan})` : `TCP ${port}`) : "--", mono: true },
             { key: "direction", label: t("tunnels.wiz_direction", {}, "Connection Direction"), value: dirMode === "reverse" ? "Reverse (Kharej → Iran)" : "Direct (Iran → Kharej)", mono: false },
             { key: "streams", label: t("tunnels.wiz_streams", {}, "TCP Streams"), value: String(streams), mono: true },
             { key: "race", label: t("tunnels.spec_race_pair", {}, "Data / Small Race"), value: `${race} / ${raceSmall}`, mono: true },

@@ -628,7 +628,9 @@ function renderTunnelsGrid(tunnelEntries = getTunnelEntriesSorted()) {
             }
             portBadge = bhTags.join(" · ");
         } else if (tun.protocol === "tcp_tun") {
-            const tcpTags = [portBadge];
+            const pSpan = parseInt(tun.port_span ?? ir?.port_span ?? "1", 10) || 1;
+            const tcpPortLabel = (tun.port && pSpan > 1) ? `TCP:${tun.port}-${tun.port + pSpan - 1}` : portBadge;
+            const tcpTags = [tcpPortLabel];
             const dirMode = (tun.direction || ir?.direction || "direct").toLowerCase();
             tcpTags.push(dirMode === "reverse" ? "Reverse" : "Direct");
             const obfsMode = tun.obfs || ir?.obfs || "none";
@@ -1091,7 +1093,8 @@ export function openCreateTunnelModal(opts = {}) {
         wizDirection: "direct",
         wizLocalSpoof: "",
         wizRemoteSpoof: "",
-        wizStreamTtl: "0",
+        wizPortSpan: "8",
+        wizStreamTtl: "60",
         wizTcpObfs: "xor",
         wizEcmpGuard: "1",
     };
@@ -1200,9 +1203,28 @@ async function refreshTunnelRecommendation() {
             if (lpEl && rec.local_port) lpEl.placeholder = String(rec.local_port);
             syncWizardEspEncapVisibility();
         }
+        if (rec.port_span) document.getElementById("wizPortSpan").value = String(rec.port_span);
         if (rec.streams) document.getElementById("wizStreams").value = String(rec.streams);
         if (rec.race) document.getElementById("wizRace").value = String(rec.race);
         if (rec.race_small) document.getElementById("wizRaceSmall").value = String(rec.race_small);
+        if (rec.stream_ttl !== undefined) document.getElementById("wizStreamTtl").value = String(rec.stream_ttl);
+        if (rec.obfs) document.getElementById("wizTcpObfs").value = rec.obfs;
+        if (rec.ecmp_guard !== undefined) document.getElementById("wizEcmpGuard").value = String(rec.ecmp_guard);
+        if (wizardProto === "tcp_tun") {
+            const dirSel = document.getElementById("wizDirection");
+            if (dirSel && rec.direction) dirSel.value = rec.direction;
+            const lsEl = document.getElementById("wizLocalSpoof");
+            const rsEl = document.getElementById("wizRemoteSpoof");
+            if (rec.half_spoof) {
+                if (lsEl && rec.local_spoof) lsEl.value = rec.local_spoof;
+                if (rsEl && rec.remote_spoof) rsEl.value = rec.remote_spoof;
+            }
+        } else {
+            const lsEl = document.getElementById("wizLocalSpoof");
+            const rsEl = document.getElementById("wizRemoteSpoof");
+            if (lsEl) lsEl.value = "";
+            if (rsEl) rsEl.value = "";
+        }
         const wizRsEl = document.getElementById("wizRemoteSpoof");
         if (wizRsEl) {
             const tidNum = Math.min(254, Math.max(1, parseInt(rec.tunnel_id || "1", 10) || 1));
@@ -1265,11 +1287,12 @@ async function handleDeployTunnelSubmit(e) {
         remote_spoof: (document.getElementById("wizRemoteSpoof")?.value || "").trim(),
         mode: document.getElementById("wizEspMode")?.value || "xforwarder",
         psk: (document.getElementById("wizPsk")?.value || "").trim(),
-        streams: parseInt(document.getElementById("wizStreams")?.value || "6", 10),
-        race: parseInt(document.getElementById("wizRace")?.value || "2", 10),
-        race_small: parseInt(document.getElementById("wizRaceSmall")?.value || "3", 10),
-        stream_ttl: parseInt(document.getElementById("wizStreamTtl")?.value || "0", 10),
-        obfs: document.getElementById("wizTcpObfs")?.value || "none",
+        port_span: parseInt(document.getElementById("wizPortSpan")?.value || "1", 10),
+        streams: parseInt(document.getElementById("wizStreams")?.value || "8", 10),
+        race: parseInt(document.getElementById("wizRace")?.value || "1", 10),
+        race_small: parseInt(document.getElementById("wizRaceSmall")?.value || "2", 10),
+        stream_ttl: parseInt(document.getElementById("wizStreamTtl")?.value || "60", 10),
+        obfs: document.getElementById("wizTcpObfs")?.value || "xor",
         ecmp_guard: parseInt(document.getElementById("wizEcmpGuard")?.value || "1", 10),
         direction: document.getElementById("wizDirection")?.value || "direct",
     };
@@ -1565,7 +1588,8 @@ export function openRebuildTunnelModal(idx) {
             const el = document.getElementById(id);
             if (el) el.value = String(v);
         };
-        setVal("rebStreams", tun.streams ?? ir?.streams ?? 4);
+        setVal("rebPortSpan", tun.port_span ?? ir?.port_span ?? 1);
+        setVal("rebStreams", tun.streams ?? ir?.streams ?? 8);
         setVal("rebRace", tun.race ?? ir?.race ?? 1);
         setVal("rebRaceSmall", tun.race_small ?? ir?.race_small ?? 2);
         setVal("rebStreamTtl", tun.stream_ttl ?? ir?.stream_ttl ?? 0);
@@ -1624,10 +1648,12 @@ async function handleRebuildTunnelSubmit(e) {
         }
     }
     if (tun.protocol === "tcp_tun") {
+        const spanVal = parseInt(document.getElementById("rebPortSpan")?.value || "1", 10);
         const sVal = parseInt(document.getElementById("rebStreams")?.value || "0", 10);
         const rVal = parseInt(document.getElementById("rebRace")?.value || "0", 10);
         const rsVal = parseInt(document.getElementById("rebRaceSmall")?.value || "0", 10);
         const ttlVal = parseInt(document.getElementById("rebStreamTtl")?.value || "0", 10);
+        if (spanVal >= 1 && spanVal <= 32) payload.port_span = spanVal;
         if (sVal >= 1 && sVal <= 16) payload.streams = sVal;
         if (rVal >= 1 && rVal <= 4) payload.race = rVal;
         if (rsVal >= 1 && rsVal <= 6) payload.race_small = rsVal;
@@ -2070,6 +2096,20 @@ export function initTunnelsSection() {
     document.getElementById("tunnelWizardForm")?.addEventListener("submit", handleDeployTunnelSubmit);
     document.getElementById("wizEspEncap")?.addEventListener("change", syncWizardEspEncapVisibility);
     document.getElementById("wizBhEncap")?.addEventListener("change", syncWizardBackhaulVisibility);
+    document.getElementById("wizDirection")?.addEventListener("change", e => {
+        if (wizardProto === "tcp_tun" && e.target.value === "reverse") {
+            const lsEl = document.getElementById("wizLocalSpoof");
+            const rsEl = document.getElementById("wizRemoteSpoof");
+            if (lsEl && rsEl && !lsEl.value.trim() && !rsEl.value.trim()) {
+                applyHalfSpoofInputs(
+                    "wizLocalSpoof",
+                    "wizRemoteSpoof",
+                    document.getElementById("wizIranIp")?.value,
+                    document.getElementById("wizTunnelId")?.value
+                );
+            }
+        }
+    });
     document.getElementById("btnWizHalfSpoof")?.addEventListener("click", () => {
         applyHalfSpoofInputs(
             "wizLocalSpoof",

@@ -287,7 +287,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.19.0</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.19.1</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2113,7 +2113,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.19.0</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.19.1</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3640,20 +3640,24 @@
                             </div>
                             <div class="form-row-3" id="wizTcpTunGroup" style="display:none;">
                                 <div class="form-group">
+                                    <label for="wizPortSpan" data-i18n="tunnels.wiz_port_span">Port Span</label>
+                                    <input type="number" id="wizPortSpan" class="form-control font-mono ltr-mono" min="1" max="32" value="8">
+                                </div>
+                                <div class="form-group">
                                     <label for="wizStreams" data-i18n="tunnels.wiz_streams">TCP Streams</label>
-                                    <input type="number" id="wizStreams" class="form-control font-mono ltr-mono" min="1" max="16" value="6">
+                                    <input type="number" id="wizStreams" class="form-control font-mono ltr-mono" min="1" max="16" value="8">
                                 </div>
                                 <div class="form-group">
                                     <label for="wizRace" data-i18n="tunnels.wiz_race">Data Race</label>
-                                    <input type="number" id="wizRace" class="form-control font-mono ltr-mono" min="1" max="4" value="2">
+                                    <input type="number" id="wizRace" class="form-control font-mono ltr-mono" min="1" max="4" value="1">
                                 </div>
                                 <div class="form-group">
                                     <label for="wizRaceSmall" data-i18n="tunnels.wiz_race_small">Small Race</label>
-                                    <input type="number" id="wizRaceSmall" class="form-control font-mono ltr-mono" min="1" max="6" value="3">
+                                    <input type="number" id="wizRaceSmall" class="form-control font-mono ltr-mono" min="1" max="6" value="2">
                                 </div>
                                 <div class="form-group">
                                     <label for="wizStreamTtl" data-i18n="tunnels.wiz_stream_ttl">Stream Rotation TTL (s)</label>
-                                    <input type="number" id="wizStreamTtl" class="form-control font-mono ltr-mono" min="0" max="3600" value="0" placeholder="0 = Off">
+                                    <input type="number" id="wizStreamTtl" class="form-control font-mono ltr-mono" min="0" max="3600" value="60" placeholder="0 = Off">
                                 </div>
                                 <div class="form-group">
                                     <label for="wizTcpObfs" data-i18n="tunnels.wiz_tcp_obfs">DPI Obfuscation</label>
@@ -3818,6 +3822,10 @@
                         </div>
                     </div>
                     <div class="form-row-3" id="rebTcpTunGroup" style="display:none;">
+                        <div class="form-group">
+                            <label for="rebPortSpan" data-i18n="tunnels.wiz_port_span">Port Span</label>
+                            <input type="number" id="rebPortSpan" class="form-control font-mono ltr-mono" min="1" max="32" value="1">
+                        </div>
                         <div class="form-group">
                             <label for="rebStreams" data-i18n="tunnels.wiz_streams">TCP Streams</label>
                             <input type="number" id="rebStreams" class="form-control font-mono ltr-mono" min="1" max="16" value="4">
