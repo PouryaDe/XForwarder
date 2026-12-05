@@ -773,11 +773,11 @@ class TestUIAndAPIEdgeCases(unittest.TestCase):
         self.assertEqual(classify_tunnel_ping(True, False, None, ""), "lat-down")
         self.assertEqual(classify_tunnel_ping(False, True, 45.0), "lat-down")
 
-        # 2. Traffic bar & responsive CSS safeguards
-        self.assertIn("tunnel-traffic-head", stats_js)
-        self.assertIn("tunnel-traffic-total", stats_js)
+        # 2. Live tunnel rate & responsive CSS safeguards
+        self.assertIn("tunnel-live-rate", stats_js)
+        self.assertIn("openTrafficModal('tunnel'", stats_js)
         for css in (comp_css, style_css):
-            self.assertIn(".tunnel-traffic-head", css)
+            self.assertIn(".tunnel-live-rate", css)
             self.assertIn("@media (max-width: 640px)", css)
             self.assertIn("@media (max-width: 480px)", css)
         self.assertIn("[dir=\"rtl\"] .tunnel-traffic-sub", rtl_css)

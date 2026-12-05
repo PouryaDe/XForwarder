@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { API_BASE } from "./api.js";
-import { formatBytes, formatTrafficMB, formatEngineVersion, formatLoss50Badge, escapeHtml, showToast, getRuleId, copyText, compareNatural } from "./utils.js";
+import { formatBytes, formatTrafficMB, formatEngineVersion, formatLoss50Badge, formatTunnelLossBadge, escapeHtml, showToast, getRuleId, copyText, compareNatural } from "./utils.js";
 import { lastTrafficData, lastLatestLoss, setLastLatestLoss, lastRuntime, currentRules, lastNetwork, setLastNetwork } from "./state.js";
 import { t } from "./i18n.js";
 import { addLogEntry } from "./logs.js";
@@ -818,7 +818,15 @@ function _renderTunnelLossBadge(t, isUp, useRecent = false) {
         fallbackLoss = 100;
     }
     if (!lossInfo && fallbackLoss === null) return "";
-    return formatLoss50Badge(lossInfo, fallbackLoss);
+    return formatTunnelLossBadge(lossInfo, fallbackLoss);
+}
+
+function _formatTunnelRate(bps) {
+    const v = Number(bps) || 0;
+    if (v <= 0) return "0 B/s";
+    if (v < 1024) return `${Math.round(v)} B/s`;
+    if (v < 1048576) return `${(v / 1024).toFixed(1)} KB/s`;
+    return `${(v / 1048576).toFixed(2)} MB/s`;
 }
 
 export function renderNetworkTopology(network) {
@@ -871,7 +879,7 @@ export function renderNetworkTopology(network) {
     if (tunnelGrid) {
         tunnelGrid.classList.toggle("is-single", tunnels.length === 1);
         if (tunnels.length === 0) {
-            tunnelGrid.innerHTML = `
+            const emptyHtml = `
                 <div class="tunnel-empty-box">
                     <div class="tunnel-empty-icon">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
@@ -882,8 +890,12 @@ export function renderNetworkTopology(network) {
                     </div>
                 </div>
             `;
+            if (tunnelGrid._lastRenderHtml !== emptyHtml) {
+                tunnelGrid.innerHTML = emptyHtml;
+                tunnelGrid._lastRenderHtml = emptyHtml;
+            }
         } else {
-            tunnelGrid.innerHTML = tunnels.map(tun => {
+            const nextHtml = tunnels.map(tun => {
                 const tName = String(tun.name || "");
                 const recentProbe = _recentTunnelTestResults.get(tName);
                 const netUpdatedMs = network.updated_at ? Number(network.updated_at) * 1000 : 0;
@@ -922,30 +934,6 @@ export function renderNetworkTopology(network) {
                 const isTesting = _pendingTunnelTests.has(tName);
                 const canTest = Boolean(isUp && pingTargetClean);
 
-                const tTraffic = (lastTrafficData && lastTrafficData.tunnels) ? lastTrafficData.tunnels[tName] : null;
-                const tTrafficHtml = tTraffic ? `
-                    <div class="tunnel-traffic-bar">
-                        <div class="tunnel-traffic-head">
-                            <div class="tunnel-traffic-info-col">
-                                <div class="tunnel-traffic-total">
-                                    <span class="tunnel-traffic-label">Cycle:</span>
-                                    <span class="tunnel-traffic-val font-mono">${formatBytes(tTraffic.cycle_total)}</span>
-                                </div>
-                                <div class="tunnel-traffic-sub font-mono">↑ ${formatBytes(tTraffic.cycle_rx)} · ↓ ${formatBytes(tTraffic.cycle_tx)}</div>
-                            </div>
-                            <div class="tunnel-traffic-actions">
-                                <button type="button" class="btn-tunnel-traffic" onclick="openTrafficModal('tunnel', decodeURIComponent('${encodedTName}'))" title="View Tunnel Bandwidth Analytics">
-                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-                                    <span>Stats</span>
-                                </button>
-                                <button type="button" class="btn-tunnel-traffic btn-reset" onclick="promptResetTraffic('tunnel', decodeURIComponent('${encodedTName}'))" title="Reset Billing Cycle">
-                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                ` : '';
-
                 const localIpClean = String(effTun.ip || "").split("/")[0].trim();
                 const peerIpClean = String(effTun.peer_ip || "").split("/")[0].trim();
                 const remoteIpClean = String(effTun.remote_ip || "").trim();
@@ -959,6 +947,8 @@ export function renderNetworkTopology(network) {
                     ? `<button type="button" class="btn-tunnel-traffic btn-tunnel-test is-testing" disabled title="${escapeHtml(testBtnTitle)}"><span class="btn-spinner" style="width:10px;height:10px;display:inline-block;"></span><span>${escapeHtml(t("overview.tunnel_testing", {}, "Testing..."))}</span></button>`
                     : `<button type="button" class="btn-tunnel-traffic btn-tunnel-test" ${canTest ? `onclick="testTopologyTunnel(decodeURIComponent('${encodedTName}'), decodeURIComponent('${encodedTarget}'), this)"` : "disabled"} title="${escapeHtml(testBtnTitle)}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>${escapeHtml(t("overview.tunnel_test", {}, "Test"))}</span></button>`;
 
+                const statsBtnHtml = `<button type="button" class="btn-tunnel-traffic" onclick="openTrafficModal('tunnel', decodeURIComponent('${encodedTName}'))" title="View Tunnel Bandwidth Analytics"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span>Stats</span></button>`;
+
                 const portUsage = getTunnelPortUsage(effTun, currentRules);
                 const portCls = portUsage.activeCount > 0 ? "has-active" : (portUsage.totalCount > 0 ? "has-standby" : "");
                 const portText = portUsage.activeCount === portUsage.totalCount
@@ -971,16 +961,28 @@ export function renderNetworkTopology(network) {
                     : `${portUsage.activeCount > 0 ? "Active" : "Standby"}: ${tipList}${tipMore} (${portUsage.activeCount}/${portUsage.totalCount})`;
                 const portsBadgeHtml = `<button type="button" class="tunnel-ports-tag ${portCls} is-clickable" onclick="openTunnelPorts(decodeURIComponent('${encodedTName}'))" title="${escapeHtml(portTitle)}">${escapeHtml(portText)}</button>`;
 
+                const cleanType = String(effTun.type || "").replace(/\s+Tunnel\b/gi, "").trim();
+                const dirPart = effTun.direction
+                    ? ` <span class="tunnel-dir-tag ${effTun.direction === 'reverse' ? 'dir-reverse' : 'dir-direct'}">&middot; ${effTun.direction === 'reverse' ? 'Reverse' : 'Direct'}</span>`
+                    : "";
+
+                const liveRx = _formatTunnelRate(effTun.rx_rate_bps);
+                const liveTx = _formatTunnelRate(effTun.tx_rate_bps);
+
                 return `
                     <div class="tunnel-card ${isUp ? 'is-up' : 'is-down'}">
                         <div class="tunnel-card-top">
                             <div class="tunnel-title-row">
+                                <span class="tunnel-state-dot ${isUp ? 'is-up' : 'is-down'}" title="${escapeHtml(effTun.state || (isUp ? 'UP' : 'DOWN'))}"></span>
                                 <span class="tunnel-name">${escapeHtml(effTun.name)}</span>
-                                <span class="tunnel-type-tag">${escapeHtml(effTun.type)}</span>
-                                ${effTun.direction ? `<span class="tunnel-dir-tag ${effTun.direction === 'reverse' ? 'dir-reverse' : 'dir-direct'}">${effTun.direction === 'reverse' ? '⇄ Reverse' : '→ Direct'}</span>` : ""}
+                                <span class="tunnel-type-tag">${escapeHtml(cleanType)}${dirPart}</span>
                                 <span class="tunnel-mtu-tag">MTU ${effTun.mtu || 1500}</span>
                             </div>
-                            <span class="tunnel-status-pill ${isUp ? 'pill-online' : 'pill-offline'}"><span class="pill-dot"></span><span>${escapeHtml(effTun.state)}</span></span>
+                            <div class="tunnel-live-rate font-mono ltr-mono" title="Live interface throughput (Download / Upload)">
+                                <span class="rate-rx">↓ ${liveRx}</span>
+                                <span class="rate-sep">&middot;</span>
+                                <span class="rate-tx">↑ ${liveTx}</span>
+                            </div>
                         </div>
                         <div class="tunnel-body">
                             <div class="tunnel-ip-row">
@@ -1008,23 +1010,26 @@ export function renderNetworkTopology(network) {
                                 </span>
                             </div>` : ""}
                         </div>
-                        ${tTrafficHtml}
                         <div class="tunnel-card-footer">
                             <div class="tunnel-telemetry-pills">
                                 <div class="tunnel-ping-pill ${pingClass}" title="Real-time roundtrip latency probe">
-                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
                                     <span>${pingText}</span>
                                 </div>
                                 ${tunnelLossBadge}
                             </div>
                             <div class="tunnel-footer-actions">
                                 ${portsBadgeHtml}
+                                ${statsBtnHtml}
                                 ${testBtnHtml}
                             </div>
                         </div>
                     </div>
                 `;
             }).join("");
+            if (tunnelGrid._lastRenderHtml !== nextHtml) {
+                tunnelGrid.innerHTML = nextHtml;
+                tunnelGrid._lastRenderHtml = nextHtml;
+            }
         }
     }
 }

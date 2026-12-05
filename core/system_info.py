@@ -22,6 +22,8 @@ from core.config_manager import load_config
 _VERSION_CACHE: Dict[str, str] = {}
 _PREV_NET_IO: Dict[str, Any] = {"rx": 0, "tx": 0, "time": 0.0}
 _NET_IO_LOCK = threading.Lock()
+_TUNNEL_IO_PREV: Dict[str, Tuple[int, int, float]] = {}
+_TUNNEL_IO_LOCK = threading.Lock()
 
 _SERVICES_CACHE: Dict[str, Any] = {"data": None, "expires": 0}
 _SERVICES_LOCK = threading.Lock()
@@ -945,6 +947,44 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
 
     for th in threads:
         th.join(timeout=1.2)
+
+    # Sample per-tunnel live RX/TX byte rates from /proc/net/dev
+    if tunnel_interfaces and os.path.exists("/proc/net/dev"):
+        try:
+            now_ts = time.monotonic()
+            dev_bytes: Dict[str, Tuple[int, int]] = {}
+            with open("/proc/net/dev", "r", encoding="utf-8") as f:
+                for line in f:
+                    if ":" not in line:
+                        continue
+                    iface, data = line.split(":", 1)
+                    ifname = iface.strip()
+                    fields = data.split()
+                    if len(fields) >= 9:
+                        try:
+                            dev_bytes[ifname] = (int(fields[0]), int(fields[8]))
+                        except ValueError:
+                            pass
+            with _TUNNEL_IO_LOCK:
+                for t_info in tunnel_interfaces:
+                    ifname = str(t_info.get("name") or "")
+                    cur = dev_bytes.get(ifname)
+                    if not cur:
+                        t_info["rx_rate_bps"] = 0.0
+                        t_info["tx_rate_bps"] = 0.0
+                        continue
+                    rx_b, tx_b = cur
+                    prev = _TUNNEL_IO_PREV.get(ifname)
+                    if prev and now_ts > prev[2]:
+                        dt = now_ts - prev[2]
+                        t_info["rx_rate_bps"] = round(max(0.0, (rx_b - prev[0]) / dt), 1)
+                        t_info["tx_rate_bps"] = round(max(0.0, (tx_b - prev[1]) / dt), 1)
+                    else:
+                        t_info["rx_rate_bps"] = 0.0
+                        t_info["tx_rate_bps"] = 0.0
+                    _TUNNEL_IO_PREV[ifname] = (rx_b, tx_b, now_ts)
+        except Exception:
+            pass
 
     if not server_ips:
         try:

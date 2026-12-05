@@ -322,6 +322,7 @@ export async function fetchStatus() {
         if (secOverview && secOverview.classList.contains("is-overview-loading")) {
             secOverview.classList.remove("is-overview-loading");
             secOverview.classList.add("is-overview-ready");
+            setTimeout(() => secOverview.classList.remove("is-overview-ready"), 450);
         }
         renderRules(currentRules, lastRuntime);
         syncSidebarTunnelsCount(data.tunnels_count);

@@ -133,6 +133,15 @@ export function formatLatencyBadge(statOrMs, maybeLoss = 0) {
  * @returns {string} HTML markup for .loss50-pill badge
  */
 export function formatLoss50Badge(lossInfo, fallbackLoss = null) {
+    return _formatLoss50BadgeImpl(lossInfo, fallbackLoss, false, 5, 30);
+}
+
+export function formatTunnelLossBadge(lossInfo, fallbackLoss = null) {
+    return _formatLoss50BadgeImpl(lossInfo, fallbackLoss, true, 1, 21);
+}
+
+function _formatLoss50BadgeImpl(lossInfo, fallbackLoss = null, noIcon = false, warnMin = 5, badMin = 30) {
+    const iconSvg = noIcon ? "" : `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>`;
     const fbLoss = (fallbackLoss !== null && fallbackLoss !== undefined && !isNaN(fallbackLoss)) ? Math.round(Number(fallbackLoss)) : 0;
 
     if (lossInfo && lossInfo.packet_loss !== undefined && lossInfo.packet_loss !== null) {
@@ -142,9 +151,9 @@ export function formatLoss50Badge(lossInfo, fallbackLoss = null) {
         const recv = lossInfo.packets_received !== undefined ? lossInfo.packets_received : (sent - Math.round(sent * loss / 100));
 
         let cls = "loss-good";
-        if (loss >= 30 || fbLoss >= 30) {
+        if (loss >= badMin || fbLoss >= badMin) {
             cls = "loss-bad";
-        } else if (loss >= 5 || fbLoss >= 5) {
+        } else if (loss >= warnMin || fbLoss >= warnMin) {
             cls = "loss-warn";
         }
 
@@ -152,7 +161,7 @@ export function formatLoss50Badge(lossInfo, fallbackLoss = null) {
         let displayLoss = `${loss}% loss`;
 
         if (fbLoss > 0 && loss === 0) {
-            if (fbLoss < 5) {
+            if (fbLoss < warnMin) {
                 tooltip += ` · Active rolling probe: ${fbLoss}% transient drop (Stable)`;
                 displayLoss = `${loss}% loss`;
             } else {
@@ -163,15 +172,15 @@ export function formatLoss50Badge(lossInfo, fallbackLoss = null) {
             tooltip += ` · Active rolling probe: ${fbLoss}% loss`;
         }
 
-        return `<span class="loss50-pill ${cls}" title="${escapeHtml(tooltip)}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span>${escapeHtml(displayLoss)}</span></span>`;
+        return `<span class="loss50-pill ${cls}" title="${escapeHtml(tooltip)}">${iconSvg}<span>${escapeHtml(displayLoss)}</span></span>`;
     }
     if (fallbackLoss !== null && fallbackLoss !== undefined && !isNaN(fallbackLoss)) {
         const loss = Math.round(Number(fallbackLoss));
         let cls = "loss-good";
-        if (loss >= 30) cls = "loss-bad";
-        else if (loss >= 5) cls = "loss-warn";
+        if (loss >= badMin) cls = "loss-bad";
+        else if (loss >= warnMin) cls = "loss-warn";
         const tooltip = `Engine Loss: ${loss}% (10-probe sliding window)`;
-        return `<span class="loss50-pill ${cls}" title="${escapeHtml(tooltip)}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span>${loss}% loss</span></span>`;
+        return `<span class="loss50-pill ${cls}" title="${escapeHtml(tooltip)}">${iconSvg}<span>${loss}% loss</span></span>`;
     }
     return "";
 }
