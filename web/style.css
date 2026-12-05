@@ -2307,8 +2307,14 @@ input:-webkit-autofill:active {
     gap: 16px;
 }
 
-.stats-grid .stat-card:first-child {
-    border-top: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+.overview-telemetry-grid .telemetry-card,
+.stats-grid .stat-card {
+    border-left: 3px solid color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
+.overview-telemetry-grid .telemetry-card:hover,
+.stats-grid .stat-card:hover {
+    border-left-color: color-mix(in srgb, var(--accent) 92%, transparent);
 }
 
 .stat-card:hover {
