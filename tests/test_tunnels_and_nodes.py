@@ -3679,6 +3679,156 @@ class TestBackhaulProtocol(unittest.TestCase):
             "tunnel_id": 20, "port": 65530, "port_span": 8,
         })[0])
 
+    def test_rebuild_direction_reverse_override_and_watchdog_env(self):
+        """Verifies Rebuild preserves/switches direction to reverse across parse, deploy, managed JSON, and watchdog."""
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from core import ssh_nodes, tunnel_manager
+
+        # 1. _parse_tunnel_action_spec must forward direction, port_span, encapsulation, ipx_profile
+        ok_s, err_s, spec = tunnel_manager._parse_tunnel_action_spec({
+            "action": "rebuild",
+            "protocol": "esp_direct",
+            "pair_id": "esp_direct:primary:8->kh-1:8",
+            "iran": {"node_id": "primary", "id": 8},
+            "kharej": {"node_id": "kh-1", "id": 8},
+            "direction": "reverse",
+            "encap": "no",
+            "mtu": 1400,
+        })
+        self.assertTrue(ok_s, err_s)
+        self.assertEqual(spec["overrides"]["direction"], "reverse")
+
+        ok_bh, err_bh, spec_bh = tunnel_manager._parse_tunnel_action_spec({
+            "action": "rebuild",
+            "protocol": "backhaul",
+            "iran": {"node_id": "primary", "id": 8},
+            "kharej": {"node_id": "kh-1", "id": 8},
+            "direction": "reverse",
+            "encapsulation": "ipx",
+            "ipx_profile": "gre",
+        })
+        self.assertTrue(ok_bh, err_bh)
+        self.assertEqual(spec_bh["overrides"]["direction"], "reverse")
+        self.assertEqual(spec_bh["overrides"]["encapsulation"], "ipx")
+        self.assertEqual(spec_bh["overrides"]["ipx_profile"], "gre")
+
+        for bad_ov in ({"direction": "sideways"}, {"direction": True}, {"encapsulation": "quic"}, {"ipx_profile": "sctp"}):
+            ok_b, _, _ = tunnel_manager._parse_tunnel_action_spec({
+                "action": "rebuild", "protocol": "esp_direct",
+                "iran": {"node_id": "primary", "id": 8},
+                "kharej": {"node_id": "kh-1", "id": 8},
+                **bad_ov,
+            })
+            self.assertFalse(ok_b, f"Expected failure for {bad_ov}")
+
+        # 2. Rebuild switching an existing direct ESP-Direct pair -> reverse must override managed & metadata
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_path = os.path.join(tmpdir, "nodes.json")
+            tunnels_path = os.path.join(tmpdir, "tunnels.json")
+            ssh_dir = os.path.join(tmpdir, "ssh")
+            os.makedirs(ssh_dir, exist_ok=True)
+            ssh_nodes.save_nodes_store([
+                {"id": "primary", "label": "Iran", "host": "198.51.100.1", "port": 22, "username": "root", "is_primary": True, "profile": {"wan_ips": ["198.51.100.1"], "wan_iface": "eth0"}},
+                {"id": "kh-1", "label": "Kharej", "host": "203.0.113.2", "port": 22, "username": "root", "auth_mode": "password", "password": "pw", "is_primary": False, "profile": {"wan_ips": ["203.0.113.2"], "wan_iface": "ens3"}},
+            ], nodes_path)
+            pair_id = "esp_direct:primary:8->kh-1:8"
+            tunnel_manager.save_managed_tunnels([{
+                "pair_id": pair_id, "protocol": "esp_direct", "iran_node_id": "primary",
+                "kharej_node_id": "kh-1", "tunnel_id": 8, "kharej_tunnel_id": 8,
+                "subnet_prefix": "10.87.8", "mtu": 1400, "port": 4501, "encap": "no", "direction": "direct",
+            }], tunnels_path)
+
+            commands = []
+
+            def fake_rebuild_run(nid, cmd, timeout=45.0, **kwargs):
+                commands.append((nid, cmd))
+                if "python3 -c" in cmd and "esp8" in cmd:
+                    is_ir = (nid == "primary")
+                    return {
+                        "ok": True, "returncode": 0,
+                        "stdout": json.dumps({
+                            "local_real": "198.51.100.1" if is_ir else "203.0.113.2",
+                            "remote_real": "203.0.113.2" if is_ir else "198.51.100.1",
+                            "wan_iface": "eth0" if is_ir else "ens3",
+                            "local_tun": "10.87.8.1/30" if is_ir else "10.87.8.2/30",
+                            "remote_tun": "10.87.8.2" if is_ir else "10.87.8.1",
+                            "mtu": "1400", "port": "4501", "mode": "xforwarder", "encap": "no",
+                            "direction": "direct", "psk": "c" * 64,
+                        }) + "\n",
+                        "stderr": "",
+                    }
+                if "ping " in cmd:
+                    return {"ok": True, "returncode": 0, "stdout": "5 packets transmitted, 5 received, 0% packet loss\nrtt min/avg/max/mdev = 40.0/41.0/42.0/0.5 ms\n", "stderr": ""}
+                return {"ok": True, "returncode": 0, "stdout": "active\nESTABLISHED\n", "stderr": ""}
+
+            with patch("core.tunnel_manager.discover_node_tunnels", return_value={"ok": True, "tunnels": []}), \
+                 patch("core.tunnel_manager.run_node_command", side_effect=fake_rebuild_run), \
+                 patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": True}):
+                ok_reb, err_reb, res_reb = tunnel_manager.execute_tunnel_action(
+                    {
+                        "action": "rebuild",
+                        "protocol": "esp_direct",
+                        "pair_id": pair_id,
+                        "iran": {"node_id": "primary", "id": 8},
+                        "kharej": {"node_id": "kh-1", "id": 8},
+                        "encap": "no",
+                        "direction": "reverse",
+                    },
+                    nodes_path_override=nodes_path, tunnels_path_override=tunnels_path, ssh_dir_override=ssh_dir,
+                )
+            self.assertTrue(ok_reb, err_reb)
+            self.assertEqual(res_reb["pair"]["direction"], "reverse")
+            saved = tunnel_manager.load_managed_tunnels(tunnels_path)[0]
+            self.assertEqual(saved["direction"], "reverse")
+            ir_inst = [c for nid, c in commands if nid == "primary" and "--action install" in c]
+            kh_inst = [c for nid, c in commands if nid == "kh-1" and "--action install" in c]
+            self.assertTrue(ir_inst and "--direction reverse" in ir_inst[0])
+            self.assertTrue(kh_inst and "--direction reverse" in kh_inst[0])
+
+        # 3. esp-tunnel.sh watchdog & CLI JSON list must expose direction accurately
+        repo = Path(__file__).resolve().parent.parent
+        esp_raw = (repo / "tunnels" / "ESP-Direct" / "esp-tunnel.sh").read_bytes()
+        self.assertNotIn(b"\r\n", esp_raw)
+        esp_txt = esp_raw.decode("utf-8")
+        wd_block = esp_txt.split("generate_watchdog()", 1)[1].split("write_systemd_units()", 1)[0]
+        self.assertIn('DIRECTION="${DIRECTION:-direct}"', wd_block)
+        list_block = esp_txt.split("cli_esp_list_json()", 1)[1].split("cli_esp_install()", 1)[0]
+        self.assertIn('"direction":"%s"', list_block)
+        self.assertIn("start_action", list_block)
+
+        # 4. Transient swanctl initiate nudge failure on reverse ESP deploy must stay non-fatal
+        def _fake_cmd_nudge_fail(nid, cmd, timeout=30.0, **kwargs):
+            if "swanctl --initiate" in cmd:
+                return {"ok": False, "returncode": 1, "stdout": "", "stderr": "initiate timed out"}
+            return {"ok": True, "returncode": 0, "stdout": "active\n0% packet loss\nrtt min/avg/max/mdev = 20.0/21.0/22.0/0.5 ms\n", "stderr": ""}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_path = os.path.join(tmpdir, "nodes.json")
+            tunnels_path = os.path.join(tmpdir, "tunnels.json")
+            ssh_dir = os.path.join(tmpdir, "ssh")
+            os.makedirs(ssh_dir, exist_ok=True)
+            ssh_nodes.save_nodes_store([
+                {"id": "primary", "label": "Iran", "host": "198.51.100.1", "port": 22, "username": "root", "is_primary": True, "profile": {"wan_ips": ["198.51.100.1"], "wan_iface": "eth0"}},
+                {"id": "kh-1", "label": "Kharej", "host": "203.0.113.2", "port": 22, "username": "root", "auth_mode": "password", "password": "pw", "is_primary": False, "profile": {"wan_ips": ["203.0.113.2"], "wan_iface": "ens3"}},
+            ], nodes_path)
+            ok_v, err_v, clean_dep = tunnel_manager.validate_create_tunnel_payload({
+                "protocol": "esp_direct", "iran_node_id": "primary", "kharej_node_id": "kh-1",
+                "tunnel_id": 11, "subnet_prefix": "10.87.11", "mtu": 1400, "encap": "no", "direction": "reverse",
+                "iran_public_ip": "198.51.100.1", "kharej_public_ip": "203.0.113.2",
+            })
+            self.assertTrue(ok_v, err_v)
+            with patch("core.tunnel_manager.run_node_command", side_effect=_fake_cmd_nudge_fail), \
+                 patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": True}):
+                ok_dep, err_dep, res_dep = tunnel_manager.deploy_tunnel_pair_sync(
+                    clean_dep,
+                    nodes_path_override=nodes_path, tunnels_path_override=tunnels_path, ssh_dir_override=ssh_dir,
+                )
+            self.assertTrue(ok_dep, err_dep)
+            self.assertEqual(res_dep["pair"]["direction"], "reverse")
+
 
 if __name__ == "__main__":
     unittest.main()

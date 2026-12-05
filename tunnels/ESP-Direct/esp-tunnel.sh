@@ -1213,6 +1213,7 @@ generate_watchdog() {
 TUNNEL_ID="${TUNNEL_ID}"
 TUN_IF="${TUN_IF}"
 ROLE="${ROLE}"
+DIRECTION="${DIRECTION:-direct}"
 UP_SCRIPT="${SCRIPTS_DIR}/${TUN_IF}-up.sh"
 STATE_DIR="${STATE_DIR}"
 FAIL_FILE="\${STATE_DIR}/\${TUN_IF}.fails"
@@ -2337,7 +2338,7 @@ cli_esp_ensure_prereqs() {
 }
 
 cli_esp_list_json() {
-    local ids=() tid up_f swan_f tun_if role lreal rreal ltun rtun mtu dmode emode iport lport rport st link_up
+    local ids=() tid up_f swan_f tun_if role dir_val lreal rreal ltun rtun mtu dmode emode iport lport rport st link_up
     mapfile -t ids < <(get_all_tunnel_ids)
     printf '['
     local first=1
@@ -2346,6 +2347,15 @@ cli_esp_list_json() {
         swan_f="${SWANCTL_DIR}/esp-tun-${tid}.conf"
         tun_if="esp${tid}"
         role=$(extract_up_var "ROLE" "$up_f")
+        dir_val=$(extract_up_var "DIRECTION" "$up_f")
+        if [ "$dir_val" != "direct" ] && [ "$dir_val" != "reverse" ] && [ -f "$swan_f" ]; then
+            local _sa
+            _sa=$(grep -E '^[[:space:]]*start_action[[:space:]]*=' "$swan_f" 2>/dev/null | head -1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r\n[:space:]')
+            if { [ "$role" = "iran" ] && [ "$_sa" = "none" ]; } || { [ "$role" = "kharej" ] && [ "$_sa" = "start" ]; }; then
+                dir_val="reverse"
+            fi
+        fi
+        [ "$dir_val" = "reverse" ] || dir_val="direct"
         lreal=$(extract_up_var "LOCAL_REAL" "$up_f")
         rreal=$(extract_up_var "REMOTE_REAL" "$up_f")
         ltun=$(extract_up_var "LOCAL_TUN" "$up_f")
@@ -2380,8 +2390,8 @@ cli_esp_list_json() {
         ip link show dev "$tun_if" 2>/dev/null | grep -q "UP" && link_up="true"
         [ $first -eq 0 ] && printf ','
         first=0
-        printf '{"id":%s,"protocol":"esp_direct","ifname":"%s","role":"%s","local_real":"%s","remote_real":"%s","local_tun":"%s","remote_tun":"%s","mtu":%s,"mode":"%s","encap":"%s","ike_port":%s,"local_port":%s,"remote_port":%s,"service":"esp-tunnel-%s.service","status":"%s","link_up":%s}' \
-            "$tid" "$(esp_json_escape "$tun_if")" "$(esp_json_escape "$role")" \
+        printf '{"id":%s,"protocol":"esp_direct","ifname":"%s","role":"%s","direction":"%s","local_real":"%s","remote_real":"%s","local_tun":"%s","remote_tun":"%s","mtu":%s,"mode":"%s","encap":"%s","ike_port":%s,"local_port":%s,"remote_port":%s,"service":"esp-tunnel-%s.service","status":"%s","link_up":%s}' \
+            "$tid" "$(esp_json_escape "$tun_if")" "$(esp_json_escape "$role")" "$(esp_json_escape "$dir_val")" \
             "$(esp_json_escape "$lreal")" "$(esp_json_escape "$rreal")" \
             "$(esp_json_escape "$ltun")" "$(esp_json_escape "$rtun")" \
             "${mtu:-1400}" "$(esp_json_escape "${dmode:-xforwarder}")" \

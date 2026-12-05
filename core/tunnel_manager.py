@@ -805,6 +805,19 @@ def deploy_tunnel_pair_sync(
         err_detail = _format_node_command_error(ir_res, "Iran installation failed")
         return False, f"Iran setup failed (Kharej rolled back cleanly): {err_detail}", {"rolled_back": True}
 
+    if proto == "esp_direct" and deploy_cfg.get("direction") == "reverse" and runner is None:
+        # Kharej's swanctl unit may load before Iran's passive listener is ready; nudge initiation once Iran is up.
+        _log("verify", "Triggering reverse IKEv2 initiation from Kharej to Iran...")
+        run_node_command(
+            kharej_id,
+            (
+                f"swanctl --list-sas --ike {shlex.quote(f'esp-tun-{tid}')} 2>/dev/null | grep -q INSTALLED "
+                f"|| swanctl --initiate --child {shlex.quote(f'esp-tun-{tid}-child')} --timeout 6 >/dev/null 2>&1 || true"
+            ),
+            timeout=12.0,
+            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+        )
+
     pair_id = f"{proto}:{iran_id}:{tid}->{kharej_id}:{tid}"
     record = {
         "pair_id": pair_id,
@@ -929,6 +942,7 @@ def start_create_tunnel_job(raw_payload: Dict[str, Any]) -> Tuple[bool, str, Dic
         try:
             ok_dep, dep_err, dep_res = deploy_tunnel_pair_sync(clean, job_id=job_id)
             if ok_dep:
+                invalidate_tunnel_discovery_cache()
                 diag_res = dep_res.get("diagnostics") if isinstance(dep_res, dict) else None
                 final_log = (
                     "Tunnel pair deployed with verification warnings"
@@ -1189,7 +1203,11 @@ def _read_endpoint_rebuild_metadata(
         "'race':c.get('RACE_DATA') or c.get('RACE',''),'race_small':c.get('RACE_SMALL',''),"
         "'stream_ttl':c.get('STREAM_TTL',''),'obfs':c.get('OBFS',''),'ecmp_guard':c.get('ECMP_GUARD',''),"
         "'rotate_bytes':c.get('ROTATE_BYTES',''),'rotate_pkts':c.get('ROTATE_PKTS',''),'rotate_ms':c.get('ROTATE_MS',''),"
-        "'local_spoof':c.get('LOCAL_SPOOF',''),'remote_spoof':c.get('REMOTE_SPOOF','')}\n"
+        "'local_spoof':c.get('LOCAL_SPOOF',''),'remote_spoof':c.get('REMOTE_SPOOF',''),'direction':c.get('DIRECTION','')}\n"
+        " if not d.get('direction'):\n"
+        "  m=c.get('MODE','').lower(); lt=d.get('local_tun','').split('/')[0]\n"
+        "  if (m=='server' and lt.endswith('.1')) or (m=='client' and lt.endswith('.2')): d['direction']='reverse'\n"
+        "  elif m in ('server','client'): d['direction']='direct'\n"
         "elif proto=='backhaul':\n"
         " c=kv(f'/etc/backhaul/bh-{tid}.env')\n"
         " d={'local_real':c.get('LOCAL_REAL',''),'remote_real':c.get('REMOTE_REAL',''),'wan_iface':c.get('IF_WAN',''),"
@@ -1202,6 +1220,7 @@ def _read_endpoint_rebuild_metadata(
         " d={'local_real':v.get('LOCAL_REAL',''),'remote_real':v.get('REMOTE_REAL',''),'wan_iface':v.get('IF_WAN',''),"
         "'local_tun':v.get('LOCAL_TUN',''),'remote_tun':v.get('REMOTE_TUN',''),'mtu':v.get('TUN_MTU',''),"
         "'port':v.get('IKE_PORT') or v.get('FOU_PORT',''),'mode':v.get('DSR_MODE',''),'encap':v.get('ENCAP_MODE',''),"
+        "'direction':v.get('DIRECTION',''),"
         "'local_port':v.get('LOCAL_PORT',''),'remote_port':v.get('REMOTE_PORT',''),'gre_key':v.get('GRE_KEY',''),"
         "'local_spoof':v.get('LOCAL_SPOOF',''),'remote_spoof':v.get('REMOTE_SPOOF','')}\n"
         " if proto=='esp_direct':\n"
@@ -1216,6 +1235,11 @@ def _read_endpoint_rebuild_metadata(
         "   if not d.get('encap'):\n"
         "    me=re.search(r'^\\s*encap\\s*=\\s*(yes|no)\\b',st,re.M)\n"
         "    if me: d['encap']=me.group(1)\n"
+        "   if not d.get('direction'):\n"
+        "    msa=re.search(r'^\\s*start_action\\s*=\\s*(start|none)\\b',st,re.M)\n"
+        "    if msa:\n"
+        "     sa=msa.group(1).lower(); rv=(v.get('ROLE','') or ('kharej' if d.get('local_tun','').split('/')[0].endswith('.2') else 'iran')).lower()\n"
+        "     d['direction']='reverse' if ((rv=='iran' and sa=='none') or (rv=='kharej' and sa=='start')) else 'direct'\n"
         "   if not d.get('local_port'):\n"
         "    mlp=re.search(r'^\\s*local_port\\s*=\\s*(\\d+)\\b',st,re.M)\n"
         "    if mlp: d['local_port']=mlp.group(1)\n"
@@ -1516,7 +1540,22 @@ def _parse_tunnel_action_spec(payload: Any) -> Tuple[bool, str, Dict[str, Any]]:
             if isinstance(ev, bool) or str(ev).strip().lower() not in ("yes", "no"):
                 return False, "Rebuild encap override must be 'yes' or 'no'", {}
             overrides["encap"] = str(ev).strip().lower()
-        for ik in ("mtu", "port", "local_port", "remote_port", "streams", "race", "race_small", "stream_ttl"):
+        if payload.get("direction") not in (None, ""):
+            dv = payload.get("direction")
+            if isinstance(dv, bool) or str(dv).strip().lower() not in ("direct", "reverse"):
+                return False, "Rebuild direction override must be 'direct' or 'reverse'", {}
+            overrides["direction"] = str(dv).strip().lower()
+        if payload.get("encapsulation") not in (None, ""):
+            ev_bh = payload.get("encapsulation")
+            if isinstance(ev_bh, bool) or str(ev_bh).strip().lower() not in ("ipx", "tcp"):
+                return False, "Rebuild encapsulation override must be 'ipx' or 'tcp'", {}
+            overrides["encapsulation"] = str(ev_bh).strip().lower()
+        if payload.get("ipx_profile") not in (None, ""):
+            ip_bh = payload.get("ipx_profile")
+            if isinstance(ip_bh, bool) or str(ip_bh).strip().lower() not in ("udp", "tcp", "icmp", "ipip", "gre", "bip"):
+                return False, "Rebuild ipx_profile override must be udp, tcp, icmp, ipip, gre, or bip", {}
+            overrides["ipx_profile"] = str(ip_bh).strip().lower()
+        for ik in ("mtu", "port", "local_port", "remote_port", "port_span", "streams", "race", "race_small", "stream_ttl"):
             if payload.get(ik) not in (None, ""):
                 if isinstance(payload.get(ik), bool):
                     return False, f"Rebuild {ik} override must be an integer", {}
@@ -2171,6 +2210,7 @@ def start_tunnel_action_job(
                 runner=runner,
             )
             if ok_act:
+                invalidate_tunnel_discovery_cache()
                 _update_job(job_id, status="succeeded", step="done", result=act_res, log=f"Action '{spec['action']}' completed")
             else:
                 _update_job(job_id, status="failed", step="failed", error=err_act, result=act_res, log=f"ERROR: {err_act}")

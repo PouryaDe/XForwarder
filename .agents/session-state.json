@@ -1,14 +1,14 @@
 {
-  "last_updated": "2026-12-04T10:14:00+03:30",
-  "active_task": "Tunnel Configuration & Specs Inspector Modal Across Canvas & Cards (v1.17.7)",
+  "last_updated": "2026-12-06T00:30:00+03:30",
+  "active_task": "ESP-Reverse Rebuild Fix & Kernel TCP Memory Pressure Tuning (v1.20.2)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Enriched core/tunnel_discovery.py with if_wan, if_id, gre_key, tcptun-up fallback spoof extraction, and directional unpaired-Kharej spoof normalization without leaking secrets",
-    "Added shared buildTunnelSpecModel and stripSecretFields in web/js/modules/tunnels_canvas.js feeding Canvas node quick-spec button (.n8n-node-spec-btn) and enriched Inspector chips",
-    "Added secret-free #tunnelDetailsModal, Card view Details button, key-resilient resolveDetailsTarget() tracking, dual-theme/RTL CSS, and full EN/FA i18n parity",
-    "Added unit & edge-case tests in tests/test_tunnels_and_nodes.py, synchronized SemVer v1.17.7, updated .agents/AGENTS.md, and verified via verify-all.py"
+    "Fixed ESP-Direct reverse rebuild overrides, endpoint metadata fallback, watchdog DIRECTION embedding, Kharej reverse initiation, and discovery cache invalidation",
+    "Added RAM-scaled net.ipv4.tcp_mem (25%/37.5%/50% of 4KB RAM pages with <256MB guard) and net.ipv4.tcp_orphan_retries = 2 in core/kernel_tuner.py",
+    "Synchronized SemVer v1.20.2, updated AGENTS.md, .agents/AGENTS.md, .agents/rules/03-networking-and-kernel.md, and Experience 037",
+    "Added edge-case unit tests in tests/test_kernel_tuner.py and tests/test_tunnels_and_nodes.py"
   ],
   "next_steps": [],
-  "notes": "Verified via .agents/scripts/verify-all.py and updated graphify-out."
+  "notes": "Verified live on 79.175.189.52, 206.71.158.29, and 206.71.158.26; verified locally via verify-all.py."
 }

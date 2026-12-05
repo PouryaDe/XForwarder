@@ -1522,7 +1522,7 @@ export function openRebuildTunnelModal(idx) {
     const rebDirEl = document.getElementById("rebDirectionGroup");
     if (rebDirEl) rebDirEl.style.display = (isEsp || isTcp || isUdpRot || isBh) ? "block" : "none";
     const rebDirSel = document.getElementById("rebDirection");
-    if (rebDirSel) rebDirSel.value = (tun.direction || ir?.direction || "direct").toLowerCase();
+    if (rebDirSel) rebDirSel.value = (tun.direction || ir?.direction || kh?.direction || "direct").toLowerCase();
 
     document.getElementById("rebFormPane").style.display = "block";
     document.getElementById("rebProgressPane").style.display = "none";

@@ -83,6 +83,9 @@ class TestKernelTuner(unittest.TestCase):
         self.assertEqual(p_high["tier"], "tier4_high")
         self.assertEqual(p_high["conntrack_max"], 1048576)
         self.assertEqual(p_high["min_free_kbytes"], 131072)
+        self.assertGreaterEqual(p_high["tcp_mem_low"], 500000)
+        self.assertGreater(p_high["tcp_mem_pressure"], p_high["tcp_mem_low"])
+        self.assertGreater(p_high["tcp_mem_max"], p_high["tcp_mem_pressure"])
 
     def test_detect_conflicts_and_clean_reset_flow(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -599,6 +602,8 @@ class TestKernelTuner(unittest.TestCase):
             with open(xfw_sysctl, "r", encoding="utf-8") as f:
                 xfw_txt = f.read()
             self.assertIn("net.core.rps_sock_flow_entries = 32768", xfw_txt)
+            self.assertIn("net.ipv4.tcp_mem =", xfw_txt)
+            self.assertIn("net.ipv4.tcp_orphan_retries = 2", xfw_txt)
             # Half-Spoof `tx-checksumming: off` must skip `tso on` while still running `gro off` and `gso on`
             self.assertIn(["-K", "ens3", "gro", "off"], ethtool_calls)
             self.assertIn(["-K", "ens3", "gso", "on"], ethtool_calls)
@@ -626,6 +631,50 @@ class TestKernelTuner(unittest.TestCase):
             self.assertTrue(firewall.ensure_fq_qdisc("ens3", flow_limit=1000))
         self.assertEqual(len(tc_calls), 1)
         self.assertIn("show", tc_calls[0])
+
+    def test_tcp_mem_edge_cases_and_conflict_detection(self):
+        """Verifies <256MB tcp_mem bounds, invalid input fallbacks, and tcp_mem conflict detection."""
+        p_tiny = compute_tuning_profile(128, 1)
+        self.assertEqual(p_tiny["tcp_mem_low"], 8192)
+        self.assertEqual(p_tiny["tcp_mem_pressure"], 12288)
+        self.assertEqual(p_tiny["tcp_mem_max"], 16384)
+        self.assertLess(p_tiny["tcp_mem_low"], p_tiny["tcp_mem_pressure"])
+        self.assertLess(p_tiny["tcp_mem_pressure"], p_tiny["tcp_mem_max"])
+
+        p_7900 = compute_tuning_profile(7900, 8)
+        self.assertEqual((p_7900["tcp_mem_low"], p_7900["tcp_mem_pressure"], p_7900["tcp_mem_max"]), (505600, 758400, 1011200))
+
+        for bad_mem, bad_cores in [(None, None), (False, True), (-128, 0), ("invalid", "bad")]:
+            p_fb = compute_tuning_profile(bad_mem, bad_cores)
+            self.assertEqual(p_fb["mem_mb"], 1024)
+            self.assertEqual(p_fb["cpu_cores"], 1)
+            self.assertLess(p_fb["tcp_mem_low"], p_fb["tcp_mem_pressure"])
+            self.assertLess(p_fb["tcp_mem_pressure"], p_fb["tcp_mem_max"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            meminfo, proc_sys = _seed_fake_proc(tmp, mem_kb=2048000, rp_all="0", rp_def="0")
+            etc_dir = os.path.join(tmp, "etc")
+            sysctl_d = os.path.join(etc_dir, "sysctl.d")
+            os.makedirs(sysctl_d, exist_ok=True)
+            legacy_mem = os.path.join(sysctl_d, "99-legacy-tcp-mem.conf")
+            with open(legacy_mem, "w", encoding="utf-8") as f:
+                f.write("net.ipv4.tcp_mem = 93129 124172 186258\nnet.ipv4.tcp_orphan_retries = 0\n")
+            st = get_kernel_tuning_status(
+                meminfo_path=meminfo,
+                proc_sys_root=proc_sys,
+                sysctl_conf_path=os.path.join(etc_dir, "sysctl.conf"),
+                sysctl_d_dir=sysctl_d,
+                xfw_sysctl_path=os.path.join(sysctl_d, "99-xforwarder.conf"),
+                dsr_sysctl_path=os.path.join(sysctl_d, "98-xforwarder-dsr.conf"),
+                modules_path=os.path.join(etc_dir, "modules"),
+                limits_conf_path=os.path.join(etc_dir, "security", "limits.conf"),
+            )
+            joined = " ".join(
+                (c.get("message", "") if isinstance(c, dict) else str(c))
+                for c in (st.get("conflicts") or [])
+            )
+            self.assertIn("99-legacy-tcp-mem.conf", joined)
+            self.assertIn("net.ipv4.tcp_mem", joined)
 
 
 if __name__ == "__main__":

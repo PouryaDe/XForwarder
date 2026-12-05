@@ -40,3 +40,4 @@ Records of architectural decisions, critical invariants, and lessons learned dur
 | `034` | [Tunnel Half-Spoof White-IP Support and TCP-TUN ECMP-RTT Guard](034-tunnel-half-spoof-white-ip-support-and-tcp-tun-ecmp-rtt-guard.md) | `Networking & Security` | 2026-12-04 |
 | `035` | [ESP Pmap IP Scoping and TCP-TUN RX Watchdog](035-esp-pmap-ip-scoping-and-tcp-tun-rx-watchdog.md) | `Networking` | 2026-12-04 |
 | `036` | [Backhaul TUN IPX Zero-Alloc Optimization and DPI Kernel RST Guard](036-backhaul-tun-ipx-zero-alloc-optimization-and-dpi-kernel-rst-guard.md) | `networking` | 2026-12-05 |
+| `037` | [Kernel TCP Memory Pressure Tuning and ESP Reverse Rebuild](037-kernel-tcp-memory-pressure-tuning-and-esp-reverse-rebuild.md) | `Networking` | 2026-12-05 |

@@ -61,6 +61,8 @@ _MANAGED_CONFLICT_KEYS = (
     "net.core.wmem_max",
     "net.ipv4.tcp_rmem",
     "net.ipv4.tcp_wmem",
+    "net.ipv4.tcp_mem",
+    "net.ipv4.tcp_orphan_retries",
     "net.ipv4.tcp_mtu_probing",
     "net.core.rps_sock_flow_entries",
     "vm.min_free_kbytes",
@@ -115,9 +117,30 @@ def detect_system_capacity(meminfo_path: str = "/proc/meminfo") -> Tuple[int, in
 
 def compute_tuning_profile(mem_mb: int, cpu_cores: int) -> Dict[str, Any]:
     """
-    Computes adaptive kernel tuning parameters scaled by host RAM tier.
-    Prevents 8GB defaults (32-64MB buffers, 1M conntrack, 128MB min_free_kbytes) from causing OOM on 1GB VPSes.
+    Computes adaptive kernel tuning parameters scaled by host RAM tier,
+    including proportional global `tcp_mem` pressure bounds to prevent
+    high-concurrency relay nodes from hitting kernel TCP memory pressure.
     """
+    if isinstance(mem_mb, bool):
+        mem_mb = 1024
+    else:
+        try:
+            mem_mb = int(mem_mb)
+        except (TypeError, ValueError):
+            mem_mb = 1024
+    if mem_mb <= 0:
+        mem_mb = 1024
+    mem_mb = max(128, mem_mb)
+
+    if isinstance(cpu_cores, bool):
+        cpu_cores = 1
+    else:
+        try:
+            cpu_cores = int(cpu_cores)
+        except (TypeError, ValueError):
+            cpu_cores = 1
+    cpu_cores = max(1, cpu_cores)
+
     if mem_mb < 1000:
         tier = "tier1_low"
         tier_label = "Small VPS (<1 GB RAM)"
@@ -163,6 +186,12 @@ def compute_tuning_profile(mem_mb: int, cpu_cores: int) -> Dict[str, Any]:
         tw_buckets = 1000000
         min_free_kbytes = 131072  # 128 MB
 
+    # Scale global tcp_mem to 25%/37.5%/50% of 4KB RAM pages (without inflating <256MB hosts past 50% RAM).
+    total_pages = mem_mb * 256
+    tcp_mem_low = max(4096, int(total_pages * 0.25))
+    tcp_mem_pressure = max(tcp_mem_low + 4096, int(total_pages * 0.375))
+    tcp_mem_max = max(tcp_mem_pressure + 4096, int(total_pages * 0.50))
+
     return {
         "mem_mb": mem_mb,
         "cpu_cores": cpu_cores,
@@ -173,6 +202,9 @@ def compute_tuning_profile(mem_mb: int, cpu_cores: int) -> Dict[str, Any]:
         "wmem_def": rmem_def,
         "rmem_max": rmem_max,
         "wmem_max": rmem_max,
+        "tcp_mem_low": tcp_mem_low,
+        "tcp_mem_pressure": tcp_mem_pressure,
+        "tcp_mem_max": tcp_mem_max,
         "conntrack_max": conntrack_max,
         "conntrack_buckets": conntrack_max // 4,
         "somaxconn": somaxconn,
@@ -608,10 +640,13 @@ def _render_xforwarder_sysctl(
         f"net.ipv4.tcp_max_syn_backlog = {profile['syn_backlog']}",
         f"net.ipv4.tcp_max_tw_buckets = {profile['tw_buckets']}",
         "net.ipv4.tcp_max_orphans = 262144",
+        # Reap FIN-WAIT-1 orphans quickly and raise tcp_mem ceilings to prevent snd_wnd/rcv_ssthresh stalls.
+        "net.ipv4.tcp_orphan_retries = 2",
         f"net.core.rmem_default = {profile['rmem_def']}",
         f"net.core.wmem_default = {profile['wmem_def']}",
         f"net.core.rmem_max = {profile['rmem_max']}",
         f"net.core.wmem_max = {profile['wmem_max']}",
+        f"net.ipv4.tcp_mem = {profile['tcp_mem_low']} {profile['tcp_mem_pressure']} {profile['tcp_mem_max']}",
         f"net.ipv4.tcp_rmem = 4096 {profile['rmem_def']} {profile['rmem_max']}",
         f"net.ipv4.tcp_wmem = 4096 {profile['wmem_def']} {profile['wmem_max']}",
         "net.ipv4.udp_rmem_min = 16384",
