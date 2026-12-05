@@ -2242,7 +2242,7 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertNotIn("--ip ", unit_txt)
             self.assertIn(f"--ports-file {ports_file}", unit_txt)
             self.assertIn(f"--mark {DSR_CT_SYNC_MARK}", unit_txt)
-            self.assertIn("--idle-sec 600", unit_txt)
+            self.assertIn("--idle-sec 180", unit_txt)
             self.assertIn("MemoryMax=128M", unit_txt)
             self.assertIn("CPUQuota=15%", unit_txt)
 
@@ -2304,11 +2304,11 @@ class TestNFTablesDSRMethods(unittest.TestCase):
                 self.assertEqual(f.read(), "198.51.100.25 443\n198.51.100.26 9111\n")
             self.assertTrue(any(c[:2] == ["/bin/systemctl", "restart"] for c in cmds))
 
-            # Migration normalization guarantees opt-in False default & bounded 600s idle timeout
+            # Migration normalization guarantees opt-in False default & bounded 180s idle timeout
             from core.config_manager import migrate_and_normalize_config
             migrated, _ = migrate_and_normalize_config({})
             self.assertFalse(migrated["dsr_ct_sync_enabled"])
-            self.assertEqual(migrated["dsr_ct_sync_idle_seconds"], 600)
+            self.assertEqual(migrated["dsr_ct_sync_idle_seconds"], 180)
 
             # Live telemetry snapshot reader validates freshness & fields for Active Sockets toggle
             import time
@@ -2320,8 +2320,10 @@ class TestNFTablesDSRMethods(unittest.TestCase):
                 "synced_on_fin": 1439,
                 "synced_on_idle": 0,
                 "active_slots": 21492,
+                "dropped_full": 3,
+                "rx_drops": 1,
                 "tx_err": 0,
-                "idle_sec": 600,
+                "idle_sec": 180,
                 "ts": int(time.time()),
             }
             with open(stats_p, "w", encoding="utf-8") as f:
@@ -2332,7 +2334,9 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertEqual(fresh["synced_on_rst"], 22306)
             self.assertEqual(fresh["synced_on_fin"], 1439)
             self.assertEqual(fresh["active_slots"], 21492)
-            self.assertEqual(fresh["idle_sec"], 600)
+            self.assertEqual(fresh["dropped_full"], 3)
+            self.assertEqual(fresh["rx_drops"], 1)
+            self.assertEqual(fresh["idle_sec"], 180)
 
             stale_payload = dict(fresh_payload, ts=int(time.time()) - 120)
             with open(stats_p, "w", encoding="utf-8") as f:
@@ -2340,6 +2344,16 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             stale = _read_dsr_ct_sync_stats(stats_p)
             self.assertFalse(stale["active"])
             self.assertIn("dsr_ct_sync", get_system_stats())
+
+            # Verify TPACKET_V3 ring, activity/ack_seq tracking, and drop counters in C source
+            c_src_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "core", "dsr_ct_sync.c")
+            with open(c_src_path, "r", encoding="utf-8") as cf:
+                c_src = cf.read()
+            self.assertIn("TPACKET_V3", c_src)
+            self.assertIn("PACKET_RX_RING", c_src)
+            self.assertIn("cli_ack", c_src)
+            self.assertIn("stat_dropped_full", c_src)
+            self.assertIn("stat_rx_drops", c_src)
 
 
 if __name__ == "__main__":

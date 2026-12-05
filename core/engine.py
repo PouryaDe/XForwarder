@@ -1680,9 +1680,9 @@ class XForwarderEngine:
                 "lb_active": lb_active_sig
             })
         try:
-            fp_idle = int(self.config.get("dsr_ct_sync_idle_seconds", 600) or 600)
+            fp_idle = int(self.config.get("dsr_ct_sync_idle_seconds", 180) or 180)
         except (ValueError, TypeError):
-            fp_idle = 600
+            fp_idle = 180
         return json.dumps({
             "web_port": int((self.config.get("web") or {}).get("port", 8090) or 8090),
             "wan_interface": str(self.config.get("wan_interface") or "auto"),
@@ -2301,10 +2301,10 @@ class XForwarderEngine:
 
         dsr_ct_sync_enabled = bool(self.config.get("dsr_ct_sync_enabled", False))
         try:
-            raw_idle_sync = self.config.get("dsr_ct_sync_idle_seconds", 600)
-            dsr_ct_sync_idle = max(60, min(86400, int(600 if isinstance(raw_idle_sync, bool) else (raw_idle_sync or 600))))
+            raw_idle_sync = self.config.get("dsr_ct_sync_idle_seconds", 180)
+            dsr_ct_sync_idle = max(60, min(86400, int(180 if isinstance(raw_idle_sync, bool) else (raw_idle_sync or 180))))
         except (ValueError, TypeError):
-            dsr_ct_sync_idle = 600
+            dsr_ct_sync_idle = 180
 
         if dsr_ct_sync_enabled and dsr_synack_bindings:
             nft_raw_output_rules.append(f"        meta mark {DSR_CT_SYNC_MARK} notrack")

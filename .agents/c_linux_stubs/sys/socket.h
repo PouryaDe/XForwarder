@@ -10,6 +10,7 @@
 #define SOCK_DGRAM 2
 #define SOCK_RAW 3
 #define SOL_SOCKET 1
+#define SOL_PACKET 263
 #define SO_REUSEADDR 2
 #define SO_ERROR 4
 #define SO_SNDBUF 7

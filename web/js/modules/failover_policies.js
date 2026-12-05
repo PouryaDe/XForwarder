@@ -36,7 +36,7 @@ let _globalConfigCache = {
     switch_confirm_seconds: 120,
     hysteresis_percent: 20,
     dsr_ct_sync_enabled: false,
-    dsr_ct_sync_idle_seconds: 600
+    dsr_ct_sync_idle_seconds: 180
 };
 
 export function setGlobalFailoverConfigCache(cfg) {
@@ -53,7 +53,7 @@ export function setGlobalFailoverConfigCache(cfg) {
         switch_confirm_seconds: cfg.switch_confirm_seconds ?? 120,
         hysteresis_percent: cfg.hysteresis_percent ?? 20,
         dsr_ct_sync_enabled: Boolean(cfg.dsr_ct_sync_enabled === true),
-        dsr_ct_sync_idle_seconds: cfg.dsr_ct_sync_idle_seconds ?? 600
+        dsr_ct_sync_idle_seconds: cfg.dsr_ct_sync_idle_seconds ?? 180
     };
 }
 
@@ -497,8 +497,8 @@ export function initGlobalFailoverSettings(fetchStatusCb) {
             const { params } = readPolicyParamsFromContainer(paramsBox, pol, "gfp");
             const mergedParams = { ..._globalConfigCache.default_failover_params, ...params };
             const dsrSyncChecked = Boolean(document.getElementById("globalDsrCtSyncEnabled")?.checked);
-            const rawIdleVal = parseInt(document.getElementById("globalDsrCtSyncIdleSec")?.value || "600", 10);
-            const safeIdleVal = Number.isFinite(rawIdleVal) ? Math.max(60, Math.min(86400, rawIdleVal)) : 600;
+            const rawIdleVal = parseInt(document.getElementById("globalDsrCtSyncIdleSec")?.value || "180", 10);
+            const safeIdleVal = Number.isFinite(rawIdleVal) ? Math.max(60, Math.min(86400, rawIdleVal)) : 180;
             const payload = {
                 default_failover_policy: pol,
                 default_failover_params: mergedParams,

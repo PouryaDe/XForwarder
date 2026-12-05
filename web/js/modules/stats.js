@@ -302,8 +302,10 @@ export function renderSystemStats(sys) {
         const finNum = Number(dsrSync.synced_on_fin) || 0;
         const idleNum = Number(dsrSync.synced_on_idle) || 0;
         const activeSlotsNum = Number(dsrSync.active_slots) || 0;
+        const droppedFullNum = Number(dsrSync.dropped_full) || 0;
+        const rxDropsNum = Number(dsrSync.rx_drops) || 0;
         const txErrNum = Number(dsrSync.tx_err) || 0;
-        const idleSecNum = Number(dsrSync.idle_sec) || 600;
+        const idleSecNum = Number(dsrSync.idle_sec) || 180;
 
         const defaultView = document.getElementById("ovSocketsDefaultView");
         const dsrView = document.getElementById("ovSocketsDsrView");
@@ -375,7 +377,7 @@ export function renderSystemStats(sys) {
 
         if (connsPill) {
             connsPill.title = _socketsModeDsrSync
-                ? `tracked_synack=${trackedNum} | synced_on_rst=${rstNum} | synced_on_fin=${finNum} | synced_on_idle=${idleNum} | active_slots=${activeSlotsNum} | tx_err=${txErrNum} (idle=${idleSecNum}s)`
+                ? `tracked_synack=${trackedNum} | synced_on_rst=${rstNum} | synced_on_fin=${finNum} | synced_on_idle=${idleNum} | active_slots=${activeSlotsNum} | dropped_full=${droppedFullNum} | rx_drops=${rxDropsNum} | tx_err=${txErrNum} (idle=${idleSecNum}s)`
                 : `Active Sockets: ${tcp} TCP connections, ${udp} UDP connections (Click card to view DSR Conntrack Sync stats)`;
             if (!connsPill._hasToggle) {
                 connsPill._hasToggle = true;

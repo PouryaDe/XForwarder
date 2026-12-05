@@ -148,8 +148,10 @@ def _read_dsr_ct_sync_stats(stats_path: str = DSR_CT_SYNC_STATS_PATH) -> Dict[st
         "synced_on_fin": 0,
         "synced_on_idle": 0,
         "active_slots": 0,
+        "dropped_full": 0,
+        "rx_drops": 0,
         "tx_err": 0,
-        "idle_sec": 600,
+        "idle_sec": 180,
         "ts": 0,
     }
     try:
@@ -168,8 +170,10 @@ def _read_dsr_ct_sync_stats(stats_path: str = DSR_CT_SYNC_STATS_PATH) -> Dict[st
             "synced_on_fin": max(0, int(raw.get("synced_on_fin", 0) or 0)),
             "synced_on_idle": max(0, int(raw.get("synced_on_idle", 0) or 0)),
             "active_slots": max(0, int(raw.get("active_slots", 0) or 0)),
+            "dropped_full": max(0, int(raw.get("dropped_full", 0) or 0)),
+            "rx_drops": max(0, int(raw.get("rx_drops", 0) or 0)),
             "tx_err": max(0, int(raw.get("tx_err", 0) or 0)),
-            "idle_sec": max(60, int(raw.get("idle_sec", 600) or 600)),
+            "idle_sec": max(60, int(raw.get("idle_sec", 180) or 180)),
             "ts": ts,
         })
     except Exception:

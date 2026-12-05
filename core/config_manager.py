@@ -433,7 +433,7 @@ def migrate_and_normalize_config(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], b
         "fast_liveness_interval_seconds": 15,
         "max_primary_latency_ms": 150,
         "dsr_ct_sync_enabled": False,
-        "dsr_ct_sync_idle_seconds": 600,
+        "dsr_ct_sync_idle_seconds": 180,
         "default_failover_policy": "balanced",
         "default_failover_params": dict(DEFAULT_FAILOVER_PARAMS)
     }
@@ -627,7 +627,7 @@ def migrate_and_normalize_config(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], b
         modified = True
 
     try:
-        raw_idle = cfg.get("dsr_ct_sync_idle_seconds", 600)
+        raw_idle = cfg.get("dsr_ct_sync_idle_seconds", 180)
         if isinstance(raw_idle, bool):
             raise ValueError("bool not allowed")
         val = max(60, min(int(raw_idle), 86400))
@@ -635,7 +635,7 @@ def migrate_and_normalize_config(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], b
             cfg["dsr_ct_sync_idle_seconds"] = val
             modified = True
     except (ValueError, TypeError):
-        cfg["dsr_ct_sync_idle_seconds"] = 600
+        cfg["dsr_ct_sync_idle_seconds"] = 180
         modified = True
 
     g_pol, g_params_norm = normalize_failover_policy_and_params(
@@ -1995,7 +1995,7 @@ def export_config_data(cfg: Optional[dict] = None) -> dict:
         "fast_liveness_interval_seconds": cfg.get("fast_liveness_interval_seconds", 15),
         "max_primary_latency_ms": cfg.get("max_primary_latency_ms", 150),
         "dsr_ct_sync_enabled": bool(cfg.get("dsr_ct_sync_enabled", False)),
-        "dsr_ct_sync_idle_seconds": cfg.get("dsr_ct_sync_idle_seconds", 600),
+        "dsr_ct_sync_idle_seconds": cfg.get("dsr_ct_sync_idle_seconds", 180),
         "default_failover_policy": cfg.get("default_failover_policy", "balanced"),
         "default_failover_params": cfg.get("default_failover_params", dict(DEFAULT_FAILOVER_PARAMS)),
         "rules": cfg.get("rules", [])

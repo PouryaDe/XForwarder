@@ -1,18 +1,19 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <linux/filter.h>
 #include <linux/if_ether.h>
 #include <linux/if_packet.h>
 #include <net/if.h>
 #include <netinet/ip.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -21,11 +22,14 @@
 #define MAX_PROBE 256u
 #define MAX_RST_PER_TICK 5000u
 
-#define RX_BATCH 256
+#define RING_BLOCK_SIZE 65536u
+#define RING_FRAME_SIZE 2048u
+#define RING_BLOCK_NR 64u
+#define RING_RETIRE_MS 20u
 #define TX_BATCH_MAX 512
 
 #define FIN_GRACE_SEC 4u
-#define DEFAULT_IDLE_MAX_SEC 600u
+#define DEFAULT_IDLE_MAX_SEC 180u
 #define STATS_INTERVAL_SEC 30u
 #define STATS_FILE_INTERVAL_SEC 5u
 #define DEFAULT_STATS_PATH "/run/xforwarder/dsr_ct_sync_stats.json"
@@ -66,6 +70,8 @@ static uint64_t stat_tracked_synack = 0;
 static uint64_t stat_synced_rst = 0;
 static uint64_t stat_synced_fin = 0;
 static uint64_t stat_synced_idle = 0;
+static uint64_t stat_dropped_full = 0;
+static uint64_t stat_rx_drops = 0;
 static uint64_t stat_tx_errors = 0;
 
 static void write_stats_json(const char *stats_path) {
@@ -78,13 +84,16 @@ static void write_stats_json(const char *stats_path) {
     fprintf(
         fp,
         "{\"tracked_synack\":%llu,\"synced_on_rst\":%llu,\"synced_on_fin\":%llu,"
-        "\"synced_on_idle\":%llu,\"active_slots\":%u,\"tx_err\":%llu,"
-        "\"idle_sec\":%u,\"table_size\":%u,\"pid\":%ld,\"ts\":%lld}\n",
+        "\"synced_on_idle\":%llu,\"active_slots\":%u,\"dropped_full\":%llu,"
+        "\"rx_drops\":%llu,\"tx_err\":%llu,\"idle_sec\":%u,"
+        "\"table_size\":%u,\"pid\":%ld,\"ts\":%lld}\n",
         (unsigned long long)stat_tracked_synack,
         (unsigned long long)stat_synced_rst,
         (unsigned long long)stat_synced_fin,
         (unsigned long long)stat_synced_idle,
         active_slots,
+        (unsigned long long)stat_dropped_full,
+        (unsigned long long)stat_rx_drops,
         (unsigned long long)stat_tx_errors,
         idle_max_sec,
         table_size,
@@ -265,7 +274,10 @@ static void table_upsert(
         uint32_t cur = (idx + step) & table_mask;
         struct flow_slot *s = &table[cur];
         if (s->state == SLOT_EMPTY) {
-            if (active_slots >= max_active_slots) return;
+            if (active_slots >= max_active_slots) {
+                stat_dropped_full++;
+                return;
+            }
             s->peer_ip = peer_ip;
             s->local_ip = local_ip;
             s->peer_port = peer_port;
@@ -278,14 +290,17 @@ static void table_upsert(
             return;
         }
         if (s->peer_ip == peer_ip && s->peer_port == peer_port && s->local_port == local_port) {
+            if (s->reply_seq != reply_seq) {
+                stat_tracked_synack++;
+            }
             s->local_ip = local_ip;
             s->reply_seq = reply_seq;
             s->last_ts = now;
             s->state = SLOT_ACTIVE;
-            stat_tracked_synack++;
             return;
         }
     }
+    stat_dropped_full++;
 }
 
 static int32_t table_find(uint32_t peer_ip, uint16_t peer_port, uint16_t local_port) {
@@ -404,7 +419,7 @@ static void process_packet(const uint8_t *buf, ssize_t len, uint8_t pkttype, uin
         uint32_t reply_seq = ntohl(tcp->seq) + 1u;
         table_upsert(ip->daddr, expected_lip, pport, lport, reply_seq, now);
     } else {
-        if ((flags & 0x05u) == 0) return;
+        if ((flags & 0x15u) == 0) return;
         uint16_t lport = ntohs(tcp->dest);
         uint32_t expected_lip = port_local_ip[lport];
         if (expected_lip == 0 || ip->daddr != expected_lip) return;
@@ -416,12 +431,19 @@ static void process_packet(const uint8_t *buf, ssize_t len, uint8_t pkttype, uin
             table_remove_at((uint32_t)pos);
             return;
         }
+        if (flags & 0x10u) {
+            uint32_t cli_ack = ntohl(tcp->ack_seq);
+            if ((int32_t)(cli_ack - s->reply_seq) > 0) {
+                s->reply_seq = cli_ack;
+            }
+        }
         if (flags & 0x04u) {
-            emit_sync_rst(expected_lip, s->peer_ip, s->peer_port, s->local_port, s->reply_seq);
             table_remove_at((uint32_t)pos);
             stat_synced_rst++;
         } else if ((flags & 0x01u) && s->state == SLOT_ACTIVE) {
             s->state = SLOT_CLOSING;
+            s->last_ts = now;
+        } else if ((flags & 0x10u) && s->state == SLOT_ACTIVE) {
             s->last_ts = now;
         }
     }
@@ -520,23 +542,47 @@ int main(int argc, char **argv) {
         free(table);
         return 1;
     }
-    int rcvbuf = 4 * 1024 * 1024;
-    setsockopt(rx_sock, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+
+    int tp_ver = TPACKET_V3;
+    if (setsockopt(rx_sock, SOL_PACKET, PACKET_VERSION, &tp_ver, sizeof(tp_ver)) < 0) {
+        perror("PACKET_VERSION");
+        close(rx_sock);
+        close(tx_sock);
+        free(table);
+        return 1;
+    }
+
+    struct tpacket_req3 req;
+    memset(&req, 0, sizeof(req));
+    req.tp_block_size = RING_BLOCK_SIZE;
+    req.tp_block_nr = RING_BLOCK_NR;
+    req.tp_frame_size = RING_FRAME_SIZE;
+    req.tp_frame_nr = (RING_BLOCK_SIZE / RING_FRAME_SIZE) * RING_BLOCK_NR;
+    req.tp_retire_blk_tov = RING_RETIRE_MS;
+    if (setsockopt(rx_sock, SOL_PACKET, PACKET_RX_RING, &req, sizeof(req)) < 0) {
+        perror("PACKET_RX_RING");
+        close(rx_sock);
+        close(tx_sock);
+        free(table);
+        return 1;
+    }
 
     struct sock_filter bpf_code[] = {
         BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 12),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x0800, 0, 11),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x0800, 0, 13),
         BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 23),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, IPPROTO_TCP, 0, 9),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, IPPROTO_TCP, 0, 11),
         BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 20),
-        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, 0x1fff, 7, 0),
+        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, 0x1fff, 9, 0),
         BPF_STMT(BPF_LDX | BPF_B | BPF_MSH, 14),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t)(SKF_AD_OFF + SKF_AD_PKTTYPE)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_OUTGOING, 0, 3),
         BPF_STMT(BPF_LD | BPF_B | BPF_IND, 27),
         BPF_STMT(BPF_ALU | BPF_AND | BPF_K, 0x12),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x12, 2, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x12, 2, 3),
         BPF_STMT(BPF_LD | BPF_B | BPF_IND, 27),
-        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, 0x05, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, 160),
+        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, 0x15, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, 128),
         BPF_STMT(BPF_RET | BPF_K, 0),
     };
     struct sock_fprog bpf_prog = {
@@ -551,6 +597,16 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    size_t ring_len = (size_t)req.tp_block_size * (size_t)req.tp_block_nr;
+    uint8_t *ring = (uint8_t *)mmap(NULL, ring_len, PROT_READ | PROT_WRITE, MAP_SHARED, rx_sock, 0);
+    if (ring == MAP_FAILED) {
+        perror("mmap rx ring");
+        close(rx_sock);
+        close(tx_sock);
+        free(table);
+        return 1;
+    }
+
     struct sockaddr_ll sll;
     memset(&sll, 0, sizeof(sll));
     sll.sll_family = AF_PACKET;
@@ -558,29 +614,11 @@ int main(int argc, char **argv) {
     sll.sll_ifindex = (int)ifindex;
     if (bind(rx_sock, (struct sockaddr *)&sll, sizeof(sll)) < 0) {
         perror("bind rx");
+        munmap(ring, ring_len);
         close(rx_sock);
         close(tx_sock);
         free(table);
         return 1;
-    }
-
-    int fl = fcntl(rx_sock, F_GETFL, 0);
-    if (fl >= 0) {
-        fcntl(rx_sock, F_SETFL, fl | O_NONBLOCK);
-    }
-
-    static uint8_t rx_pkts[RX_BATCH][256];
-    static struct sockaddr_ll rx_addrs[RX_BATCH];
-    static struct iovec rx_iovs[RX_BATCH];
-    static struct mmsghdr rx_hdrs[RX_BATCH];
-    memset(rx_hdrs, 0, sizeof(rx_hdrs));
-    for (int i = 0; i < RX_BATCH; i++) {
-        rx_iovs[i].iov_base = rx_pkts[i];
-        rx_iovs[i].iov_len = sizeof(rx_pkts[i]);
-        rx_hdrs[i].msg_hdr.msg_name = &rx_addrs[i];
-        rx_hdrs[i].msg_hdr.msg_namelen = sizeof(struct sockaddr_ll);
-        rx_hdrs[i].msg_hdr.msg_iov = &rx_iovs[i];
-        rx_hdrs[i].msg_hdr.msg_iovlen = 1;
     }
 
     signal(SIGINT, on_sig);
@@ -591,26 +629,59 @@ int main(int argc, char **argv) {
     fflush(stdout);
     write_stats_json(stats_path);
 
+    struct pollfd pfd;
+    pfd.fd = rx_sock;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+
+    uint32_t block_idx = 0;
     uint32_t sweep_cursor = 0;
     uint32_t last_stats_ts = mono_sec();
     uint32_t last_stats_file_ts = last_stats_ts;
     uint32_t last_port_chk_ts = last_stats_ts;
     uint64_t last_sweep_ms = 0;
-    struct timespec sleep_ts = { .tv_sec = 0, .tv_nsec = 25000000L };
 
     while (running) {
-        nanosleep(&sleep_ts, NULL);
-        uint32_t now = mono_sec();
+        struct tpacket_block_desc *bd =
+            (struct tpacket_block_desc *)(ring + (size_t)block_idx * RING_BLOCK_SIZE);
+        if ((bd->hdr.bh1.block_status & TP_STATUS_USER) == 0) {
+            pfd.revents = 0;
+            poll(&pfd, 1, 50);
+        }
 
-        for (int b = 0; b < 8; b++) {
-            int cnt = recvmmsg(rx_sock, rx_hdrs, RX_BATCH, MSG_DONTWAIT, NULL);
-            if (cnt <= 0) break;
-            for (int i = 0; i < cnt; i++) {
-                process_packet(rx_pkts[i], (ssize_t)rx_hdrs[i].msg_len, rx_addrs[i].sll_pkttype, now);
-                rx_hdrs[i].msg_hdr.msg_namelen = sizeof(struct sockaddr_ll);
-                rx_iovs[i].iov_len = sizeof(rx_pkts[i]);
+        uint32_t now = mono_sec();
+        for (uint32_t b = 0; b < RING_BLOCK_NR; b++) {
+            bd = (struct tpacket_block_desc *)(ring + (size_t)block_idx * RING_BLOCK_SIZE);
+            if ((bd->hdr.bh1.block_status & TP_STATUS_USER) == 0) {
+                break;
             }
-            if (cnt < RX_BATCH) break;
+            __sync_synchronize();
+            uint32_t num_pkts = bd->hdr.bh1.num_pkts;
+            uint32_t off = bd->hdr.bh1.offset_to_first_pkt;
+            for (uint32_t p = 0; p < num_pkts; p++) {
+                if (off > RING_BLOCK_SIZE - (uint32_t)sizeof(struct tpacket3_hdr)) {
+                    break;
+                }
+                const struct tpacket3_hdr *hdr = (const struct tpacket3_hdr *)((const uint8_t *)bd + off);
+                if (hdr->tp_mac <= RING_BLOCK_SIZE - off &&
+                    hdr->tp_snaplen <= RING_BLOCK_SIZE - off - hdr->tp_mac) {
+                    const struct sockaddr_ll *sll_pkt =
+                        (const struct sockaddr_ll *)((const uint8_t *)hdr + TPACKET_ALIGN(sizeof(*hdr)));
+                    process_packet(
+                        (const uint8_t *)hdr + hdr->tp_mac,
+                        (ssize_t)hdr->tp_snaplen,
+                        sll_pkt->sll_pkttype,
+                        now
+                    );
+                }
+                if (hdr->tp_next_offset == 0) {
+                    break;
+                }
+                off += hdr->tp_next_offset;
+            }
+            bd->hdr.bh1.block_status = TP_STATUS_KERNEL;
+            __sync_synchronize();
+            block_idx = (block_idx + 1u) % RING_BLOCK_NR;
         }
 
         struct timespec ts_ms;
@@ -656,17 +727,26 @@ int main(int argc, char **argv) {
 
         if (now - last_stats_file_ts >= STATS_FILE_INTERVAL_SEC) {
             last_stats_file_ts = now;
+            struct tpacket_stats_v3 tp_st;
+            socklen_t tp_len = (socklen_t)sizeof(tp_st);
+            if (getsockopt(rx_sock, SOL_PACKET, PACKET_STATISTICS, &tp_st, &tp_len) == 0) {
+                stat_rx_drops += (uint64_t)tp_st.tp_drops;
+            }
             write_stats_json(stats_path);
         }
 
         if (now - last_stats_ts >= STATS_INTERVAL_SEC) {
             last_stats_ts = now;
-            fprintf(stdout, "[STATS] tracked_synack=%llu synced_on_rst=%llu synced_on_fin=%llu synced_on_idle=%llu active_slots=%u tx_err=%llu\n",
+            fprintf(stdout,
+                    "[STATS] tracked_synack=%llu synced_on_rst=%llu synced_on_fin=%llu "
+                    "synced_on_idle=%llu active_slots=%u dropped_full=%llu rx_drops=%llu tx_err=%llu\n",
                     (unsigned long long)stat_tracked_synack,
                     (unsigned long long)stat_synced_rst,
                     (unsigned long long)stat_synced_fin,
                     (unsigned long long)stat_synced_idle,
                     active_slots,
+                    (unsigned long long)stat_dropped_full,
+                    (unsigned long long)stat_rx_drops,
                     (unsigned long long)stat_tx_errors);
             fflush(stdout);
         }
@@ -676,6 +756,7 @@ int main(int argc, char **argv) {
     if (stats_path && stats_path[0]) {
         unlink(stats_path);
     }
+    munmap(ring, ring_len);
     close(rx_sock);
     close(tx_sock);
     free(table);

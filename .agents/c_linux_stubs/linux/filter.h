@@ -19,6 +19,9 @@
 #define BPF_JSET 0x40
 #define BPF_K    0x00
 
+#define SKF_AD_OFF     (-0x1000)
+#define SKF_AD_PKTTYPE 4
+
 #define BPF_STMT(code, k) { (uint16_t)(code), 0, 0, (uint32_t)(k) }
 #define BPF_JUMP(code, k, jt, jf) { (uint16_t)(code), (uint8_t)(jt), (uint8_t)(jf), (uint32_t)(k) }
 

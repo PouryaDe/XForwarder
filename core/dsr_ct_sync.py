@@ -148,7 +148,7 @@ def build_systemd_unit(
     ports_path: str = DSR_CT_SYNC_PORTS_PATH,
     mark: str = DSR_CT_SYNC_MARK,
     bin_path: str = DSR_CT_SYNC_BIN,
-    idle_sec: int = 600,
+    idle_sec: int = 180,
 ) -> str:
     """Builds the systemd unit definition for xfwd-dsr-ct-sync.service with strict input validation."""
     clean_iface = str(wan_iface or "").strip()
@@ -261,7 +261,7 @@ def ensure_dsr_ct_sync(
     web_port: int = 2053,
     *,
     bindings: Optional[Iterable[Union[int, Tuple[str, int]]]] = None,
-    idle_sec: int = 600,
+    idle_sec: int = 180,
     src_path: str = _SRC_PATH,
     bin_path: str = DSR_CT_SYNC_BIN,
     sha_path: str = DSR_CT_SYNC_SHA,
