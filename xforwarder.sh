@@ -14,7 +14,7 @@ if [[ "${NONINTERACTIVE:-0}" != "1" && "${YES:-0}" != "1" && ! -t 0 && -r /dev/t
     fi
 fi
 
-SCRIPT_VERSION="1.20.6"
+SCRIPT_VERSION="1.20.7"
 INSTALL_DIR="/opt/xforwarder"
 CONFIG_DIR="/etc/xforwarder"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -448,10 +448,12 @@ ensure_dependencies() {
     command -v conntrack >/dev/null 2>&1 || pkgs+=(conntrack)
     command -v curl >/dev/null 2>&1 || pkgs+=(curl)
     command -v git >/dev/null 2>&1 || pkgs+=(git)
+    command -v gcc >/dev/null 2>&1 || pkgs+=(gcc)
 
-    # Ensure Layer 4 stream proxy module is installed for Nginx
+    # Ensure Layer 4 stream proxy module and C build headers are installed
     if command -v apt-get >/dev/null 2>&1; then
         dpkg -s libnginx-mod-stream >/dev/null 2>&1 || pkgs+=(libnginx-mod-stream)
+        dpkg -s libc6-dev >/dev/null 2>&1 || pkgs+=(libc6-dev)
     elif command -v dnf >/dev/null 2>&1; then
         rpm -q nginx-mod-stream >/dev/null 2>&1 || pkgs+=(nginx-mod-stream)
     elif command -v yum >/dev/null 2>&1; then
@@ -967,6 +969,9 @@ if count > 0:
     systemctl stop forward-manager.service forward-manager-web.service >/dev/null 2>&1 || true
     systemctl disable forward-manager.service forward-manager-web.service >/dev/null 2>&1 || true
 
+    # Pre-build DSR conntrack lifecycle synchronizer binary (does not enable/start the service unless opted in)
+    prebuild_dsr_ct_sync
+
     # Enable and start BOTH core daemon and web server 24/7
     systemctl enable --now "$DAEMON_SERVICE"
     systemctl enable --now "$WEB_SERVICE"
@@ -984,6 +989,44 @@ if count > 0:
 
     msg_ok "CLI commands ready: xforwarder / xfwd (aliases: forward-manager, fwdman)"
     show_web_access_info
+}
+
+prebuild_dsr_ct_sync() {
+    # Pre-compile optional DSR conntrack synchronizer binary so enabling it later in Web UI needs zero extra setup.
+    if ! command -v gcc >/dev/null 2>&1; then
+        if command -v apt-get >/dev/null 2>&1; then
+            msg_info "Installing gcc for DSR conntrack synchronizer..."
+            apt_install_safe gcc libc6-dev || true
+        elif command -v dnf >/dev/null 2>&1; then
+            dnf install -y -q gcc glibc-headers >/dev/null 2>&1 || true
+        elif command -v yum >/dev/null 2>&1; then
+            yum install -y -q gcc glibc-headers >/dev/null 2>&1 || true
+        elif command -v pacman >/dev/null 2>&1; then
+            pacman -S --noconfirm --needed gcc >/dev/null 2>&1 || true
+        elif command -v apk >/dev/null 2>&1; then
+            apk add --no-cache gcc musl-dev >/dev/null 2>&1 || true
+        fi
+    fi
+
+    if command -v gcc >/dev/null 2>&1 && [[ -f "$INSTALL_DIR/core/dsr_ct_sync.c" ]]; then
+        local ct_dir="/usr/local/lib/xfwd-dsr-ct-sync"
+        local ct_bin="${ct_dir}/xfwd_dsr_ct_sync"
+        local ct_sha="${ct_dir}/xfwd_dsr_ct_sync.sha256"
+        local src_sha cur_sha
+        src_sha=$(sha256sum "$INSTALL_DIR/core/dsr_ct_sync.c" 2>/dev/null | awk '{print $1}')
+        cur_sha=$(cat "$ct_sha" 2>/dev/null || true)
+        if [[ ! -x "$ct_bin" || "$src_sha" != "$cur_sha" ]]; then
+            mkdir -p "$ct_dir"
+            if gcc -O2 -Wall -Wextra -Werror "$INSTALL_DIR/core/dsr_ct_sync.c" -o "${ct_bin}.tmp.$$" >/dev/null 2>&1; then
+                chmod 755 "${ct_bin}.tmp.$$"
+                mv -f "${ct_bin}.tmp.$$" "$ct_bin"
+                printf '%s\n' "$src_sha" > "${ct_sha}.tmp.$$"
+                mv -f "${ct_sha}.tmp.$$" "$ct_sha"
+            else
+                rm -f "${ct_bin}.tmp.$$" 2>/dev/null || true
+            fi
+        fi
+    fi
 }
 
 xfwd_load_saved_update_transport() {
@@ -1351,51 +1394,8 @@ update_xforwarder() {
         rm -rf "$cleanup_tmp"
     fi
 
-    # Pre-build DSR conntrack lifecycle synchronizer only when explicitly enabled AND panel uses nftables_dsr_synack
-    local need_dsr_sync=0
-    if [[ -f "$active_cfg" ]] && command -v python3 >/dev/null 2>&1; then
-        need_dsr_sync=$(python3 -c '
-import json, sys
-try:
-    with open(sys.argv[1], "r", encoding="utf-8") as f:
-        c = json.load(f)
-    if c.get("dsr_ct_sync_enabled") is True and any(
-        d.get("type") == "nftables_dsr_synack"
-        for r in c.get("rules", []) if isinstance(r, dict)
-        for d in r.get("destinations", []) if isinstance(d, dict)
-    ):
-        print(1)
-    else:
-        print(0)
-except Exception:
-    print(0)
-' "$active_cfg" 2>/dev/null || echo 0)
-    fi
-    if [[ "$need_dsr_sync" == "1" ]]; then
-        if ! command -v gcc >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
-            msg_info "Installing gcc for DSR conntrack synchronizer..."
-            apt_install_safe gcc libc6-dev || true
-        fi
-        if command -v gcc >/dev/null 2>&1 && [[ -f "$INSTALL_DIR/core/dsr_ct_sync.c" ]]; then
-            local ct_dir="/usr/local/lib/xfwd-dsr-ct-sync"
-            local ct_bin="${ct_dir}/xfwd_dsr_ct_sync"
-            local ct_sha="${ct_dir}/xfwd_dsr_ct_sync.sha256"
-            local src_sha cur_sha
-            src_sha=$(sha256sum "$INSTALL_DIR/core/dsr_ct_sync.c" 2>/dev/null | awk '{print $1}')
-            cur_sha=$(cat "$ct_sha" 2>/dev/null || true)
-            if [[ ! -x "$ct_bin" || "$src_sha" != "$cur_sha" ]]; then
-                mkdir -p "$ct_dir"
-                if gcc -O2 -Wall -Wextra -Werror "$INSTALL_DIR/core/dsr_ct_sync.c" -o "${ct_bin}.tmp.$$" >/dev/null 2>&1; then
-                    chmod 755 "${ct_bin}.tmp.$$"
-                    mv -f "${ct_bin}.tmp.$$" "$ct_bin"
-                    printf '%s\n' "$src_sha" > "${ct_sha}.tmp.$$"
-                    mv -f "${ct_sha}.tmp.$$" "$ct_sha"
-                else
-                    rm -f "${ct_bin}.tmp.$$" 2>/dev/null || true
-                fi
-            fi
-        fi
-    fi
+    # Pre-install build tools & pre-compile DSR conntrack synchronizer binary (service remains off by default unless enabled in UI/config)
+    prebuild_dsr_ct_sync
 
     # Apply latest kernel network tuning & NIC offloads automatically on update
     tune_network

@@ -2359,6 +2359,15 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertIn("peer_ack", c_src)
             self.assertIn("PACKET_HOST", c_src)
 
+            # Verify xforwarder.sh pre-installs gcc & prebuilds dsr_ct_sync binary on both install & update
+            sh_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "xforwarder.sh")
+            with open(sh_path, "r", encoding="utf-8") as shf:
+                sh_src = shf.read()
+            self.assertIn("prebuild_dsr_ct_sync()", sh_src)
+            self.assertGreaterEqual(sh_src.count("prebuild_dsr_ct_sync"), 3)
+            self.assertIn("pkgs+=(gcc)", sh_src)
+            self.assertIn("pkgs+=(libc6-dev)", sh_src)
+
 
 if __name__ == "__main__":
     unittest.main()
