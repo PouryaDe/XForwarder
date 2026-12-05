@@ -42,12 +42,14 @@
 struct flow_slot {
     uint32_t peer_ip;
     uint32_t local_ip;
-    uint32_t reply_seq;
+    uint32_t isn_next;
+    uint32_t peer_ack;
     uint32_t last_ts;
     uint16_t peer_port;
     uint16_t local_port;
     uint8_t state;
-    uint8_t pad[3];
+    uint8_t has_ack;
+    uint8_t pad[2];
 };
 
 struct file_sig {
@@ -261,12 +263,22 @@ static void emit_sync_rst(
     }
 }
 
+/* Emit RST with client's highest ACK and (if different) upstream-strict ISN+1. */
+static void sync_close(const struct flow_slot *s, uint32_t local_ip_n) {
+    if (s->has_ack) {
+        emit_sync_rst(local_ip_n, s->peer_ip, s->peer_port, s->local_port, s->peer_ack);
+    }
+    if (!s->has_ack || s->peer_ack != s->isn_next) {
+        emit_sync_rst(local_ip_n, s->peer_ip, s->peer_port, s->local_port, s->isn_next);
+    }
+}
+
 static void table_upsert(
     uint32_t peer_ip,
     uint32_t local_ip,
     uint16_t peer_port,
     uint16_t local_port,
-    uint32_t reply_seq,
+    uint32_t isn_next,
     uint32_t now
 ) {
     uint32_t idx = hash_key(peer_ip, peer_port, local_port) & table_mask;
@@ -278,11 +290,12 @@ static void table_upsert(
                 stat_dropped_full++;
                 return;
             }
+            memset(s, 0, sizeof(*s));
             s->peer_ip = peer_ip;
             s->local_ip = local_ip;
             s->peer_port = peer_port;
             s->local_port = local_port;
-            s->reply_seq = reply_seq;
+            s->isn_next = isn_next;
             s->last_ts = now;
             s->state = SLOT_ACTIVE;
             active_slots++;
@@ -290,11 +303,13 @@ static void table_upsert(
             return;
         }
         if (s->peer_ip == peer_ip && s->peer_port == peer_port && s->local_port == local_port) {
-            if (s->reply_seq != reply_seq) {
+            if (s->isn_next != isn_next) {
+                s->isn_next = isn_next;
+                s->peer_ack = 0;
+                s->has_ack = 0;
                 stat_tracked_synack++;
             }
             s->local_ip = local_ip;
-            s->reply_seq = reply_seq;
             s->last_ts = now;
             s->state = SLOT_ACTIVE;
             return;
@@ -416,10 +431,10 @@ static void process_packet(const uint8_t *buf, ssize_t len, uint8_t pkttype, uin
         uint32_t expected_lip = port_local_ip[lport];
         if (expected_lip == 0 || ip->saddr != expected_lip) return;
         uint16_t pport = ntohs(tcp->dest);
-        uint32_t reply_seq = ntohl(tcp->seq) + 1u;
-        table_upsert(ip->daddr, expected_lip, pport, lport, reply_seq, now);
+        uint32_t isn_next = ntohl(tcp->seq) + 1u;
+        table_upsert(ip->daddr, expected_lip, pport, lport, isn_next, now);
     } else {
-        if ((flags & 0x15u) == 0) return;
+        if (pkttype != PACKET_HOST || (flags & 0x15u) == 0) return;
         uint16_t lport = ntohs(tcp->dest);
         uint32_t expected_lip = port_local_ip[lport];
         if (expected_lip == 0 || ip->daddr != expected_lip) return;
@@ -431,20 +446,23 @@ static void process_packet(const uint8_t *buf, ssize_t len, uint8_t pkttype, uin
             table_remove_at((uint32_t)pos);
             return;
         }
-        if (flags & 0x10u) {
-            uint32_t cli_ack = ntohl(tcp->ack_seq);
-            if ((int32_t)(cli_ack - s->reply_seq) > 0) {
-                s->reply_seq = cli_ack;
-            }
-        }
         if (flags & 0x04u) {
             table_remove_at((uint32_t)pos);
             stat_synced_rst++;
-        } else if ((flags & 0x01u) && s->state == SLOT_ACTIVE) {
-            s->state = SLOT_CLOSING;
+            return;
+        }
+        if (flags & 0x10u) {
+            uint32_t cli_ack = ntohl(tcp->ack_seq);
+            if (!s->has_ack || (int32_t)(cli_ack - s->peer_ack) > 0) {
+                s->peer_ack = cli_ack;
+                s->has_ack = 1;
+            }
+        }
+        if (s->state == SLOT_ACTIVE) {
             s->last_ts = now;
-        } else if ((flags & 0x10u) && s->state == SLOT_ACTIVE) {
-            s->last_ts = now;
+            if (flags & 0x01u) {
+                s->state = SLOT_CLOSING;
+            }
         }
     }
 }
@@ -691,26 +709,20 @@ int main(int argc, char **argv) {
             last_sweep_ms = now_ms;
             uint32_t sent_tick = 0;
             uint32_t checked = 0;
-            while (checked < sweep_batch && sent_tick < MAX_RST_PER_TICK) {
+            while (checked < sweep_batch && sent_tick < MAX_RST_PER_TICK && active_slots > 0) {
                 struct flow_slot *s = &table[sweep_cursor];
-                if (s->state == SLOT_CLOSING && (now - s->last_ts) >= FIN_GRACE_SEC) {
+                int expire_fin = (s->state == SLOT_CLOSING && (now - s->last_ts) >= FIN_GRACE_SEC);
+                int expire_idle = (s->state == SLOT_ACTIVE && (now - s->last_ts) >= idle_max_sec);
+                if (expire_fin || expire_idle) {
                     uint32_t active_lip = port_local_ip[s->local_port];
                     if (active_lip != 0 && active_lip == s->local_ip) {
-                        emit_sync_rst(active_lip, s->peer_ip, s->peer_port, s->local_port, s->reply_seq);
-                        stat_synced_fin++;
+                        sync_close(s, active_lip);
+                        if (expire_fin) stat_synced_fin++;
+                        else stat_synced_idle++;
                         sent_tick++;
                     }
                     table_remove_at(sweep_cursor);
-                    continue;
-                }
-                if (s->state == SLOT_ACTIVE && (now - s->last_ts) >= idle_max_sec) {
-                    uint32_t active_lip = port_local_ip[s->local_port];
-                    if (active_lip != 0 && active_lip == s->local_ip) {
-                        emit_sync_rst(active_lip, s->peer_ip, s->peer_port, s->local_port, s->reply_seq);
-                        stat_synced_idle++;
-                        sent_tick++;
-                    }
-                    table_remove_at(sweep_cursor);
+                    checked++;
                     continue;
                 }
                 sweep_cursor = (sweep_cursor + 1u) & table_mask;

@@ -2345,7 +2345,7 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertFalse(stale["active"])
             self.assertIn("dsr_ct_sync", get_system_stats())
 
-            # Verify TPACKET_V3 ring, activity/ack_seq tracking, and drop counters in C source
+            # Verify TPACKET_V3 ring, activity/ack_seq tracking, dual-RST sync_close & PACKET_HOST guard
             c_src_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "core", "dsr_ct_sync.c")
             with open(c_src_path, "r", encoding="utf-8") as cf:
                 c_src = cf.read()
@@ -2354,6 +2354,10 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertIn("cli_ack", c_src)
             self.assertIn("stat_dropped_full", c_src)
             self.assertIn("stat_rx_drops", c_src)
+            self.assertIn("sync_close", c_src)
+            self.assertIn("isn_next", c_src)
+            self.assertIn("peer_ack", c_src)
+            self.assertIn("PACKET_HOST", c_src)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+#define PACKET_HOST     0
 #define PACKET_OUTGOING 4
 
 #define PACKET_STATISTICS 6
