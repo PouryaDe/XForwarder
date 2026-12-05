@@ -1031,7 +1031,14 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 4px 8px;
-    margin-bottom: 0;
+    margin-bottom: 6px;
+}
+
+.tunnel-hdr-sep {
+    color: var(--line-strong);
+    font-size: 0.72rem;
+    line-height: 1;
+    user-select: none;
 }
 
 .tunnel-title-row {
@@ -1241,6 +1248,13 @@
     justify-content: space-between;
 }
 
+.tunnel-server-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
 .tunnel-ip-row {
     display: inline-flex;
     align-items: center;
@@ -1303,8 +1317,20 @@
     display: inline-flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 5px;
+    gap: 7px;
+    min-height: 26px;
+    padding: 0 10px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--raise) 76%, transparent);
+    border: 1px solid var(--line);
     min-width: 0;
+}
+
+.tunnel-footer-sep {
+    color: var(--line-strong);
+    font-size: 0.72rem;
+    line-height: 1;
+    user-select: none;
 }
 
 .tunnel-telemetry-pills .loss50-pill {

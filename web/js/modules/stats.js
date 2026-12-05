@@ -986,7 +986,9 @@ export function renderNetworkTopology(network) {
                             <div class="tunnel-title-row">
                                 <span class="tunnel-state-dot ${isUp ? 'is-up' : 'is-down'}" title="${escapeHtml(effTun.state || (isUp ? 'UP' : 'DOWN'))}"></span>
                                 <span class="tunnel-name">${escapeHtml(effTun.name)}</span>
+                                <span class="tunnel-hdr-sep" aria-hidden="true">|</span>
                                 <span class="tunnel-type-tag">${escapeHtml(cleanType)}${dirPart}</span>
+                                <span class="tunnel-hdr-sep" aria-hidden="true">|</span>
                                 <span class="tunnel-mtu-tag">MTU ${effTun.mtu || 1500}</span>
                             </div>
                             ${liveRateHtml}
@@ -1012,9 +1014,11 @@ export function renderNetworkTopology(network) {
                             ${remoteIpClean ? `
                             <div class="tunnel-server-box">
                                 <div class="tunnel-ip-row tunnel-remote-row">
-                                    <span class="tunnel-label">${escapeHtml(t("overview.tunnel_remote", {}, "Server"))}</span>
-                                    <span class="tunnel-val-wrap">
+                                    <span class="tunnel-server-left">
+                                        <span class="tunnel-label">${escapeHtml(t("overview.tunnel_remote", {}, "Server"))}</span>
                                         ${remoteLabelClean ? `<span class="tunnel-remote-name" title="${escapeHtml(remoteLabelClean)}">${escapeHtml(remoteLabelClean)}</span>` : ""}
+                                    </span>
+                                    <span class="tunnel-val-wrap">
                                         <span class="tunnel-val">${escapeHtml(remoteIpClean)}</span>
                                         <button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(remoteIpClean)}'), this)" title="Copy ${escapeHtml(remoteIpClean)}">${copySvg}</button>
                                     </span>
@@ -1026,7 +1030,7 @@ export function renderNetworkTopology(network) {
                                 <div class="tunnel-ping-pill ${pingClass}" title="Real-time roundtrip latency probe">
                                     <span>${pingText}</span>
                                 </div>
-                                ${tunnelLossBadge}
+                                ${tunnelLossBadge ? `<span class="tunnel-footer-sep" aria-hidden="true">|</span>${tunnelLossBadge}` : ""}
                             </div>
                             <div class="tunnel-footer-actions">
                                 ${portsBadgeHtml}
