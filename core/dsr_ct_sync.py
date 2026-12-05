@@ -148,7 +148,7 @@ def build_systemd_unit(
     ports_path: str = DSR_CT_SYNC_PORTS_PATH,
     mark: str = DSR_CT_SYNC_MARK,
     bin_path: str = DSR_CT_SYNC_BIN,
-    idle_sec: int = 3600,
+    idle_sec: int = 300,
 ) -> str:
     """Builds the systemd unit definition for xfwd-dsr-ct-sync.service with strict input validation."""
     clean_iface = str(wan_iface or "").strip()
@@ -261,6 +261,7 @@ def ensure_dsr_ct_sync(
     web_port: int = 2053,
     *,
     bindings: Optional[Iterable[Union[int, Tuple[str, int]]]] = None,
+    idle_sec: int = 300,
     src_path: str = _SRC_PATH,
     bin_path: str = DSR_CT_SYNC_BIN,
     sha_path: str = DSR_CT_SYNC_SHA,
@@ -327,7 +328,13 @@ def ensure_dsr_ct_sync(
         elif not os.path.isfile(bin_path):
             return False, f"Missing source and binary for xfwd_dsr_ct_sync ({src_path})"
 
-        unit_text = build_systemd_unit(wan_iface=wan_iface, iran_ip="", ports_path=ports_path, bin_path=bin_path)
+        unit_text = build_systemd_unit(
+            wan_iface=wan_iface,
+            iran_ip="",
+            ports_path=ports_path,
+            bin_path=bin_path,
+            idle_sec=idle_sec,
+        )
         unit_changed = _atomic_write_text(unit_path, unit_text, mode=0o644)
         _cleanup_legacy_standalone_table()
 

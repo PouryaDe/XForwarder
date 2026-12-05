@@ -841,7 +841,8 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             eng = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
             with patch("core.engine.apply_nftables", side_effect=fake_apply_nft), \
                  patch("core.engine.apply_haproxy", return_value=(True, None)), \
-                 patch("core.engine.apply_nginx", return_value=(True, None)):
+                 patch("core.engine.apply_nginx", return_value=(True, None)), \
+                 patch("core.engine.ensure_dsr_ct_sync", return_value=(True, None)) as mock_sync:
                 ok, errs = eng.sync_firewall_and_proxies()
 
             self.assertTrue(ok, f"Sync failed: {errs}")
@@ -856,9 +857,30 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertIn('iifname "esp-link" ip saddr 10.250.50.1 tcp sport 24443 tcp flags & (syn | ack) == (syn | ack) counter name cnt_out_443', rs)
             self.assertIn("chain syn_mss", rs)
             self.assertNotIn("chain dsr_input", rs)
-            self.assertIn("chain raw_output", rs)
-            self.assertIn("meta mark 0x4273 notrack", rs)
+            # Default: dsr_ct_sync_enabled is False, so raw_output/notrack is NOT emitted and bindings=[]
+            self.assertNotIn("chain raw_output", rs)
+            self.assertNotIn("meta mark 0x4273 notrack", rs)
+            mock_sync.assert_called_once()
+            self.assertEqual(mock_sync.call_args.kwargs.get("bindings"), [])
             self.assertNotIn("chain dsr_route_output", rs)
+
+            # Opt-in: enabling dsr_ct_sync_enabled activates raw_output notrack & reconciles bindings
+            eng.config["dsr_ct_sync_enabled"] = True
+            eng.config["dsr_ct_sync_idle_seconds"] = 420
+            captured.clear()
+            with patch("core.engine.apply_nftables", side_effect=fake_apply_nft), \
+                 patch("core.engine.apply_haproxy", return_value=(True, None)), \
+                 patch("core.engine.apply_nginx", return_value=(True, None)), \
+                 patch("core.engine.ensure_dsr_ct_sync", return_value=(True, None)) as mock_sync_on:
+                ok_on, errs_on = eng.sync_firewall_and_proxies()
+
+            self.assertTrue(ok_on, f"Sync failed: {errs_on}")
+            rs_on = captured["ruleset"]
+            self.assertIn("chain raw_output", rs_on)
+            self.assertIn("meta mark 0x4273 notrack", rs_on)
+            mock_sync_on.assert_called_once()
+            self.assertEqual(mock_sync_on.call_args.kwargs.get("bindings"), [("198.51.100.25", 443)])
+            self.assertEqual(mock_sync_on.call_args.kwargs.get("idle_sec"), 420)
 
     def test_engine_generates_dsr_direct_outside_ruleset(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2213,7 +2235,7 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertNotIn("--ip ", unit_txt)
             self.assertIn(f"--ports-file {ports_file}", unit_txt)
             self.assertIn(f"--mark {DSR_CT_SYNC_MARK}", unit_txt)
-            self.assertIn("--idle-sec 3600", unit_txt)
+            self.assertIn("--idle-sec 300", unit_txt)
             self.assertIn("MemoryMax=128M", unit_txt)
             self.assertIn("CPUQuota=15%", unit_txt)
 
@@ -2274,6 +2296,12 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             with open(ports_file, "r", encoding="utf-8") as f:
                 self.assertEqual(f.read(), "198.51.100.25 443\n198.51.100.26 9111\n")
             self.assertTrue(any(c[:2] == ["/bin/systemctl", "restart"] for c in cmds))
+
+            # Migration normalization guarantees opt-in False default & bounded idle timeout
+            from core.config_manager import migrate_and_normalize_config
+            migrated, _ = migrate_and_normalize_config({})
+            self.assertFalse(migrated["dsr_ct_sync_enabled"])
+            self.assertEqual(migrated["dsr_ct_sync_idle_seconds"], 300)
 
 
 if __name__ == "__main__":

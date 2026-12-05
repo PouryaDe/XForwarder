@@ -305,6 +305,8 @@ GLOBAL_SETTINGS_KEYS = (
     "target_probe_interval_seconds",
     "fast_liveness_interval_seconds",
     "max_primary_latency_ms",
+    "dsr_ct_sync_enabled",
+    "dsr_ct_sync_idle_seconds",
     "default_failover_policy",
     "default_failover_params",
 )
@@ -1442,6 +1444,11 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 cfg[k] = iface_val or "auto"
             elif k == "fast_failover_enabled":
                 cfg[k] = bool(v)
+            elif k == "dsr_ct_sync_enabled":
+                if not isinstance(v, bool):
+                    self.send_json({"ok": False, "error": "dsr_ct_sync_enabled must be a boolean"}, 400)
+                    return
+                cfg[k] = v
             elif k == "default_failover_policy":
                 ok_fp, err_fp, clean_fp, _ = validate_failover_policy_config(v, None, allow_inherit=False)
                 if not ok_fp:

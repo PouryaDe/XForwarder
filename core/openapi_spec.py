@@ -215,6 +215,8 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
                         "target_probe_interval_seconds": {"type": "integer", "minimum": 5, "maximum": 3600},
                         "fast_liveness_interval_seconds": {"type": "integer", "minimum": 5, "maximum": 300},
                         "max_primary_latency_ms": {"type": "integer", "minimum": 50, "maximum": 1000},
+                        "dsr_ct_sync_enabled": {"type": "boolean"},
+                        "dsr_ct_sync_idle_seconds": {"type": "integer", "minimum": 60, "maximum": 86400},
                         "default_failover_policy": {
                             "type": "string",
                             "enum": ["balanced", "outage_only", "threshold", "sticky_primary", "best_quality", "zero_loss"],

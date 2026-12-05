@@ -287,7 +287,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.20.0</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.20.1</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -1802,6 +1802,22 @@
                                     </div>
                                 </details>
 
+                                <div style="margin-top:12px;">
+                                    <label class="kernel-opt-reset-row" for="globalDsrCtSyncEnabled">
+                                        <input type="checkbox" id="globalDsrCtSyncEnabled">
+                                        <span>
+                                            <strong data-i18n="policy.dsr_ct_sync_title">Optional: DSR Upstream Conntrack RST/FIN Sync (Off by default)</strong>
+                                            <small data-i18n="policy.dsr_ct_sync_desc">Experimental OpenStack/hypervisor helper for Direct Server Return (nftables_dsr_synack). Injects client RST on FIN/idle so host conntrack clears closed flows, since return SYN-ACK bypasses this server. Keep disabled unless your datacenter hypervisor drops traffic due to stale conntrack entries.</small>
+                                        </span>
+                                    </label>
+                                    <div class="policy-params-grid" style="margin-top:10px;">
+                                        <div class="form-group">
+                                            <label for="globalDsrCtSyncIdleSec" data-i18n="policy.dsr_ct_sync_idle_lbl">DSR Sync Idle Timeout (sec)</label>
+                                            <input type="number" id="globalDsrCtSyncIdleSec" class="form-control font-mono ltr-mono" min="60" max="86400" value="300" disabled>
+                                        </div>
+                                    </div>
+                                </div>
+
                                 <div style="margin-top:16px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
                                     <button type="submit" class="btn btn-primary" id="btnSaveGlobalFailover" data-i18n="policy.save_global_btn">Save Failover Settings</button>
                                 </div>
@@ -2083,7 +2099,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.20.0</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.20.1</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>

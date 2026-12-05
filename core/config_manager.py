@@ -432,6 +432,8 @@ def migrate_and_normalize_config(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], b
         "target_probe_interval_seconds": 60,
         "fast_liveness_interval_seconds": 15,
         "max_primary_latency_ms": 150,
+        "dsr_ct_sync_enabled": False,
+        "dsr_ct_sync_idle_seconds": 300,
         "default_failover_policy": "balanced",
         "default_failover_params": dict(DEFAULT_FAILOVER_PARAMS)
     }
@@ -614,6 +616,26 @@ def migrate_and_normalize_config(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], b
 
     if not isinstance(cfg.get("fast_failover_enabled"), bool):
         cfg["fast_failover_enabled"] = bool(cfg.get("fast_failover_enabled", True))
+        modified = True
+
+    if not isinstance(cfg.get("dsr_ct_sync_enabled"), bool):
+        raw_dsr_sync = cfg.get("dsr_ct_sync_enabled", False)
+        if isinstance(raw_dsr_sync, str):
+            cfg["dsr_ct_sync_enabled"] = raw_dsr_sync.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            cfg["dsr_ct_sync_enabled"] = bool(raw_dsr_sync)
+        modified = True
+
+    try:
+        raw_idle = cfg.get("dsr_ct_sync_idle_seconds", 300)
+        if isinstance(raw_idle, bool):
+            raise ValueError("bool not allowed")
+        val = max(60, min(int(raw_idle), 86400))
+        if cfg.get("dsr_ct_sync_idle_seconds") != val:
+            cfg["dsr_ct_sync_idle_seconds"] = val
+            modified = True
+    except (ValueError, TypeError):
+        cfg["dsr_ct_sync_idle_seconds"] = 300
         modified = True
 
     g_pol, g_params_norm = normalize_failover_policy_and_params(
@@ -1972,6 +1994,8 @@ def export_config_data(cfg: Optional[dict] = None) -> dict:
         "target_probe_interval_seconds": cfg.get("target_probe_interval_seconds", 60),
         "fast_liveness_interval_seconds": cfg.get("fast_liveness_interval_seconds", 15),
         "max_primary_latency_ms": cfg.get("max_primary_latency_ms", 150),
+        "dsr_ct_sync_enabled": bool(cfg.get("dsr_ct_sync_enabled", False)),
+        "dsr_ct_sync_idle_seconds": cfg.get("dsr_ct_sync_idle_seconds", 300),
         "default_failover_policy": cfg.get("default_failover_policy", "balanced"),
         "default_failover_params": cfg.get("default_failover_params", dict(DEFAULT_FAILOVER_PARAMS)),
         "rules": cfg.get("rules", [])
@@ -2073,7 +2097,8 @@ def import_config_data(imported_raw: Any, mode: str = "merge") -> Tuple[bool, st
             "critical_loss_percent", "min_hold_seconds", "switch_confirm_seconds",
             "jitter_penalty_weight", "priority_bias_ms",
             "target_probe_interval_seconds", "fast_liveness_interval_seconds",
-            "max_primary_latency_ms", "default_failover_policy", "default_failover_params",
+            "max_primary_latency_ms", "dsr_ct_sync_enabled", "dsr_ct_sync_idle_seconds",
+            "default_failover_policy", "default_failover_params",
         ):
             if param in imported_cfg:
                 current_cfg[param] = imported_cfg[param]

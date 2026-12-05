@@ -34,7 +34,9 @@ let _globalConfigCache = {
     critical_loss_percent: 30,
     min_hold_seconds: 600,
     switch_confirm_seconds: 120,
-    hysteresis_percent: 20
+    hysteresis_percent: 20,
+    dsr_ct_sync_enabled: false,
+    dsr_ct_sync_idle_seconds: 300
 };
 
 export function setGlobalFailoverConfigCache(cfg) {
@@ -49,7 +51,9 @@ export function setGlobalFailoverConfigCache(cfg) {
         critical_loss_percent: cfg.critical_loss_percent ?? 30,
         min_hold_seconds: cfg.min_hold_seconds ?? 600,
         switch_confirm_seconds: cfg.switch_confirm_seconds ?? 120,
-        hysteresis_percent: cfg.hysteresis_percent ?? 20
+        hysteresis_percent: cfg.hysteresis_percent ?? 20,
+        dsr_ct_sync_enabled: Boolean(cfg.dsr_ct_sync_enabled === true),
+        dsr_ct_sync_idle_seconds: cfg.dsr_ct_sync_idle_seconds ?? 300
     };
 }
 
@@ -442,11 +446,18 @@ export function syncGlobalFailoverSettings(cfg) {
     const minHoldEl = document.getElementById("globalMinHoldSec");
     const confirmEl = document.getElementById("globalSwitchConfirmSec");
     const hystEl = document.getElementById("globalHysteresisPct");
+    const dsrSyncEl = document.getElementById("globalDsrCtSyncEnabled");
+    const dsrIdleEl = document.getElementById("globalDsrCtSyncIdleSec");
     if (maxLatEl) maxLatEl.value = String(_globalConfigCache.max_primary_latency_ms);
     if (critLossEl) critLossEl.value = String(_globalConfigCache.critical_loss_percent);
     if (minHoldEl) minHoldEl.value = String(_globalConfigCache.min_hold_seconds);
     if (confirmEl) confirmEl.value = String(_globalConfigCache.switch_confirm_seconds);
     if (hystEl) hystEl.value = String(_globalConfigCache.hysteresis_percent);
+    if (dsrSyncEl) dsrSyncEl.checked = Boolean(_globalConfigCache.dsr_ct_sync_enabled);
+    if (dsrIdleEl) {
+        dsrIdleEl.value = String(_globalConfigCache.dsr_ct_sync_idle_seconds);
+        dsrIdleEl.disabled = !Boolean(_globalConfigCache.dsr_ct_sync_enabled);
+    }
 }
 
 export function initGlobalFailoverSettings(fetchStatusCb) {
@@ -472,12 +483,22 @@ export function initGlobalFailoverSettings(fetchStatusCb) {
 
     if (form) {
         form.addEventListener("input", () => { _globalFormDirty = true; });
-        form.addEventListener("change", () => { _globalFormDirty = true; });
+        form.addEventListener("change", () => {
+            _globalFormDirty = true;
+            const dsrSyncEl = document.getElementById("globalDsrCtSyncEnabled");
+            const dsrIdleEl = document.getElementById("globalDsrCtSyncIdleSec");
+            if (dsrSyncEl && dsrIdleEl) {
+                dsrIdleEl.disabled = !dsrSyncEl.checked;
+            }
+        });
         form.addEventListener("submit", async (e) => {
             e.preventDefault();
             const pol = (sel && sel.value) || "balanced";
             const { params } = readPolicyParamsFromContainer(paramsBox, pol, "gfp");
             const mergedParams = { ..._globalConfigCache.default_failover_params, ...params };
+            const dsrSyncChecked = Boolean(document.getElementById("globalDsrCtSyncEnabled")?.checked);
+            const rawIdleVal = parseInt(document.getElementById("globalDsrCtSyncIdleSec")?.value || "300", 10);
+            const safeIdleVal = Number.isFinite(rawIdleVal) ? Math.max(60, Math.min(86400, rawIdleVal)) : 300;
             const payload = {
                 default_failover_policy: pol,
                 default_failover_params: mergedParams,
@@ -485,7 +506,9 @@ export function initGlobalFailoverSettings(fetchStatusCb) {
                 critical_loss_percent: parseInt(document.getElementById("globalCriticalLossPct")?.value || "30", 10),
                 min_hold_seconds: parseInt(document.getElementById("globalMinHoldSec")?.value || "600", 10),
                 switch_confirm_seconds: parseInt(document.getElementById("globalSwitchConfirmSec")?.value || "120", 10),
-                hysteresis_percent: parseFloat(document.getElementById("globalHysteresisPct")?.value || "20")
+                hysteresis_percent: parseFloat(document.getElementById("globalHysteresisPct")?.value || "20"),
+                dsr_ct_sync_enabled: dsrSyncChecked,
+                dsr_ct_sync_idle_seconds: safeIdleVal
             };
 
             const btn = document.getElementById("btnSaveGlobalFailover");

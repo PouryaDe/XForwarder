@@ -14,7 +14,7 @@ if [[ "${NONINTERACTIVE:-0}" != "1" && "${YES:-0}" != "1" && ! -t 0 && -r /dev/t
     fi
 fi
 
-SCRIPT_VERSION="1.20.0"
+SCRIPT_VERSION="1.20.1"
 INSTALL_DIR="/opt/xforwarder"
 CONFIG_DIR="/etc/xforwarder"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -1351,8 +1351,27 @@ update_xforwarder() {
         rm -rf "$cleanup_tmp"
     fi
 
-    # Pre-build DSR conntrack lifecycle synchronizer only on panels actively using nftables_dsr_synack
-    if [[ -f "$active_cfg" ]] && grep -q '"nftables_dsr_synack"' "$active_cfg" 2>/dev/null; then
+    # Pre-build DSR conntrack lifecycle synchronizer only when explicitly enabled AND panel uses nftables_dsr_synack
+    local need_dsr_sync=0
+    if [[ -f "$active_cfg" ]] && command -v python3 >/dev/null 2>&1; then
+        need_dsr_sync=$(python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        c = json.load(f)
+    if c.get("dsr_ct_sync_enabled") is True and any(
+        d.get("type") == "nftables_dsr_synack"
+        for r in c.get("rules", []) if isinstance(r, dict)
+        for d in r.get("destinations", []) if isinstance(d, dict)
+    ):
+        print(1)
+    else:
+        print(0)
+except Exception:
+    print(0)
+' "$active_cfg" 2>/dev/null || echo 0)
+    fi
+    if [[ "$need_dsr_sync" == "1" ]]; then
         if ! command -v gcc >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
             msg_info "Installing gcc for DSR conntrack synchronizer..."
             apt_install_safe gcc libc6-dev || true

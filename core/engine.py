@@ -2292,7 +2292,14 @@ class XForwarderEngine:
                 "throw_ips": sorted(peers),
             })
 
-        if dsr_synack_bindings:
+        dsr_ct_sync_enabled = bool(self.config.get("dsr_ct_sync_enabled", False))
+        try:
+            raw_idle_sync = self.config.get("dsr_ct_sync_idle_seconds", 300)
+            dsr_ct_sync_idle = max(60, min(86400, int(300 if isinstance(raw_idle_sync, bool) else (raw_idle_sync or 300))))
+        except (ValueError, TypeError):
+            dsr_ct_sync_idle = 300
+
+        if dsr_ct_sync_enabled and dsr_synack_bindings:
             nft_raw_output_rules.append(f"        meta mark {DSR_CT_SYNC_MARK} notrack")
 
         nft_kwargs: Dict[str, Any] = {}
@@ -2325,7 +2332,10 @@ class XForwarderEngine:
             self._last_dsr_direct_routes = list(dsr_direct_routes)
             try:
                 ok_sync, err_sync = ensure_dsr_ct_sync(
-                    wan_iface, bindings=sorted(dsr_synack_bindings), web_port=web_port
+                    wan_iface,
+                    bindings=sorted(dsr_synack_bindings) if dsr_ct_sync_enabled else [],
+                    web_port=web_port,
+                    idle_sec=dsr_ct_sync_idle,
                 )
                 if not ok_sync and err_sync:
                     print(f"[WARN] DSR conntrack sync warning: {err_sync}", file=sys.stderr)
