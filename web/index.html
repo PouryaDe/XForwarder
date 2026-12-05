@@ -287,7 +287,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.18.1</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.19.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2113,7 +2113,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.18.1</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.19.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3537,6 +3537,13 @@
                                 </div>
                                 <span data-i18n="tunnels.proto_udprotate_desc">Rotating-port UDP bypass for per-flow byte caps</span>
                             </button>
+                            <button type="button" class="wiz-proto-card" data-proto="backhaul">
+                                <div class="wiz-proto-top">
+                                    <strong>Backhaul</strong>
+                                    <span class="wiz-proto-tag">IPX · TUN · TCP</span>
+                                </div>
+                                <span data-i18n="tunnels.proto_backhaul_desc">Go TUN/IPX (UDP/TCP/ICMP/GRE/BIP + Spoof) or TUN/TCP</span>
+                            </button>
                         </div>
                     </div>
 
@@ -3660,6 +3667,26 @@
                                     <select id="wizEcmpGuard" class="form-control">
                                         <option value="1" data-i18n="tunnels.ecmp_guard_on">Enabled (Avoid slow ~250ms legs)</option>
                                         <option value="0" data-i18n="tunnels.ecmp_guard_off">Disabled</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="form-row-2" id="wizBackhaulGroup" style="display:none;">
+                                <div class="form-group">
+                                    <label for="wizBhEncap">Backhaul Encapsulation</label>
+                                    <select id="wizBhEncap" class="form-control">
+                                        <option value="ipx">IPX Raw IPv4 (AES-256-GCM + Spoof)</option>
+                                        <option value="tcp">TCP Stream (BHC4)</option>
+                                    </select>
+                                </div>
+                                <div class="form-group" id="wizBhIpxProfileGroup">
+                                    <label for="wizBhIpxProfile">IPX Carrier Profile</label>
+                                    <select id="wizBhIpxProfile" class="form-control">
+                                        <option value="udp">UDP (Recommended)</option>
+                                        <option value="tcp">Raw TCP</option>
+                                        <option value="icmp">ICMP</option>
+                                        <option value="ipip">IPIP</option>
+                                        <option value="gre">GRE</option>
+                                        <option value="bip">BIP</option>
                                     </select>
                                 </div>
                             </div>
@@ -3819,6 +3846,26 @@
                             <select id="rebEcmpGuard" class="form-control">
                                 <option value="1" data-i18n="tunnels.ecmp_guard_on">Enabled (Avoid slow ~250ms legs)</option>
                                 <option value="0" data-i18n="tunnels.ecmp_guard_off">Disabled</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="form-row-2" id="rebBackhaulGroup" style="display:none;">
+                        <div class="form-group">
+                            <label for="rebBhEncap">Backhaul Encapsulation</label>
+                            <select id="rebBhEncap" class="form-control">
+                                <option value="ipx">IPX Raw IPv4 (AES-256-GCM + Spoof)</option>
+                                <option value="tcp">TCP Stream (BHC4)</option>
+                            </select>
+                        </div>
+                        <div class="form-group" id="rebBhIpxProfileGroup">
+                            <label for="rebBhIpxProfile">IPX Carrier Profile</label>
+                            <select id="rebBhIpxProfile" class="form-control">
+                                <option value="udp">UDP (Recommended)</option>
+                                <option value="tcp">Raw TCP</option>
+                                <option value="icmp">ICMP</option>
+                                <option value="ipip">IPIP</option>
+                                <option value="gre">GRE</option>
+                                <option value="bip">BIP</option>
                             </select>
                         </div>
                     </div>

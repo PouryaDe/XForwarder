@@ -118,6 +118,21 @@ TUNNEL_PROTOCOLS: Dict[str, Dict[str, Any]] = {
         "uses_port": True,
         "transport": "UDP (Rotating)",
     },
+    "backhaul": {
+        "name": "Backhaul (TUN/IPX/TCP)",
+        "dir": "BACKHAUL",
+        "script": "backhaul.sh",
+        "if_prefix": "bh",
+        "svc_prefix": "backhaul-bh",
+        "subnet_base": "10.90",
+        "overhead": 48,
+        "default_mtu": 1320,
+        "min_mtu": 1200,
+        "max_mtu": 1500,
+        "default_port": 8443,
+        "uses_port": True,
+        "transport": "IPX / TCP",
+    },
 }
 
 _NODE_DISCOVERY_SCRIPT = r"""
@@ -566,6 +581,60 @@ for net_path in sorted(glob.glob("/sys/class/net/udptun*")):
         "link_up": up_ok,
     })
 
+seen_bh_ids = set()
+seen_bh_ifaces = set()
+for cfg in sorted(glob.glob("/etc/backhaul/bh-*.env")):
+    m = re.search(r"/bh-(\d+)\.env$", cfg.replace("\\", "/"))
+    if not m:
+        continue
+    tid = int(m.group(1))
+    v = extract_vars(cfg)
+    ifn = v.get("IFNAME") or f"bh{tid}"
+    up_ok, live_mtu = link_info(ifn)
+    ltun = v.get("LOCAL_TUN", "") or live_ipv4_cidr(ifn)
+    mode = v.get("MODE", "client")
+    role = (v.get("ROLE") or ("kharej" if ltun.split("/")[0].endswith(".2") or (not ltun and mode == "server") else "iran")).lower()
+    direction = (v.get("DIRECTION") or ("reverse" if (role == "iran" and mode == "server") or (role == "kharej" and mode == "client") else "direct")).lower()
+    seen_bh_ids.add(tid)
+    seen_bh_ifaces.add(ifn)
+    results.append({
+        "id": tid, "protocol": "backhaul", "ifname": ifn,
+        "role": role, "mode": mode, "direction": direction,
+        "encapsulation": (v.get("ENCAPSULATION") or "ipx").lower(),
+        "ipx_profile": (v.get("IPX_PROFILE") or "udp").lower(),
+        "local_real": v.get("LOCAL_REAL", "") or get_wan_ip(), "remote_real": v.get("REMOTE_REAL", ""),
+        "if_wan": v.get("IF_WAN", ""),
+        "local_tun": ltun, "remote_tun": v.get("REMOTE_TUN") or derive_remote(ltun),
+        "mtu": int(v.get("MTU") or live_mtu or 1320), "port": int(v.get("PORT") or 8443),
+        "local_spoof": v.get("LOCAL_SPOOF", ""), "remote_spoof": v.get("REMOTE_SPOOF", ""),
+        "service": f"backhaul-bh-{tid}.service", "status": svc_active(f"backhaul-bh-{tid}.service"), "link_up": up_ok,
+    })
+
+for net_path in sorted(glob.glob("/sys/class/net/bh*")):
+    ifn = os.path.basename(net_path)
+    m = re.match(r"^bh(\d+)$", ifn)
+    if not m:
+        continue
+    tid = int(m.group(1))
+    if tid in seen_bh_ids or ifn in seen_bh_ifaces:
+        continue
+    up_ok, live_mtu = link_info(ifn)
+    ltun = live_ipv4_cidr(ifn)
+    role = "kharej" if ltun.split("/")[0].endswith(".2") else "iran"
+    seen_bh_ids.add(tid)
+    seen_bh_ifaces.add(ifn)
+    results.append({
+        "id": tid, "protocol": "backhaul", "ifname": ifn,
+        "role": role, "mode": "server" if role == "kharej" else "client",
+        "encapsulation": "ipx", "ipx_profile": "udp",
+        "local_real": get_wan_ip(), "remote_real": "",
+        "local_tun": ltun, "remote_tun": derive_remote(ltun),
+        "mtu": int(live_mtu or 1320), "port": 8443,
+        "service": f"backhaul-bh-{tid}.service",
+        "status": svc_active(f"backhaul-bh-{tid}.service"),
+        "link_up": up_ok,
+    })
+
 print(json.dumps(results))
 PY
 """.strip()
@@ -642,7 +711,10 @@ def parse_node_tunnels_output(stdout: str, node_id: str, node_label: str = "") -
         }
         if proto == "esp_direct" or entry.get("encap") in ("yes", "no"):
             item["encap"] = "yes" if str(entry.get("encap", "")).lower() == "yes" else "no"
-        if proto in ("esp_direct", "tcp_tun", "udp_rotate") or entry.get("direction") in ("direct", "reverse"):
+        if proto == "backhaul" or entry.get("encapsulation") in ("ipx", "tcp"):
+            item["encapsulation"] = "tcp" if str(entry.get("encapsulation", "")).lower() == "tcp" else "ipx"
+            item["ipx_profile"] = str(entry.get("ipx_profile") or "udp").lower()
+        if proto in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul") or entry.get("direction") in ("direct", "reverse"):
             item["direction"] = "reverse" if str(entry.get("direction", "")).lower() == "reverse" else "direct"
         for pk in ("local_port", "remote_port"):
             pv = entry.get(pk)
@@ -750,13 +822,16 @@ def pair_discovered_tunnels(
             pair_rec["rotate_ms"] = ep.get("rotate_ms") or (mrec_row or {}).get("rotate_ms") or 1500
             pair_rec["race_small"] = ep.get("race_small") or (mrec_row or {}).get("race_small") or 2
             pair_rec["obfs"] = ep.get("obfs") or (mrec_row or {}).get("obfs") or "xor"
-        if p in ("esp_direct", "tcp_tun", "udp_rotate"):
+        elif p == "backhaul":
+            pair_rec["encapsulation"] = ep.get("encapsulation") or (mrec_row or {}).get("encapsulation") or "ipx"
+            pair_rec["ipx_profile"] = ep.get("ipx_profile") or (mrec_row or {}).get("ipx_profile") or "udp"
+        if p in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul"):
             pair_rec["direction"] = ep.get("direction") or (mrec_row or {}).get("direction") or "direct"
         if p == "esp_direct" and pair_rec.get("direction") == "reverse":
             pair_rec["protocol_name"] = "ESP-Reverse (XFRM)"
             if str(pair_rec.get("label") or "").startswith("ESP-Direct"):
                 pair_rec["label"] = str(pair_rec["label"]).replace("ESP-Direct", "ESP-Reverse", 1)
-        if p in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate"):
+        if p in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "backhaul"):
             # Pair schema always stores Iran-side spoof in local_spoof and Kharej-side spoof in remote_spoof
             ls = ep.get("remote_spoof") if is_kh_only else (ep.get("local_spoof") or (mrec_row or {}).get("local_spoof"))
             rs = ep.get("local_spoof") if is_kh_only else (ep.get("remote_spoof") or (mrec_row or {}).get("remote_spoof"))
@@ -934,6 +1009,8 @@ def _find_next_free_port(protocol: str, endpoints: List[Dict[str, Any]], iran_id
         candidates = [4433, 8443, 2096, 2087, 443, 9443]
     elif protocol == "udp_rotate":
         candidates = [8450, 8451, 8452, 3478, 2096, 4500]
+    elif protocol == "backhaul":
+        candidates = [8443, 8444, 2096, 2087, 443, 9443]
     else:
         candidates = [1194, 3478, 8443, 2083, 2096, 4500]
     return next((c for c in candidates if c not in used_ports), 14000 + (len(used_ports) % 1000))
@@ -993,7 +1070,7 @@ def recommend_tunnel_params(
         if cap == "unsupported":
             if protocol == "esp_direct" and prof.get("ipv6_disabled_boot"):
                 blocking_errors.append(f"{role_name} node has 'ipv6.disable=1' at boot; xfrm_interface requires IPv6 enabled in kernel.")
-            elif (prof.get("virt") or "").lower() == "openvz" and protocol not in ("tcp_tun", "udp_rotate"):
+            elif (prof.get("virt") or "").lower() == "openvz" and protocol not in ("tcp_tun", "udp_rotate", "backhaul"):
                 blocking_errors.append(f"{role_name} node uses OpenVZ virtualization which blocks kernel {meta['name']}. Use TCP-TUN instead.")
             else:
                 warnings.append(f"{role_name} node did not confirm kernel module readiness for {meta['name']}; setup will attempt modprobe.")
@@ -1061,5 +1138,9 @@ def recommend_tunnel_params(
         rec["rotate_ms"] = 1500
         rec["race_small"] = 2
         rec["obfs"] = "xor"
+        rec["psk"] = f"xfwd-{secrets.token_hex(8)}"
+    elif protocol == "backhaul":
+        rec["encapsulation"] = "ipx"
+        rec["ipx_profile"] = "udp"
         rec["psk"] = f"xfwd-{secrets.token_hex(8)}"
     return rec

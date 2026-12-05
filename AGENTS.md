@@ -28,7 +28,7 @@ XForwarder/
 │   ├── ssh_socks5_bridge.py # Pure Python stdlib RFC 1928/1929 SOCKS5 ProxyCommand bridge for OpenSSH nodes
 │   ├── tunnel_discovery.py# Tunnel protocol registry, pre-existing CLI discovery & bottleneck-aware recommendation
 │   └── tunnel_manager.py  # Two-sided atomic tunnel deployment with rollback, lifecycle & ICMP/PMTU diagnostics
-├── tunnels/               # Standalone CLI-ready & panel-orchestrated tunnel scripts (ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN)
+├── tunnels/               # Standalone CLI-ready & panel-orchestrated tunnel scripts (ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN, UDP-ROTATE, BACKHAUL)
 ├── web/
 │   ├── index.html         # Split-screen login, floating sidebar dashboard, modular sections, light/dark Ovira Mint theme
 │   ├── style.css          # Ovira Mint glassmorphism aesthetic, cursor spotlight & dual-theme responsive layout

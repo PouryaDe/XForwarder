@@ -3494,5 +3494,134 @@ class TestUdpRotateProtocol(unittest.TestCase):
         self.assertIn('"--mode", "--ifname", "--local-ip", "--remote", "--port", "--port-span"', disc_py)
 
 
+class TestBackhaulProtocol(unittest.TestCase):
+    def test_backhaul_registry_and_files_exist(self):
+        from pathlib import Path
+        from core import tunnel_discovery
+        self.assertIn("backhaul", tunnel_discovery.TUNNEL_PROTOCOLS)
+        meta = tunnel_discovery.TUNNEL_PROTOCOLS["backhaul"]
+        self.assertEqual(meta["if_prefix"], "bh")
+        self.assertEqual(meta["subnet_base"], "10.90")
+        self.assertEqual(meta["default_port"], 8443)
+        repo = Path(__file__).resolve().parent.parent
+        self.assertTrue((repo / "tunnels" / "BACKHAUL" / "backhaul.sh").is_file())
+        self.assertTrue((repo / "tunnels" / "BACKHAUL" / "go.mod").is_file())
+        self.assertTrue((repo / "tunnels" / "BACKHAUL" / "cmd" / "backhaul" / "main.go").is_file())
+        self.assertTrue((repo / "tunnels" / "BACKHAUL" / "internal" / "ipx" / "runtime_linux.go").is_file())
+
+    def test_backhaul_validation_and_install_command(self):
+        from core import tunnel_manager
+        ok, err, clean = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "backhaul",
+            "iran_node_id": "primary",
+            "kharej_node_id": "node-1",
+            "iran_public_ip": "198.51.100.10",
+            "kharej_public_ip": "203.0.113.20",
+            "tunnel_id": 12,
+            "port": 8443,
+            "encapsulation": "ipx",
+            "ipx_profile": "udp",
+            "half_spoof": True,
+            "direction": "reverse",
+            "psk": "xfwd-bh-12",
+        })
+        self.assertTrue(ok, err)
+        self.assertEqual(clean["subnet_prefix"], "10.90.12")
+        self.assertEqual(clean["encapsulation"], "ipx")
+        self.assertEqual(clean["ipx_profile"], "udp")
+        self.assertEqual(clean["remote_spoof"], "194.225.152.12")
+
+        cmd_ir = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/BACKHAUL/backhaul.sh", "iran", clean)
+        cmd_kh = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/BACKHAUL/backhaul.sh", "kharej", clean)
+        self.assertIn("--encapsulation ipx", cmd_ir)
+        self.assertIn("--ipx-profile udp", cmd_ir)
+        self.assertIn("--direction reverse", cmd_ir)
+        self.assertIn("--remote-spoof 194.225.152.12", cmd_ir)
+        self.assertIn("--local-spoof 194.225.152.12", cmd_kh)
+
+    def test_backhaul_invalid_options_rejected(self):
+        from core import tunnel_manager
+        base = {
+            "protocol": "backhaul",
+            "iran_node_id": "primary",
+            "kharej_node_id": "node-1",
+            "iran_public_ip": "198.51.100.10",
+            "kharej_public_ip": "203.0.113.20",
+            "tunnel_id": 12,
+            "port": 8443,
+            "psk": "xfwd-bh-12",
+        }
+        ok, _, _ = tunnel_manager.validate_create_tunnel_payload({**base, "encapsulation": "quic"})
+        self.assertFalse(ok)
+        ok, _, _ = tunnel_manager.validate_create_tunnel_payload({**base, "ipx_profile": "sctp"})
+        self.assertFalse(ok)
+        ok, _, _ = tunnel_manager.validate_create_tunnel_payload({**base, "psk": "bad;rm -rf /"})
+        self.assertFalse(ok)
+        # Explicit raw IP spoof must be rejected when encapsulation is 'tcp'
+        ok, err, _ = tunnel_manager.validate_create_tunnel_payload({
+            **base, "encapsulation": "tcp", "local_spoof": "194.225.152.12",
+        })
+        self.assertFalse(ok)
+        self.assertIn("IPX", err)
+        # half_spoof with encapsulation='tcp' clears spoof cleanly
+        ok, err, clean = tunnel_manager.validate_create_tunnel_payload({
+            **base, "encapsulation": "tcp", "half_spoof": True,
+        })
+        self.assertTrue(ok, err)
+        self.assertEqual(clean["local_spoof"], "")
+        self.assertEqual(clean["remote_spoof"], "")
+
+    def test_backhaul_discovery_pairing_recommendation_and_diagnostics(self):
+        from core import tunnel_discovery, tunnel_manager
+        stdout = json.dumps([{
+            "id": 12, "protocol": "backhaul", "ifname": "bh12", "role": "iran", "mode": "client",
+            "direction": "direct", "encapsulation": "ipx", "ipx_profile": "udp",
+            "local_real": "198.51.100.10", "remote_real": "203.0.113.20",
+            "local_tun": "10.90.12.1/30", "remote_tun": "10.90.12.2",
+            "mtu": 1320, "port": 8443, "local_spoof": "198.51.100.10", "remote_spoof": "194.225.152.12",
+            "service": "backhaul-bh-12.service", "status": "active", "link_up": True,
+        }])
+        eps = tunnel_discovery.parse_node_tunnels_output(stdout, "primary", "Iran")
+        self.assertEqual(len(eps), 1)
+        self.assertEqual(eps[0]["encapsulation"], "ipx")
+        self.assertEqual(eps[0]["ipx_profile"], "udp")
+        paired = tunnel_discovery.pair_discovered_tunnels(eps, [], {"primary": {"id": "primary", "label": "Iran"}})
+        self.assertEqual(len(paired), 1)
+        self.assertEqual(paired[0]["encapsulation"], "ipx")
+        self.assertEqual(paired[0]["remote_spoof"], "194.225.152.12")
+
+        rec = tunnel_discovery.recommend_tunnel_params(
+            "backhaul",
+            {"id": "primary", "host": "198.51.100.10", "profile": {"ram_mb": 2048, "cpu_cores": 2, "wan_mtu": 1500, "capabilities": {"backhaul": "ready"}}},
+            {"id": "node-1", "host": "203.0.113.20", "profile": {"ram_mb": 2048, "cpu_cores": 2, "wan_mtu": 1500, "capabilities": {"backhaul": "ready"}}},
+            [],
+        )
+        self.assertEqual(rec["encapsulation"], "ipx")
+        self.assertEqual(rec["ipx_profile"], "udp")
+        self.assertEqual(rec["subnet_prefix"], "10.90.1")
+
+        # End-to-end diagnostic check: BH_UP=1 passes, BH_UP=0 fails with clear diagnosis
+        def fake_runner_ok(*_a, **_kw):
+            return SimpleNamespace(returncode=0, stdout="SVC=active\nLINK=1\nBH_UP=1\nPMTU_OK=1\n---PING---\n6 packets transmitted, 6 received, 0% packet loss\nrtt min/avg/max/mdev = 10.0/12.0/14.0/1.0 ms\n", stderr="")
+
+        diag_ok = tunnel_manager.test_tunnel_end_to_end({
+            "protocol": "backhaul",
+            "iran": {"node_id": "primary", "id": 12, "ifname": "bh12", "remote_tun": "10.90.12.2", "mtu": 1320, "port": 8443},
+        }, runner=fake_runner_ok)
+        self.assertTrue(diag_ok["ok"])
+        self.assertTrue(diag_ok["healthy"])
+
+        def fake_runner_down(*_a, **_kw):
+            return SimpleNamespace(returncode=0, stdout="SVC=active\nLINK=1\nBH_UP=0\nPMTU_OK=0\n---PING---\n6 packets transmitted, 0 received, 100% packet loss\n", stderr="")
+
+        diag_down = tunnel_manager.test_tunnel_end_to_end({
+            "protocol": "backhaul",
+            "iran": {"node_id": "primary", "id": 12, "ifname": "bh12", "remote_tun": "10.90.12.2", "mtu": 1320, "port": 8443},
+        }, runner=fake_runner_down)
+        self.assertTrue(diag_down["ok"])
+        self.assertFalse(diag_down["healthy"])
+        self.assertTrue(any("Backhaul core process is not running" in d for d in diag_down["diagnosis"]))
+
+
 if __name__ == "__main__":
     unittest.main()

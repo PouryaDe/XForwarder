@@ -22,6 +22,7 @@ const PROTO_ICONS = {
     esp_direct: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
     tcp_tun: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
     udp_rotate: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>`,
+    backhaul: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg>`,
 };
 
 const SERVER_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>`;
@@ -82,7 +83,19 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
     const specs = [];
     const chips = [{ text: `MTU ${mtu}`, tone: "neutral" }];
 
-    if (proto === "udp_rotate") {
+    if (proto === "backhaul") {
+        const enc = String(tun?.encapsulation || ir?.encapsulation || kh?.encapsulation || "ipx").toLowerCase();
+        const ipxProf = String(tun?.ipx_profile || ir?.ipx_profile || kh?.ipx_profile || "udp").toUpperCase();
+        const dirMode = String(tun?.direction || ir?.direction || kh?.direction || "direct").toLowerCase();
+        chips.push({ text: enc === "ipx" ? `IPX · ${ipxProf}` : `TCP :${port || 8443}`, tone: "accent" });
+        chips.push({ text: dirMode === "reverse" ? "⇄ Reverse" : "→ Direct", tone: dirMode === "reverse" ? "accent" : "neutral" });
+        if (hasSpoof) chips.push({ text: isHalfSpoof ? `Half-Spoof ${khSpoof}` : "Spoof", tone: "accent" });
+        specs.push(
+            { key: "encap", label: "Encapsulation", value: enc === "ipx" ? `IPX (${ipxProf})` : "TCP (BHC4)", mono: true },
+            { key: "direction", label: t("tunnels.wiz_direction", {}, "Connection Direction"), value: dirMode === "reverse" ? "Reverse (Kharej → Iran)" : "Direct (Iran → Kharej)", mono: false },
+            { key: "port", label: t("tunnels.wiz_port", {}, "Transport Port"), value: enc === "tcp" && port ? `TCP ${port}` : "Raw IPX", mono: true },
+        );
+    } else if (proto === "udp_rotate") {
         const rotBytes = tun?.rotate_bytes ?? ir?.rotate_bytes ?? kh?.rotate_bytes ?? 16384;
         const rotPkts = tun?.rotate_pkts ?? ir?.rotate_pkts ?? kh?.rotate_pkts ?? 20;
         const rotMs = tun?.rotate_ms ?? ir?.rotate_ms ?? kh?.rotate_ms ?? 1500;
@@ -201,7 +214,7 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
         }
     }
 
-    if (proto === "tcp_tun" || proto === "udp_rotate" || proto === "gre_fou" || proto === "ipip_fou") {
+    if (proto === "tcp_tun" || proto === "udp_rotate" || proto === "gre_fou" || proto === "ipip_fou" || proto === "backhaul") {
         let spoofLabel = t("tunnels.spec_spoof_none", {}, "None (Real Server IP)");
         if (isHalfSpoof) {
             spoofLabel = t("tunnels.spec_spoof_half", {}, "Half-Spoof (Kharej White IP)");
@@ -653,7 +666,7 @@ function renderTunnelCanvasNode(item, enteringTunnelKeys = null) {
     const dirChip = specModel.chips.find(c => c && (c.text === "⇄ Reverse" || c.text === "→ Direct"));
     if (dirChip && !metaParts.includes(dirChip.text)) metaParts.push(dirChip.text);
     if (tun.source === "discovered") metaParts.push("CLI");
-    const toneMap = { ipip_fou: "tone-emerald", gre_fou: "tone-cyan", esp_direct: "tone-indigo", tcp_tun: "tone-amber", udp_rotate: "tone-cyan" };
+    const toneMap = { ipip_fou: "tone-emerald", gre_fou: "tone-cyan", esp_direct: "tone-indigo", tcp_tun: "tone-amber", udp_rotate: "tone-cyan", backhaul: "tone-emerald" };
     const iconTone = isRegistered ? (toneMap[tun.protocol] || "tone-emerald") : "tone-muted";
 
     return `

@@ -290,6 +290,13 @@ const PROTOCOL_META = {
         badge: "Rotating-Port UDP",
         transport: "UDP-ROT",
     },
+    backhaul: {
+        id: "backhaul",
+        nameKey: "tunnels.proto_backhaul_name",
+        descKey: "tunnels.proto_backhaul_desc",
+        badge: "IPX · TUN · TCP",
+        transport: "BH",
+    },
 };
 
 function getNodeById(nodeId) {
@@ -532,6 +539,7 @@ function renderNodesGrid() {
                     ${getCapBadgeHtml(caps.esp_direct, "ESP")}
                     ${getCapBadgeHtml(caps.tcp_tun, "TCP-TUN")}
                     ${getCapBadgeHtml(caps.udp_rotate, "UDP-ROTATE")}
+                    ${getCapBadgeHtml(caps.backhaul, "BACKHAUL")}
                 </div>
                 <div class="node-card-actions">
                     <button type="button" class="btn btn-secondary btn-xs" onclick="window.refreshNodeItem('${escapeHtml(node.id)}')" title="${escapeHtml(t("nodes.refresh", {}, "Refresh"))}">
@@ -606,6 +614,19 @@ function renderTunnelsGrid(tunnelEntries = getTunnelEntriesSorted()) {
                 udpTags.push("Half-Spoof");
             }
             portBadge = udpTags.join(" · ");
+        } else if (tun.protocol === "backhaul") {
+            const bhTags = [];
+            const enc = (tun.encapsulation || ir?.encapsulation || "ipx").toLowerCase();
+            const prof = (tun.ipx_profile || ir?.ipx_profile || "udp").toUpperCase();
+            const dirMode = (tun.direction || ir?.direction || "direct").toLowerCase();
+            bhTags.push(enc === "ipx" ? `IPX-${prof}` : `TCP:${tun.port || 8443}`);
+            bhTags.push(dirMode === "reverse" ? "Reverse" : "Direct");
+            const ls = tun.local_spoof || ir?.local_spoof || "";
+            const rs = tun.remote_spoof || ir?.remote_spoof || "";
+            if ((ls && ir?.local_real && ls !== ir.local_real) || (rs && ir?.remote_real && rs !== ir.remote_real)) {
+                bhTags.push("Spoof");
+            }
+            portBadge = bhTags.join(" · ");
         } else if (tun.protocol === "tcp_tun") {
             const tcpTags = [portBadge];
             const dirMode = (tun.direction || ir?.direction || "direct").toLowerCase();
@@ -878,6 +899,7 @@ async function handleTestNodeConnection() {
                     ${getCapBadgeHtml(caps.esp_direct, "ESP")}
                     ${getCapBadgeHtml(caps.tcp_tun, "TCP-TUN")}
                     ${getCapBadgeHtml(caps.udp_rotate, "UDP-ROTATE")}
+                    ${getCapBadgeHtml(caps.backhaul, "BACKHAUL")}
                 </div>
             `;
         }
@@ -1092,6 +1114,15 @@ export function syncWizardEspEncapVisibility() {
     if (portsGroup) portsGroup.style.display = (isEsp && encapVal === "yes") ? "grid" : "none";
 }
 
+function syncWizardBackhaulVisibility() {
+    if (wizardProto !== "backhaul") return;
+    const isIpx = (document.getElementById("wizBhEncap")?.value || "ipx") === "ipx";
+    const profGroup = document.getElementById("wizBhIpxProfileGroup");
+    if (profGroup) profGroup.style.display = isIpx ? "block" : "none";
+    const spoofGroup = document.getElementById("wizSpoofGroup");
+    if (spoofGroup) spoofGroup.style.display = isIpx ? "block" : "none";
+}
+
 export function selectWizardProtocol(proto) {
     if (!PROTOCOL_META[proto]) return;
     wizardProto = proto;
@@ -1102,18 +1133,22 @@ export function selectWizardProtocol(proto) {
     const isEsp = proto === "esp_direct";
     const isTcp = proto === "tcp_tun";
     const isUdpRot = proto === "udp_rotate";
-    const isSpoofable = proto === "gre_fou" || proto === "ipip_fou" || isTcp || isUdpRot;
+    const isBh = proto === "backhaul";
+    const isSpoofable = proto === "gre_fou" || proto === "ipip_fou" || isTcp || isUdpRot || isBh;
 
     document.getElementById("wizPortGroup").style.display = isEsp ? "none" : "block";
     document.getElementById("wizGreKeyGroup").style.display = isGre ? "block" : "none";
     const wizDirEl = document.getElementById("wizDirectionGroup");
-    if (wizDirEl) wizDirEl.style.display = (isEsp || isTcp || isUdpRot) ? "block" : "none";
+    if (wizDirEl) wizDirEl.style.display = (isEsp || isTcp || isUdpRot || isBh) ? "block" : "none";
     document.getElementById("wizSpoofGroup").style.display = isSpoofable ? "block" : "none";
     document.getElementById("wizEspEncapGroup").style.display = isEsp ? "block" : "none";
     document.getElementById("wizEspModeGroup").style.display = isEsp ? "block" : "none";
     syncWizardEspEncapVisibility();
     document.getElementById("wizTcpTunGroup").style.display = isTcp ? "grid" : "none";
-    document.getElementById("wizPskGroup").style.display = (isEsp || isTcp || isUdpRot) ? "block" : "none";
+    const wizBhEl = document.getElementById("wizBackhaulGroup");
+    if (wizBhEl) wizBhEl.style.display = isBh ? "grid" : "none";
+    syncWizardBackhaulVisibility();
+    document.getElementById("wizPskGroup").style.display = (isEsp || isTcp || isUdpRot || isBh) ? "block" : "none";
     refreshTunnelRecommendation();
 }
 
@@ -1238,6 +1273,14 @@ async function handleDeployTunnelSubmit(e) {
         ecmp_guard: parseInt(document.getElementById("wizEcmpGuard")?.value || "1", 10),
         direction: document.getElementById("wizDirection")?.value || "direct",
     };
+    if (wizardProto === "backhaul") {
+        payload.encapsulation = document.getElementById("wizBhEncap")?.value || "ipx";
+        payload.ipx_profile = document.getElementById("wizBhIpxProfile")?.value || "udp";
+        if (payload.encapsulation === "tcp") {
+            payload.local_spoof = "";
+            payload.remote_spoof = "";
+        }
+    }
     if (wizardProto === "esp_direct") {
         payload.encap = document.getElementById("wizEspEncap")?.value || "no";
         if (payload.encap === "yes") {
@@ -1423,6 +1466,16 @@ function syncRebuildEspEncapVisibility() {
     if (portGroup && isEsp) portGroup.style.display = encapVal === "yes" ? "none" : "block";
 }
 
+function syncRebuildBackhaulVisibility() {
+    const bhGroup = document.getElementById("rebBackhaulGroup");
+    if (!bhGroup || bhGroup.style.display === "none") return;
+    const isIpx = (document.getElementById("rebBhEncap")?.value || "ipx") === "ipx";
+    const profGroup = document.getElementById("rebBhIpxProfileGroup");
+    if (profGroup) profGroup.style.display = isIpx ? "block" : "none";
+    const spoofGroup = document.getElementById("rebSpoofGroup");
+    if (spoofGroup) spoofGroup.style.display = isIpx ? "block" : "none";
+}
+
 export function closeRebuildTunnelModal() {
     rebuildTargetIdx = -1;
     closeJobProgressModal("rebuildTunnelModal", () => rebuildJobPollTimer, () => { rebuildJobPollTimer = null; });
@@ -1441,9 +1494,10 @@ export function openRebuildTunnelModal(idx) {
     const isEsp = tun.protocol === "esp_direct";
     const isTcp = tun.protocol === "tcp_tun";
     const isUdpRot = tun.protocol === "udp_rotate";
-    const isSpoofable = tun.protocol === "gre_fou" || tun.protocol === "ipip_fou" || isTcp || isUdpRot;
+    const isBh = tun.protocol === "backhaul";
+    const isSpoofable = tun.protocol === "gre_fou" || tun.protocol === "ipip_fou" || isTcp || isUdpRot || isBh;
     const rebDirEl = document.getElementById("rebDirectionGroup");
-    if (rebDirEl) rebDirEl.style.display = (isEsp || isTcp || isUdpRot) ? "block" : "none";
+    if (rebDirEl) rebDirEl.style.display = (isEsp || isTcp || isUdpRot || isBh) ? "block" : "none";
     const rebDirSel = document.getElementById("rebDirection");
     if (rebDirSel) rebDirSel.value = (tun.direction || ir?.direction || "direct").toLowerCase();
 
@@ -1470,6 +1524,15 @@ export function openRebuildTunnelModal(idx) {
     if (rebSpoofGroup) rebSpoofGroup.style.display = isSpoofable ? "block" : "none";
     const rebTcpGroup = document.getElementById("rebTcpTunGroup");
     if (rebTcpGroup) rebTcpGroup.style.display = isTcp ? "grid" : "none";
+    const rebBhGroup = document.getElementById("rebBackhaulGroup");
+    if (rebBhGroup) rebBhGroup.style.display = isBh ? "grid" : "none";
+    if (isBh) {
+        const rebBhEncap = document.getElementById("rebBhEncap");
+        if (rebBhEncap) rebBhEncap.value = (tun.encapsulation || ir?.encapsulation || "ipx").toLowerCase();
+        const rebBhProf = document.getElementById("rebBhIpxProfile");
+        if (rebBhProf) rebBhProf.value = (tun.ipx_profile || ir?.ipx_profile || "udp").toLowerCase();
+        syncRebuildBackhaulVisibility();
+    }
 
     if (isEsp) {
         const curEncap = (tun.encap || ir?.encap) === "yes" ? "yes" : "no";
@@ -1545,12 +1608,20 @@ async function handleRebuildTunnelSubmit(e) {
             if (rp >= 1 && rp <= 65535) payload.remote_port = rp;
         }
     }
-    if (tun.protocol === "gre_fou" || tun.protocol === "ipip_fou" || tun.protocol === "tcp_tun" || tun.protocol === "udp_rotate") {
+    if (tun.protocol === "gre_fou" || tun.protocol === "ipip_fou" || tun.protocol === "tcp_tun" || tun.protocol === "udp_rotate" || tun.protocol === "backhaul") {
         payload.local_spoof = (document.getElementById("rebLocalSpoof")?.value || "").trim();
         payload.remote_spoof = (document.getElementById("rebRemoteSpoof")?.value || "").trim();
     }
-    if (tun.protocol === "esp_direct" || tun.protocol === "tcp_tun" || tun.protocol === "udp_rotate") {
+    if (tun.protocol === "esp_direct" || tun.protocol === "tcp_tun" || tun.protocol === "udp_rotate" || tun.protocol === "backhaul") {
         payload.direction = document.getElementById("rebDirection")?.value || "direct";
+    }
+    if (tun.protocol === "backhaul") {
+        payload.encapsulation = document.getElementById("rebBhEncap")?.value || "ipx";
+        payload.ipx_profile = document.getElementById("rebBhIpxProfile")?.value || "udp";
+        if (payload.encapsulation === "tcp") {
+            payload.local_spoof = "";
+            payload.remote_spoof = "";
+        }
     }
     if (tun.protocol === "tcp_tun") {
         const sVal = parseInt(document.getElementById("rebStreams")?.value || "0", 10);
@@ -1797,7 +1868,7 @@ export function closeTunnelTestModal() {
 }
 
 function renderTunnelSpecEndpointCard(roleTitle, ep, protocol) {
-    const isSpoofable = protocol === "tcp_tun" || protocol === "udp_rotate" || protocol === "gre_fou" || protocol === "ipip_fou";
+    const isSpoofable = protocol === "tcp_tun" || protocol === "udp_rotate" || protocol === "gre_fou" || protocol === "ipip_fou" || protocol === "backhaul";
     const epStatusCls = !ep.present
         ? "badge-muted"
         : ((ep.status === "active" && ep.linkUp) ? "badge-up" : (ep.status === "active" ? "badge-warn" : "badge-down"));
@@ -1998,6 +2069,7 @@ export function initTunnelsSection() {
     document.getElementById("btnWizDone")?.addEventListener("click", closeTunnelWizardModal);
     document.getElementById("tunnelWizardForm")?.addEventListener("submit", handleDeployTunnelSubmit);
     document.getElementById("wizEspEncap")?.addEventListener("change", syncWizardEspEncapVisibility);
+    document.getElementById("wizBhEncap")?.addEventListener("change", syncWizardBackhaulVisibility);
     document.getElementById("btnWizHalfSpoof")?.addEventListener("click", () => {
         applyHalfSpoofInputs(
             "wizLocalSpoof",
@@ -2020,6 +2092,7 @@ export function initTunnelsSection() {
     document.getElementById("btnCancelRebuildTunnel")?.addEventListener("click", closeRebuildTunnelModal);
     document.getElementById("btnRebDone")?.addEventListener("click", closeRebuildTunnelModal);
     document.getElementById("rebEncap")?.addEventListener("change", syncRebuildEspEncapVisibility);
+    document.getElementById("rebBhEncap")?.addEventListener("change", syncRebuildBackhaulVisibility);
     document.getElementById("btnRebHalfSpoof")?.addEventListener("click", () => {
         const tun = cachedTunnels[rebuildTargetIdx];
         if (!tun || !tun.iran) return;

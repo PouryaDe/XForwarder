@@ -164,6 +164,7 @@ _TUNNEL_PROTOCOL_FILES: Dict[str, Tuple[str, ...]] = {
     "ipip_fou": ("ipip-fou.sh",),
     "tcp_tun": ("tcptun.sh", "tcptun.c"),
     "udp_rotate": ("udptun.sh", "udptun.c"),
+    "backhaul": ("backhaul.sh",),
 }
 _RAW_TUNNELS_BASE_URL = "https://raw.githubusercontent.com/PouryaDe/XForwarder/main/tunnels"
 
@@ -406,7 +407,7 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
             return False, "gre_key must be between 1 and 4294967295", {}
         clean["gre_key"] = gkey
 
-    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate"):
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "backhaul"):
         ls = str(raw.get("local_spoof", "") or "").strip()
         rs = str(raw.get("remote_spoof", "") or "").strip()
         half_spoof = bool(raw.get("half_spoof", False))
@@ -458,7 +459,7 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
         if "auto_probe_ports" in raw:
             clean["auto_probe_ports"] = bool(raw.get("auto_probe_ports"))
 
-    if proto in ("esp_direct", "tcp_tun", "udp_rotate"):
+    if proto in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul"):
         raw_dir = str(raw.get("direction", "direct") or "direct").strip().lower()
         if raw_dir not in ("direct", "reverse"):
             return False, "direction must be 'direct' or 'reverse'", {}
@@ -519,6 +520,23 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
             return False, "UDP-ROTATE PSK must be 4-64 alphanumeric, '-' or '_' characters", {}
         clean["rotate_bytes"], clean["rotate_pkts"], clean["rotate_ms"] = rot_bytes, rot_pkts, rot_ms
         clean["race_small"], clean["obfs"], clean["psk"] = race_small, raw_obfs, psk
+
+    if proto == "backhaul":
+        encap = str(raw.get("encapsulation", "ipx") or "ipx").strip().lower()
+        if encap not in ("ipx", "tcp"):
+            return False, "Backhaul encapsulation must be 'ipx' or 'tcp'", {}
+        ipx_prof = str(raw.get("ipx_profile", "udp") or "udp").strip().lower()
+        if ipx_prof not in ("udp", "tcp", "icmp", "ipip", "gre", "bip"):
+            return False, "Backhaul ipx_profile must be udp, tcp, icmp, ipip, gre, or bip", {}
+        if encap == "tcp" and (clean.get("local_spoof") or clean.get("remote_spoof")):
+            if raw.get("half_spoof"):
+                clean["local_spoof"], clean["remote_spoof"] = "", ""
+            else:
+                return False, "Raw IP spoofing requires Backhaul IPX encapsulation", {}
+        psk = str(raw.get("psk", "") or "").strip() or f"xfwd-{secrets.token_hex(8)}"
+        if not _PSK_SAFE_REGEX.fullmatch(psk):
+            return False, "Backhaul PSK must be 4-64 alphanumeric, '-' or '_' characters", {}
+        clean["encapsulation"], clean["ipx_profile"], clean["psk"] = encap, ipx_prof, psk
 
     return True, "", clean
 
@@ -585,6 +603,18 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
             "--rotate-ms", str(cfg.get("rotate_ms", 1500)),
             "--race-small", str(cfg.get("race_small", 2)),
             "--obfs", str(cfg.get("obfs", "xor") or "xor"),
+            "--psk", cfg["psk"],
+            "--direction", str(cfg.get("direction", "direct") or "direct"),
+        ])
+        ls, rs = cfg.get("local_spoof", ""), cfg.get("remote_spoof", "")
+        if ls and rs and (ls != cfg["iran_public_ip"] or rs != cfg["kharej_public_ip"]):
+            args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
+    elif proto == "backhaul":
+        args.extend([
+            "--transport", "tun",
+            "--encapsulation", str(cfg.get("encapsulation", "ipx") or "ipx"),
+            "--ipx-profile", str(cfg.get("ipx_profile", "udp") or "udp"),
+            "--port", str(cfg.get("port", 8443)),
             "--psk", cfg["psk"],
             "--direction", str(cfg.get("direction", "direct") or "direct"),
         ])
@@ -782,7 +812,7 @@ def deploy_tunnel_pair_sync(
         "port": deploy_cfg.get("port", meta["default_port"]),
         "created_at": int(time.time()),
     }
-    if proto in ("esp_direct", "tcp_tun", "udp_rotate"):
+    if proto in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul"):
         record["direction"] = deploy_cfg.get("direction", "direct")
     if proto == "esp_direct":
         record["encap"] = deploy_cfg["encap"]
@@ -790,13 +820,11 @@ def deploy_tunnel_pair_sync(
             record["local_port"] = int(deploy_cfg["local_port"])
         if deploy_cfg.get("remote_port"):
             record["remote_port"] = int(deploy_cfg["remote_port"])
-    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate"):
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "backhaul"):
         if deploy_cfg.get("local_spoof"):
             record["local_spoof"] = deploy_cfg["local_spoof"]
         if deploy_cfg.get("remote_spoof"):
             record["remote_spoof"] = deploy_cfg["remote_spoof"]
-    if proto in ("tcp_tun", "udp_rotate"):
-        record["direction"] = str(deploy_cfg.get("direction", "direct") or "direct")
     if proto == "tcp_tun":
         record["streams"] = int(deploy_cfg["streams"])
         record["race"] = int(deploy_cfg["race"])
@@ -810,6 +838,9 @@ def deploy_tunnel_pair_sync(
         record["rotate_ms"] = int(deploy_cfg.get("rotate_ms", 1500))
         record["race_small"] = int(deploy_cfg.get("race_small", 2))
         record["obfs"] = str(deploy_cfg.get("obfs", "xor") or "xor")
+    elif proto == "backhaul":
+        record["encapsulation"] = str(deploy_cfg.get("encapsulation", "ipx") or "ipx")
+        record["ipx_profile"] = str(deploy_cfg.get("ipx_profile", "udp") or "udp")
     with _TUNNELS_LOCK:
         managed = [m for m in load_managed_tunnels(tunnels_path_override) if m.get("pair_id") != pair_id]
         managed.append(record)
@@ -1151,6 +1182,13 @@ def _read_endpoint_rebuild_metadata(
         "'stream_ttl':c.get('STREAM_TTL',''),'obfs':c.get('OBFS',''),'ecmp_guard':c.get('ECMP_GUARD',''),"
         "'rotate_bytes':c.get('ROTATE_BYTES',''),'rotate_pkts':c.get('ROTATE_PKTS',''),'rotate_ms':c.get('ROTATE_MS',''),"
         "'local_spoof':c.get('LOCAL_SPOOF',''),'remote_spoof':c.get('REMOTE_SPOOF','')}\n"
+        "elif proto=='backhaul':\n"
+        " c=kv(f'/etc/backhaul/bh-{tid}.env')\n"
+        " d={'local_real':c.get('LOCAL_REAL',''),'remote_real':c.get('REMOTE_REAL',''),'wan_iface':c.get('IF_WAN',''),"
+        "'local_tun':c.get('LOCAL_TUN',''),'remote_tun':c.get('REMOTE_TUN',''),'mtu':c.get('MTU',''),"
+        "'port':c.get('PORT',''),'psk':c.get('PSK',''),'encapsulation':c.get('ENCAPSULATION',''),"
+        "'ipx_profile':c.get('IPX_PROFILE',''),'direction':c.get('DIRECTION',''),"
+        "'local_spoof':c.get('LOCAL_SPOOF',''),'remote_spoof':c.get('REMOTE_SPOOF','')}\n"
         "else:\n"
         " v=kv(f'/usr/local/bin/{ifn}-up.sh')\n"
         " d={'local_real':v.get('LOCAL_REAL',''),'remote_real':v.get('REMOTE_REAL',''),'wan_iface':v.get('IF_WAN',''),"
@@ -1291,7 +1329,7 @@ def _collect_rebuild_cfg(
 
     if proto == "gre_fou":
         raw_cfg["gre_key"] = _pick(ir_meta.get("gre_key"), kh_meta.get("gre_key"), ir_ep.get("gre_key"), (mrec or {}).get("gre_key"), iran_tid)
-    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate"):
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "backhaul"):
         # Honor explicit override keys (including "" to clear spoofing back to real IPs)
         if "half_spoof" in overrides:
             raw_cfg["half_spoof"] = bool(overrides["half_spoof"])
@@ -1303,7 +1341,7 @@ def _collect_rebuild_cfg(
             raw_cfg["remote_spoof"] = str(overrides["remote_spoof"] or "").strip()
         else:
             raw_cfg["remote_spoof"] = str(_pick(ir_meta.get("remote_spoof"), ir_ep.get("remote_spoof"), (mrec or {}).get("remote_spoof"), "") or "")
-    if proto in ("esp_direct", "tcp_tun", "udp_rotate"):
+    if proto in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul"):
         raw_cfg["direction"] = str(overrides.get("direction") or (mrec or {}).get("direction") or ir_meta.get("direction") or kh_meta.get("direction") or ir_ep.get("direction") or "direct").lower()
     if proto == "esp_direct":
         old_encap = str(_pick(ir_meta.get("encap"), ir_ep.get("encap"), (mrec or {}).get("encap"), "no") or "no").lower()
@@ -1348,6 +1386,10 @@ def _collect_rebuild_cfg(
         raw_cfg["rotate_ms"] = _pick(overrides.get("rotate_ms"), (mrec or {}).get("rotate_ms"), ir_meta.get("rotate_ms"), kh_meta.get("rotate_ms"), ir_ep.get("rotate_ms"), 1500)
         raw_cfg["race_small"] = _pick(overrides.get("race_small"), (mrec or {}).get("race_small"), ir_meta.get("race_small"), kh_meta.get("race_small"), ir_ep.get("race_small"), 2)
         raw_cfg["obfs"] = str(overrides["obfs"] if "obfs" in overrides else (_pick(ir_meta.get("obfs"), kh_meta.get("obfs"), ir_ep.get("obfs"), (mrec or {}).get("obfs"), "xor") or "xor"))
+        raw_cfg["psk"] = str(_pick(ir_meta.get("psk"), kh_meta.get("psk"), f"xfwd-{secrets.token_hex(8)}"))
+    elif proto == "backhaul":
+        raw_cfg["encapsulation"] = str(overrides.get("encapsulation") or (mrec or {}).get("encapsulation") or ir_meta.get("encapsulation") or kh_meta.get("encapsulation") or ir_ep.get("encapsulation") or "ipx").lower()
+        raw_cfg["ipx_profile"] = str(overrides.get("ipx_profile") or (mrec or {}).get("ipx_profile") or ir_meta.get("ipx_profile") or kh_meta.get("ipx_profile") or ir_ep.get("ipx_profile") or "udp").lower()
         raw_cfg["psk"] = str(_pick(ir_meta.get("psk"), kh_meta.get("psk"), f"xfwd-{secrets.token_hex(8)}"))
 
     return validate_create_tunnel_payload(raw_cfg)
@@ -2189,6 +2231,8 @@ def test_tunnel_end_to_end(
             extra_cmd = f"ip fou show 2>/dev/null | awk -v p={port} '$2 == p {{ok=1}} END{{exit !ok}}' && echo FOU_UP=1 || echo FOU_UP=0"
         elif proto == "udp_rotate":
             extra_cmd = f"ss -Hunp 2>/dev/null | grep -q udptun && echo UDP_UP=1 || echo UDP_UP=0"
+        elif proto == "backhaul":
+            extra_cmd = "pgrep -x backhaul >/dev/null 2>&1 && echo BH_UP=1 || echo BH_UP=0"
         else:
             extra_cmd = f"ss -Htn state established '( sport = :{port} or dport = :{port} )' 2>/dev/null | grep -q . && echo TCP_ESTAB=1 || echo TCP_ESTAB=0"
 
@@ -2225,6 +2269,12 @@ def test_tunnel_end_to_end(
                 diagnosis.append(f"{side_label}: Kernel FOU listener on UDP/{port} is missing.")
             elif svc_ok and ping_stats["loss_pct"] == 100.0:
                 diagnosis.append(f"{side_label}: FOU listener active but peer unreachable — verify UDP/{port} firewall & matching GRE/FOU settings.")
+        elif proto == "backhaul":
+            proto_ok = kv.get("BH_UP") == "1"
+            if svc_ok and not proto_ok:
+                diagnosis.append(f"{side_label}: Backhaul core process is not running — check journalctl -u {svc_name}.")
+            elif svc_ok and ping_stats["loss_pct"] == 100.0:
+                diagnosis.append(f"{side_label}: Backhaul process active but peer unreachable — verify PSK, IPX profile/port {port}, and peer firewall.")
         else:
             proto_ok = kv.get("TCP_ESTAB") == "1"
             if svc_ok and not proto_ok:

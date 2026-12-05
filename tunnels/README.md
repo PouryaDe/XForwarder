@@ -12,6 +12,7 @@
 | [`GRE-FOU`](./GRE-FOU/README.md) | GRE over Foo-over-UDP | `gre<ID>` | `10.80.<ID>.0/30` | سازگاری بالا و پشتیبانی از GRE Key و اسپوفینگ اختیاری |
 | [`IPIP-FOU`](./IPIP-FOU/README.md) | IPIP over Foo-over-UDP | `ipip<ID>` | `10.81.<ID>.0/30` | سبک‌ترین کپسوله‌سازی UDP با کمترین سربار (۲۸ بایت) و بدون امضای GRE |
 | [`TCP-TUN`](./TCP-TUN/README.md) | L3 TUN over Multi-Stream TCP | `tcptun<ID>` | `10.88.<ID>.0/30` | دور زدن محدودیت، پکت‌لاست یا اختلال UDP و ESP با بستر TCP چندجریانی |
+| [`BACKHAUL`](./BACKHAUL/README.md) | Backhaul Go Core (TUN/IPX, TUN/TCP, TCP) | `bh<ID>` | `10.90.<ID>.0/30` | تونل TUN روی IPX (UDP/TCP/ICMP/IPIP/GRE/BIP با Spoof) یا TCP اصالت‌سنجی‌شده |
 
 ---
 
@@ -31,6 +32,9 @@ sudo bash tunnels/IPIP-FOU/ipip-fou.sh
 
 # TCP-TUN
 sudo bash tunnels/TCP-TUN/tcptun.sh
+
+# BACKHAUL (TCP / TUN-IPX / TUN-TCP)
+sudo bash tunnels/BACKHAUL/backhaul.sh
 ```
 
 > هر تونلی که با این اسکریپت‌ها (حتی پیش از نصب XForwarder) راه‌اندازی شده باشد، توسط بخش **Nodes & Tunnels** در پنل XForwarder به‌صورت خودکار شناسایی (`Discovered`) و قابل تست و اتصال به قوانین فورواردینگ خواهد بود.
