@@ -166,7 +166,7 @@ function _formatLoss50BadgeImpl(lossInfo, fallbackLoss = null, noIcon = false, w
                 displayLoss = `${loss}% loss`;
             } else {
                 tooltip += ` · Active rolling probe: ${fbLoss}% loss`;
-                displayLoss = `${fbLoss}% probe loss`;
+                displayLoss = noIcon ? `${fbLoss}% loss` : `${fbLoss}% probe loss`;
             }
         } else if (fbLoss > 0) {
             tooltip += ` · Active rolling probe: ${fbLoss}% loss`;

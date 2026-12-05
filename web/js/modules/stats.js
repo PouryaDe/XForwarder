@@ -914,17 +914,21 @@ export function renderNetworkTopology(network) {
 
                 const isUp = effTun.state === "UP";
                 let pingClass = "lat-down";
-                let pingText = "Interface Down";
+                let pingText = "Down";
+                let pingTitle = "Interface Down";
                 if (isUp) {
                     if (effTun.reachable && effTun.latency_ms !== null && effTun.latency_ms !== undefined && effTun.latency_ms > 0) {
                         pingClass = effTun.latency_ms < 100 ? "lat-good" : (effTun.latency_ms <= 200 ? "lat-mid" : "lat-high");
                         pingText = `${effTun.latency_ms} ms`;
+                        pingTitle = "Real-time roundtrip latency probe";
                     } else if (effTun.target_to_ping) {
                         pingClass = "lat-unreachable";
-                        pingText = "Unreachable";
+                        pingText = "Timeout";
+                        pingTitle = "Unreachable (Ping Timeout)";
                     } else {
                         pingClass = "lat-down";
-                        pingText = "No Peer Target";
+                        pingText = "N/A";
+                        pingTitle = "No Peer Target";
                     }
                 }
 
@@ -1027,7 +1031,7 @@ export function renderNetworkTopology(network) {
                         </div>
                         <div class="tunnel-card-footer">
                             <div class="tunnel-telemetry-pills">
-                                <div class="tunnel-ping-pill ${pingClass}" title="Real-time roundtrip latency probe">
+                                <div class="tunnel-ping-pill ${pingClass}" title="${escapeHtml(pingTitle)}">
                                     <span>${pingText}</span>
                                 </div>
                                 ${tunnelLossBadge ? `<span class="tunnel-footer-sep" aria-hidden="true">|</span>${tunnelLossBadge}` : ""}

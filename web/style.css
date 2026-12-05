@@ -3231,9 +3231,9 @@ input:-webkit-autofill:active {
 .tunnel-remote-name {
     font-size: 0.68rem;
     font-weight: 600;
-    color: var(--accent-text);
-    background: var(--accent-wash);
-    border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+    color: var(--text-secondary);
+    background: color-mix(in srgb, var(--raise-2) 86%, transparent);
+    border: 1px solid var(--line);
     padding: 1px 6px;
     border-radius: 5px;
     max-width: 96px;
