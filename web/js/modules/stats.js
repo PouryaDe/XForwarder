@@ -962,8 +962,12 @@ export function renderNetworkTopology(network) {
                 const portsBadgeHtml = `<button type="button" class="tunnel-ports-tag ${portCls} is-clickable" onclick="openTunnelPorts(decodeURIComponent('${encodedTName}'))" title="${escapeHtml(portTitle)}">${escapeHtml(portText)}</button>`;
 
                 const cleanType = String(effTun.type || "").replace(/\s+Tunnel\b/gi, "").trim();
+                const isReverse = effTun.direction === "reverse";
+                const dirSvg = isReverse
+                    ? `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`
+                    : `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>`;
                 const dirPart = effTun.direction
-                    ? `<span class="tunnel-dir-tag ${effTun.direction === 'reverse' ? 'dir-reverse' : 'dir-direct'}"> &middot; ${effTun.direction === 'reverse' ? 'Reverse' : 'Direct'}</span>`
+                    ? `<span class="tunnel-dir-tag ${isReverse ? 'dir-reverse' : 'dir-direct'}" title="${isReverse ? 'Reverse Tunnel' : 'Direct Tunnel'}">${dirSvg}</span>`
                     : "";
 
                 const rxBps = Number(effTun.rx_rate_bps) || 0;
