@@ -20,7 +20,7 @@
   "fast_probe_burst": 5,
   "max_primary_latency_ms": 150,
   "dsr_ct_sync_enabled": false,
-  "dsr_ct_sync_idle_seconds": 300,
+  "dsr_ct_sync_idle_seconds": 600,
   "system_update": {
     "transport_mode": "auto",
     "tunnel_iface": "",

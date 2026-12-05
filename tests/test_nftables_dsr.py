@@ -864,9 +864,16 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertEqual(mock_sync.call_args.kwargs.get("bindings"), [])
             self.assertNotIn("chain dsr_route_output", rs)
 
-            # Opt-in: enabling dsr_ct_sync_enabled activates raw_output notrack & reconciles bindings
+            # Opt-in: toggling dsr_ct_sync_enabled / idle_seconds must invalidate engine fingerprint
+            fp_off = eng._get_rules_fingerprint()
             eng.config["dsr_ct_sync_enabled"] = True
             eng.config["dsr_ct_sync_idle_seconds"] = 420
+            fp_on = eng._get_rules_fingerprint()
+            self.assertNotEqual(fp_off, fp_on)
+            eng.config["dsr_ct_sync_idle_seconds"] = 600
+            self.assertNotEqual(fp_on, eng._get_rules_fingerprint())
+            eng.config["dsr_ct_sync_idle_seconds"] = 420
+
             captured.clear()
             with patch("core.engine.apply_nftables", side_effect=fake_apply_nft), \
                  patch("core.engine.apply_haproxy", return_value=(True, None)), \
@@ -2235,7 +2242,7 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertNotIn("--ip ", unit_txt)
             self.assertIn(f"--ports-file {ports_file}", unit_txt)
             self.assertIn(f"--mark {DSR_CT_SYNC_MARK}", unit_txt)
-            self.assertIn("--idle-sec 300", unit_txt)
+            self.assertIn("--idle-sec 600", unit_txt)
             self.assertIn("MemoryMax=128M", unit_txt)
             self.assertIn("CPUQuota=15%", unit_txt)
 
@@ -2297,11 +2304,11 @@ class TestNFTablesDSRMethods(unittest.TestCase):
                 self.assertEqual(f.read(), "198.51.100.25 443\n198.51.100.26 9111\n")
             self.assertTrue(any(c[:2] == ["/bin/systemctl", "restart"] for c in cmds))
 
-            # Migration normalization guarantees opt-in False default & bounded idle timeout
+            # Migration normalization guarantees opt-in False default & bounded 600s idle timeout
             from core.config_manager import migrate_and_normalize_config
             migrated, _ = migrate_and_normalize_config({})
             self.assertFalse(migrated["dsr_ct_sync_enabled"])
-            self.assertEqual(migrated["dsr_ct_sync_idle_seconds"], 300)
+            self.assertEqual(migrated["dsr_ct_sync_idle_seconds"], 600)
 
 
 if __name__ == "__main__":
