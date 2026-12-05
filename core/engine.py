@@ -84,6 +84,10 @@ from core.route_quality import (
     summarize_cycle, aggregate_window, compute_score, classify_status,
     decide_route, pick_best_now, resolve_rule_policy
 )
+try:
+    from core.dsr_ct_sync import DSR_CT_SYNC_MARK, ensure_dsr_ct_sync
+except ImportError:
+    from dsr_ct_sync import DSR_CT_SYNC_MARK, ensure_dsr_ct_sync
 
 try:
     from core.metrics import parse_ping_output, sanitize_target_host, LossMonitorScheduler
@@ -1800,6 +1804,7 @@ class XForwarderEngine:
         wan_ip_cache: Dict[Tuple[str, int], Optional[str]] = {}
         has_untracked = False
         dsr_ifaces: Set[str] = set()
+        dsr_synack_bindings: Set[Tuple[str, int]] = set()
         use_transparent_bind: Optional[bool] = None
         protected_ports = get_protected_ports(self.config)
         web_port = int((self.config.get("web") or {}).get("port", 8090) or 8090)
@@ -2012,6 +2017,7 @@ class XForwarderEngine:
                             tun_if = detected_if
                     has_untracked = True
                     dsr_ifaces.add(wan_iface)
+                    dsr_synack_bindings.add((iran_ip, client_p))
                     if tun_if:
                         dsr_ifaces.add(tun_if)
                         tun_in_match = f'iifname "{tun_if}" '
@@ -2286,6 +2292,9 @@ class XForwarderEngine:
                 "throw_ips": sorted(peers),
             })
 
+        if dsr_synack_bindings:
+            nft_raw_output_rules.append(f"        meta mark {DSR_CT_SYNC_MARK} notrack")
+
         nft_kwargs: Dict[str, Any] = {}
         if nft_extra_chains:
             nft_kwargs["extra_chains"] = nft_extra_chains
@@ -2314,6 +2323,14 @@ class XForwarderEngine:
         ok_nft, err_nft = self._apply_nftables(nft_dnat_rules, **nft_kwargs)
         if ok_nft:
             self._last_dsr_direct_routes = list(dsr_direct_routes)
+            try:
+                ok_sync, err_sync = ensure_dsr_ct_sync(
+                    wan_iface, bindings=sorted(dsr_synack_bindings), web_port=web_port
+                )
+                if not ok_sync and err_sync:
+                    print(f"[WARN] DSR conntrack sync warning: {err_sync}", file=sys.stderr)
+            except Exception as sync_exc:
+                print(f"[WARN] DSR conntrack sync error: {sync_exc}", file=sys.stderr)
         elif err_nft:
             errors.append(err_nft)
 

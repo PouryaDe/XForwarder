@@ -4,7 +4,10 @@
 #include <stdint.h>
 #include <sys/socket.h>
 
+#define IPPROTO_IP 0
 #define IPPROTO_TCP 6
+#define IPPROTO_RAW 255
+#define IP_HDRINCL 3
 #define INADDR_ANY ((in_addr_t)0x00000000U)
 
 typedef uint32_t in_addr_t;

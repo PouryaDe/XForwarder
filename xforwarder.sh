@@ -14,7 +14,7 @@ if [[ "${NONINTERACTIVE:-0}" != "1" && "${YES:-0}" != "1" && ! -t 0 && -r /dev/t
     fi
 fi
 
-SCRIPT_VERSION="1.19.1"
+SCRIPT_VERSION="1.20.0"
 INSTALL_DIR="/opt/xforwarder"
 CONFIG_DIR="/etc/xforwarder"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -725,15 +725,29 @@ EOF
     def_iface=$(detect_wan_iface)
 
     # Golden NIC offload tuning: TSO/GSO on for low CPU proxying, GRO off to prevent GRE/IPIP tunnel drops;
-    # disable UDP tunnel segmentation offload to prevent virtual/NIC checksum & GSO bugs on FOU tunnels
+    # disable UDP tunnel segmentation offload to prevent virtual/NIC checksum & GSO bugs on FOU tunnels.
+    # Check current offload state first so updates do not momentarily reset the live NIC datapath.
     if command -v ethtool >/dev/null 2>&1 && [[ -n "$def_iface" ]]; then
-        ethtool -K "$def_iface" tso on gso on gro off >/dev/null 2>&1 || true
-        ethtool -K "$def_iface" tx-udp_tnl-segmentation off tx-udp_tnl-csum-segmentation off >/dev/null 2>&1 || true
+        local cur_offload
+        cur_offload=$(ethtool -k "$def_iface" 2>/dev/null || true)
+        if ! { grep -qE '^tcp-segmentation-offload:\s*on\b' <<<"$cur_offload" && \
+               grep -qE '^generic-segmentation-offload:\s*on\b' <<<"$cur_offload" && \
+               grep -qE '^generic-receive-offload:\s*off\b' <<<"$cur_offload"; }; then
+            ethtool -K "$def_iface" tso on gso on gro off >/dev/null 2>&1 || true
+        fi
+        if grep -qE '^tx-udp_tnl(-csum)?-segmentation:\s*on\b' <<<"$cur_offload"; then
+            ethtool -K "$def_iface" tx-udp_tnl-segmentation off tx-udp_tnl-csum-segmentation off >/dev/null 2>&1 || true
+        fi
     fi
 
-    # Raise fq flow_limit from kernel default 100p to 1000p to prevent tail drops on single-tuple UDP tunnels
+    # Raise fq flow_limit from kernel default 100p to 1000p to prevent tail drops on single-tuple UDP tunnels;
+    # skip replacing root qdisc if fq flow_limit 1000p is already active to avoid flushing live queues.
     if (( bbr )) && command -v tc >/dev/null 2>&1 && [[ -n "$def_iface" ]]; then
-        tc qdisc replace dev "$def_iface" root fq flow_limit 1000 >/dev/null 2>&1 || tc qdisc replace dev "$def_iface" root fq >/dev/null 2>&1 || true
+        local cur_qdisc
+        cur_qdisc=$(tc qdisc show dev "$def_iface" 2>/dev/null || true)
+        if ! grep -qE 'qdisc fq .*flow_limit 1000p' <<<"$cur_qdisc"; then
+            tc qdisc replace dev "$def_iface" root fq flow_limit 1000 >/dev/null 2>&1 || tc qdisc replace dev "$def_iface" root fq >/dev/null 2>&1 || true
+        fi
     fi
 
     msg_ok "Kernel network tuning and system limits applied (Profile: ${sys_mem_mb}MB RAM, BBR=$(( bbr )))."
@@ -1335,6 +1349,33 @@ update_xforwarder() {
 
     if [[ -n "$cleanup_tmp" && -d "$cleanup_tmp" ]]; then
         rm -rf "$cleanup_tmp"
+    fi
+
+    # Pre-build DSR conntrack lifecycle synchronizer only on panels actively using nftables_dsr_synack
+    if [[ -f "$active_cfg" ]] && grep -q '"nftables_dsr_synack"' "$active_cfg" 2>/dev/null; then
+        if ! command -v gcc >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+            msg_info "Installing gcc for DSR conntrack synchronizer..."
+            apt_install_safe gcc libc6-dev || true
+        fi
+        if command -v gcc >/dev/null 2>&1 && [[ -f "$INSTALL_DIR/core/dsr_ct_sync.c" ]]; then
+            local ct_dir="/usr/local/lib/xfwd-dsr-ct-sync"
+            local ct_bin="${ct_dir}/xfwd_dsr_ct_sync"
+            local ct_sha="${ct_dir}/xfwd_dsr_ct_sync.sha256"
+            local src_sha cur_sha
+            src_sha=$(sha256sum "$INSTALL_DIR/core/dsr_ct_sync.c" 2>/dev/null | awk '{print $1}')
+            cur_sha=$(cat "$ct_sha" 2>/dev/null || true)
+            if [[ ! -x "$ct_bin" || "$src_sha" != "$cur_sha" ]]; then
+                mkdir -p "$ct_dir"
+                if gcc -O2 -Wall -Wextra -Werror "$INSTALL_DIR/core/dsr_ct_sync.c" -o "${ct_bin}.tmp.$$" >/dev/null 2>&1; then
+                    chmod 755 "${ct_bin}.tmp.$$"
+                    mv -f "${ct_bin}.tmp.$$" "$ct_bin"
+                    printf '%s\n' "$src_sha" > "${ct_sha}.tmp.$$"
+                    mv -f "${ct_sha}.tmp.$$" "$ct_sha"
+                else
+                    rm -f "${ct_bin}.tmp.$$" 2>/dev/null || true
+                fi
+            fi
+        fi
     fi
 
     # Apply latest kernel network tuning & NIC offloads automatically on update
@@ -2420,15 +2461,18 @@ uninstall_xforwarder() {
 
     echo ""
     msg_info "Stopping and disabling XForwarder services..."
-    systemctl stop xfwd-restart-job.service xforwarder-update.service \
+    systemctl stop xfwd-restart-job.service xforwarder-update.service xfwd-dsr-ct-sync.service \
         "$DAEMON_SERVICE" "$WEB_SERVICE" \
         forward-manager.service forward-manager-web.service >/dev/null 2>&1 || true
-    systemctl disable "$DAEMON_SERVICE" "$WEB_SERVICE" \
+    systemctl disable "$DAEMON_SERVICE" "$WEB_SERVICE" xfwd-dsr-ct-sync.service \
         forward-manager.service forward-manager-web.service >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/xforwarder.service \
           /etc/systemd/system/xforwarder-web.service \
+          /etc/systemd/system/xfwd-dsr-ct-sync.service \
+          /etc/nftables-dsr-ct-sync.nft \
           /etc/systemd/system/forward-manager.service \
           /etc/systemd/system/forward-manager-web.service 2>/dev/null || true
+    rm -rf /usr/local/lib/xfwd-dsr-ct-sync /run/xforwarder/dsr_synack_ports.txt 2>/dev/null || true
 
     msg_info "Removing XForwarder NFTables tables & DSR Direct kernel policy routes..."
     _cleanup_xforwarder_nft_and_dsr

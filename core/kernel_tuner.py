@@ -845,21 +845,25 @@ def apply_kernel_tuning(
     if wan_iface:
         ethtool_bin = _find_system_bin("ethtool", ("/sbin", "/usr/sbin", "/bin", "/usr/bin"))
         if ethtool_bin:
-            # Check tx-checksumming first: Half-Spoof disables TX checksum offload (`tx off`),
-            # and running `tso on` in a combined call can either fail `gro off` or re-enable `tx on`.
+            # Check current offload state first so updates do not unnecessarily reset live NIC datapaths.
             tx_off = False
+            k_out = ""
             try:
                 k_res = runner([ethtool_bin, "-k", wan_iface], capture_output=True, text=True, timeout=2.0, check=False)
-                if k_res.returncode == 0 and re.search(r"^\s*tx-checksumming:\s*off\b", k_res.stdout or "", re.M):
-                    tx_off = True
+                if k_res.returncode == 0:
+                    k_out = k_res.stdout or ""
+                    if re.search(r"^\s*tx-checksumming:\s*off\b", k_out, re.M):
+                        tx_off = True
             except Exception:
                 pass
-            offload_cmds = [
-                ["-K", wan_iface, "gro", "off"],
-                ["-K", wan_iface, "gso", "on"],
-                ["-K", wan_iface, "tx-udp_tnl-segmentation", "off", "tx-udp_tnl-csum-segmentation", "off"],
-            ]
-            if not tx_off:
+            offload_cmds = []
+            if not re.search(r"^\s*generic-receive-offload:\s*off\b", k_out, re.M):
+                offload_cmds.append(["-K", wan_iface, "gro", "off"])
+            if not re.search(r"^\s*generic-segmentation-offload:\s*on\b", k_out, re.M):
+                offload_cmds.append(["-K", wan_iface, "gso", "on"])
+            if not k_out or re.search(r"^\s*tx-udp_tnl(?:-csum)?-segmentation:\s*on\b", k_out, re.M):
+                offload_cmds.append(["-K", wan_iface, "tx-udp_tnl-segmentation", "off", "tx-udp_tnl-csum-segmentation", "off"])
+            if not tx_off and not re.search(r"^\s*tcp-segmentation-offload:\s*on\b", k_out, re.M):
                 offload_cmds.append(["-K", wan_iface, "tso", "on"])
             for offload_args in offload_cmds:
                 try:

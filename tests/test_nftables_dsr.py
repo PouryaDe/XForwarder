@@ -856,7 +856,8 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertIn('iifname "esp-link" ip saddr 10.250.50.1 tcp sport 24443 tcp flags & (syn | ack) == (syn | ack) counter name cnt_out_443', rs)
             self.assertIn("chain syn_mss", rs)
             self.assertNotIn("chain dsr_input", rs)
-            self.assertNotIn("chain raw_output", rs)
+            self.assertIn("chain raw_output", rs)
+            self.assertIn("meta mark 0x4273 notrack", rs)
             self.assertNotIn("chain dsr_route_output", rs)
 
     def test_engine_generates_dsr_direct_outside_ruleset(self):
@@ -2166,6 +2167,113 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertEqual(stat_bh["status"], "failed")
             self.assertEqual(stat_bh["packet_loss"], 100.0)
             self.assertIn("Traffic blackhole on port 1000", stat_bh["reason"])
+
+    def test_dsr_ct_sync_helpers_and_lifecycle(self):
+        from core.dsr_ct_sync import (
+            DSR_CT_SYNC_MARK,
+            build_systemd_unit,
+            ensure_dsr_ct_sync,
+            write_dsr_ports_file,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ports_file = os.path.join(tmp, "dsr_synack_ports.txt")
+            changed1 = write_dsr_ports_file([9111, 22, 2053, 443, 9111], ports_path=ports_file, exclude_ports={22, 2053})
+            self.assertTrue(changed1)
+            with open(ports_file, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "443\n9111\n")
+
+            # Idempotent second write returns False
+            changed2 = write_dsr_ports_file([443, 9111], ports_path=ports_file, exclude_ports={22, 2053})
+            self.assertFalse(changed2)
+
+            # Multi-IP (iran_ip, port) bindings + invalid IP/port filtering
+            changed_multi = write_dsr_ports_file(
+                [("198.51.100.25", 9111), ("bad-ip", 9112), ("198.51.100.26", 443), ("198.51.100.25", 22)],
+                ports_path=ports_file,
+                exclude_ports={22, 2053},
+            )
+            self.assertTrue(changed_multi)
+            with open(ports_file, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "198.51.100.26 443\n198.51.100.25 9111\n")
+
+            # Strict input validation on build_systemd_unit
+            with self.assertRaises(ValueError):
+                build_systemd_unit("eth0; rm -rf /", "198.51.100.25")
+            with self.assertRaises(ValueError):
+                build_systemd_unit("eth0", "198.51.100.25", mark="0x4273\nUser=nobody")
+            with self.assertRaises(ValueError):
+                build_systemd_unit("eth0", "not-an-ip")
+
+            with self.assertRaises(ValueError):
+                build_systemd_unit("eth0", "198.51.100.25", idle_sec=10)
+
+            unit_txt = build_systemd_unit("eth0", "", ports_path=ports_file, mark=DSR_CT_SYNC_MARK)
+            self.assertIn("--iface eth0", unit_txt)
+            self.assertNotIn("--ip ", unit_txt)
+            self.assertIn(f"--ports-file {ports_file}", unit_txt)
+            self.assertIn(f"--mark {DSR_CT_SYNC_MARK}", unit_txt)
+            self.assertIn("--idle-sec 3600", unit_txt)
+            self.assertIn("MemoryMax=128M", unit_txt)
+            self.assertIn("CPUQuota=15%", unit_txt)
+
+            # Empty bindings triggers clean stop
+            with patch("core.dsr_ct_sync.stop_dsr_ct_sync") as mock_stop:
+                ok_empty, err_empty = ensure_dsr_ct_sync("eth0", bindings=[], web_port=2053)
+                self.assertTrue(ok_empty)
+                self.assertIsNone(err_empty)
+                mock_stop.assert_called_once()
+
+            # Mocked Linux compile + unit install + restart with multi-IP bindings
+            src_c = os.path.join(tmp, "dsr_ct_sync.c")
+            with open(src_c, "w", encoding="utf-8") as f:
+                f.write("int main(void) { return 0; }\n")
+            bin_p = os.path.join(tmp, "xfwd_dsr_ct_sync")
+            sha_p = os.path.join(tmp, "xfwd_dsr_ct_sync.sha256")
+            unit_p = os.path.join(tmp, "xfwd-dsr-ct-sync.service")
+
+            cmds = []
+            def fake_subproc_run(cmd, **kwargs):
+                cmds.append(cmd)
+                if cmd[0] == "/usr/bin/gcc":
+                    out_idx = cmd.index("-o") + 1
+                    with open(cmd[out_idx], "wb") as bf:
+                        bf.write(b"ELF")
+                res = MagicMock()
+                res.returncode = 0
+                res.stdout = ""
+                res.stderr = ""
+                return res
+
+            def fake_which(name):
+                if name == "systemctl":
+                    return "/bin/systemctl"
+                if name == "gcc":
+                    return "/usr/bin/gcc"
+                if name == "nft":
+                    return "/sbin/nft"
+                return None
+
+            with patch("core.dsr_ct_sync.sys.platform", "linux"), \
+                 patch("core.dsr_ct_sync.shutil.which", side_effect=fake_which), \
+                 patch("core.dsr_ct_sync.subprocess.run", side_effect=fake_subproc_run):
+                ok_lin, err_lin = ensure_dsr_ct_sync(
+                    "eth0",
+                    bindings=[("198.51.100.25", 443), ("198.51.100.26", 9111)],
+                    web_port=2053,
+                    src_path=src_c,
+                    bin_path=bin_p,
+                    sha_path=sha_p,
+                    ports_path=ports_file,
+                    unit_path=unit_p,
+                )
+            self.assertTrue(ok_lin, err_lin)
+            self.assertTrue(os.path.isfile(bin_p))
+            self.assertTrue(os.path.isfile(sha_p))
+            self.assertTrue(os.path.isfile(unit_p))
+            with open(ports_file, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "198.51.100.25 443\n198.51.100.26 9111\n")
+            self.assertTrue(any(c[:2] == ["/bin/systemctl", "restart"] for c in cmds))
 
 
 if __name__ == "__main__":
