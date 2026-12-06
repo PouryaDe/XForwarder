@@ -693,7 +693,7 @@ for cfg in sorted(glob.glob("/etc/xhttp-split/xhttp-*.env")):
         "download_tls_name": v.get("DOWNLOAD_TLS_NAME", ""),
         "route_path": v.get("ROUTE_PATH", "/xhttp"),
         "inbound_target": v.get("INBOUND_TARGET", "127.0.0.1:19101"),
-        "max_age": int(v.get("MAX_AGE") or 300),
+        "max_age": int(v.get("MAX_AGE") or 60),
         "prewarm": str(v.get("PREWARM", "1")).lower() in ("1", "true", "yes"),
         "max_streams": int(v.get("MAX_STREAMS") or 0),
         "front_cidrs": v.get("FRONT_CIDRS", ""),
@@ -794,7 +794,7 @@ def parse_node_tunnels_output(stdout: str, node_id: str, node_label: str = "") -
             item["download_tls_name"] = str(entry.get("download_tls_name") or "")
             item["route_path"] = str(entry.get("route_path") or "/xhttp")
             item["inbound_target"] = str(entry.get("inbound_target") or "127.0.0.1:19101")
-            item["max_age"] = int(entry.get("max_age") if entry.get("max_age") is not None else 300)
+            item["max_age"] = int(entry.get("max_age") if entry.get("max_age") is not None else 60)
             item["prewarm"] = bool(entry.get("prewarm", True))
             item["max_streams"] = int(entry.get("max_streams") or 0)
             item["front_cidrs"] = str(entry.get("front_cidrs") or "")
@@ -1261,7 +1261,7 @@ def recommend_tunnel_params(
         rec["download_tls_name"] = ""
         rec["route_path"] = "/xhttp"
         rec["inbound_target"] = "127.0.0.1:19101"
-        rec["max_age"] = 300
+        rec["max_age"] = 60
         rec["prewarm"] = True
         rec["max_streams"] = 0
         rec["front_cidrs"] = ""

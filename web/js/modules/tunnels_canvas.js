@@ -92,7 +92,7 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
         const dlTls = String(tun?.download_tls_name || ir?.download_tls_name || kh?.download_tls_name || "").trim();
         const routePath = String(tun?.route_path || ir?.route_path || kh?.route_path || "/xhttp");
         const target = String(tun?.inbound_target || kh?.inbound_target || "127.0.0.1:19101");
-        const maxAge = Number(tun?.max_age ?? ir?.max_age ?? 300);
+        const maxAge = Number(tun?.max_age ?? ir?.max_age ?? 60);
         const prewarm = (tun?.prewarm ?? ir?.prewarm ?? true) !== false;
         const maxStreams = Number(tun?.max_streams ?? ir?.max_streams ?? 0);
         const frontCidrs = String(tun?.front_cidrs || ir?.front_cidrs || kh?.front_cidrs || "").trim();

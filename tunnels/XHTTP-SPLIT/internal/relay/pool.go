@@ -17,15 +17,19 @@ import (
 )
 
 type laneEntry struct {
-	mu         sync.RWMutex
-	transport  *http.Transport
-	createdAt  time.Time
-	maxAge     time.Duration
-	rotating   uint32
-	ewmaMs     float64
-	failCount  int
-	slowStreak int
-	lastProbe  time.Time
+	mu          sync.RWMutex
+	transport   *http.Transport
+	conn        net.Conn
+	createdAt   time.Time
+	maxAge      time.Duration
+	rotating    uint32
+	ewmaMs      float64
+	failCount   int
+	slowStreak  int
+	throttled   bool
+	lastRetrans uint32
+	lastSegsOut uint32
+	lastProbe   time.Time
 }
 
 // BackhaulPool manages multiple mTLS HTTP/2 transport lanes with pre-warming and max-age rotation.
@@ -85,11 +89,12 @@ func NewBackhaulPool(
 
 	now := time.Now()
 	for i := range p.lanes {
-		p.lanes[i] = &laneEntry{
-			transport: p.newTransport(),
+		entry := &laneEntry{
 			createdAt: now,
 			maxAge:    p.jitteredMaxAge(),
 		}
+		entry.transport = p.newTransport(entry)
+		p.lanes[i] = entry
 	}
 	return p, nil
 }
@@ -107,14 +112,29 @@ func (p *BackhaulPool) jitteredMaxAge() time.Duration {
 	return p.maxAgeBase + time.Duration(offset)
 }
 
-func (p *BackhaulPool) newTransport() *http.Transport {
+func (p *BackhaulPool) newTransport(entry *laneEntry) *http.Transport {
+	dialFn := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := p.dialer.DialContext(ctx, network, addr)
+		if err == nil && entry != nil {
+			if tc, ok := c.(*net.TCPConn); ok {
+				_ = tc.SetNoDelay(true)
+			}
+			entry.mu.Lock()
+			entry.conn = c
+			entry.lastRetrans = 0
+			entry.lastSegsOut = 0
+			entry.throttled = false
+			entry.mu.Unlock()
+		}
+		return c, err
+	}
 	return &http.Transport{
-		DialContext:           p.dialer.DialContext,
+		DialContext:           dialFn,
 		TLSClientConfig:       p.tlsCfg.Clone(),
 		ForceAttemptHTTP2:     true,
 		DisableCompression:    true,
 		MaxIdleConns:          4,
-		MaxIdleConnsPerHost:   2,
+		MaxIdleConnsPerHost:   1,
 		IdleConnTimeout:       120 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
@@ -189,7 +209,7 @@ func (p *BackhaulPool) rotateLane(ctx context.Context, entry *laneEntry) {
 	}
 	defer atomic.StoreUint32(&entry.rotating, 0)
 
-	fresh := p.newTransport()
+	fresh := p.newTransport(entry)
 	var freshEwma float64
 	if p.prewarm {
 		if _, ok := p.probeTransport(ctx, fresh); ok {
@@ -210,6 +230,9 @@ func (p *BackhaulPool) rotateLane(ctx context.Context, entry *laneEntry) {
 	entry.ewmaMs = freshEwma
 	entry.failCount = 0
 	entry.slowStreak = 0
+	entry.throttled = false
+	entry.lastRetrans = 0
+	entry.lastSegsOut = 0
 	entry.lastProbe = time.Now()
 	entry.mu.Unlock()
 
@@ -240,7 +263,58 @@ func (p *BackhaulPool) bestHealthyEwma() float64 {
 // StartWarmers warms lanes sequentially (if prewarm enabled) and runs staggered 30s health maintenance.
 func (p *BackhaulPool) StartWarmers(ctx context.Context) {
 	if p.prewarm {
-		go func() {
+		// 5s kernel TCP_INFO watchdog: rotates lanes showing DPI-induced egress packet loss.
+	go func() {
+		tcpiTicker := time.NewTicker(5 * time.Second)
+		defer tcpiTicker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tcpiTicker.C:
+				for _, lane := range p.lanes {
+					lane.mu.RLock()
+					c := lane.conn
+					prevRetrans := lane.lastRetrans
+					prevSegs := lane.lastSegsOut
+					alreadyThrottled := lane.throttled
+					lane.mu.RUnlock()
+
+					if c == nil || alreadyThrottled {
+						continue
+					}
+					_, _, totRetrans, segsOut, ok := readTCPInfo(c)
+					if !ok {
+						continue
+					}
+					lane.mu.Lock()
+					if lane.conn == c {
+						var retransDelta, segsDelta uint32
+						if totRetrans >= prevRetrans {
+							retransDelta = totRetrans - prevRetrans
+						}
+						if segsOut >= prevSegs {
+							segsDelta = segsOut - prevSegs
+						}
+						lane.lastRetrans = totRetrans
+						lane.lastSegsOut = segsOut
+						throttledNow := (retransDelta >= 4 && segsDelta >= 10 && float64(retransDelta)/float64(segsDelta) >= 0.03) || retransDelta >= 10
+						if throttledNow {
+							lane.throttled = true
+						}
+						lane.mu.Unlock()
+						if throttledNow {
+							go p.rotateLane(ctx, lane)
+						}
+					} else {
+						lane.mu.Unlock()
+					}
+				}
+			}
+		}
+	}()
+
+	go func() {
 			for i, lane := range p.lanes {
 				if ctx.Err() != nil {
 					return
@@ -259,6 +333,57 @@ func (p *BackhaulPool) StartWarmers(ctx context.Context) {
 			}
 		}()
 	}
+
+	// 5s kernel TCP_INFO watchdog: rotates lanes showing DPI-induced egress packet loss.
+	go func() {
+		tcpiTicker := time.NewTicker(5 * time.Second)
+		defer tcpiTicker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tcpiTicker.C:
+				for _, lane := range p.lanes {
+					lane.mu.RLock()
+					c := lane.conn
+					prevRetrans := lane.lastRetrans
+					prevSegs := lane.lastSegsOut
+					alreadyThrottled := lane.throttled
+					lane.mu.RUnlock()
+
+					if c == nil || alreadyThrottled {
+						continue
+					}
+					_, _, totRetrans, segsOut, ok := readTCPInfo(c)
+					if !ok {
+						continue
+					}
+					lane.mu.Lock()
+					if lane.conn == c {
+						var retransDelta, segsDelta uint32
+						if totRetrans >= prevRetrans {
+							retransDelta = totRetrans - prevRetrans
+						}
+						if segsOut >= prevSegs {
+							segsDelta = segsOut - prevSegs
+						}
+						lane.lastRetrans = totRetrans
+						lane.lastSegsOut = segsOut
+						throttledNow := (retransDelta >= 4 && segsDelta >= 10 && float64(retransDelta)/float64(segsDelta) >= 0.03) || retransDelta >= 10
+						if throttledNow {
+							lane.throttled = true
+						}
+						lane.mu.Unlock()
+						if throttledNow {
+							go p.rotateLane(ctx, lane)
+						}
+					} else {
+						lane.mu.Unlock()
+					}
+				}
+			}
+		}
+	}()
 
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
@@ -307,34 +432,53 @@ func (p *BackhaulPool) StartWarmers(ctx context.Context) {
 	}()
 }
 
-// selectLane picks the healthy lane with the lowest measured EWMA RTT, rotating cleanly on fallback.
+// selectLane distributes streams across all healthy, unthrottled lanes to avoid single-TCP HoL blocking.
 func (p *BackhaulPool) selectLane() *laneEntry {
 	n := len(p.lanes)
 	if n == 1 {
 		return p.lanes[0]
 	}
 	startIdx := int(atomic.AddUint64(&p.nextIdx, 1) % uint64(n))
+	bestEwma := p.bestHealthyEwma()
 
-	var best *laneEntry
-	bestFails := int(1<<30)
-	bestEwma := 1e12
-
+	// Tier 1: round-robin among healthy, unthrottled lanes within 1.6x of best RTT.
 	for off := 0; off < n; off++ {
 		lane := p.lanes[(startIdx+off)%n]
 		lane.mu.RLock()
 		fails := lane.failCount
+		throttled := lane.throttled
 		ewma := lane.ewmaMs
 		lane.mu.RUnlock()
-
-		// Unprobed healthy lanes (ewma == 0) act as fallback behind probed low-RTT lanes.
-		scoreEwma := ewma
-		if scoreEwma <= 0 {
-			scoreEwma = 999999.0 + float64(off)
+		withinCeiling := bestEwma <= 0 || ewma <= 0 || ewma <= bestEwma*1.6
+		if fails == 0 && !throttled && withinCeiling {
+			return lane
 		}
-		if fails < bestFails || (fails == bestFails && scoreEwma < bestEwma) {
+	}
+
+	// Tier 2: fallback to lowest failCount (unthrottled preferred) then lowest EWMA.
+	var best *laneEntry
+	bestFails := int(1 << 30)
+	bestScore := 1e12
+	for off := 0; off < n; off++ {
+		lane := p.lanes[(startIdx+off)%n]
+		lane.mu.RLock()
+		fails := lane.failCount
+		throttled := lane.throttled
+		ewma := lane.ewmaMs
+		lane.mu.RUnlock()
+		penalty := 0
+		if throttled {
+			penalty = 100
+		}
+		effFails := fails + penalty
+		score := ewma
+		if score <= 0 {
+			score = 999999.0 + float64(off)
+		}
+		if effFails < bestFails || (effFails == bestFails && score < bestScore) {
 			best = lane
-			bestFails = fails
-			bestEwma = scoreEwma
+			bestFails = effFails
+			bestScore = score
 		}
 	}
 	if best == nil {

@@ -1255,7 +1255,7 @@ async function refreshTunnelRecommendation() {
             setX("wizXhttpDownloadPort", rec.download_port ?? 8445);
             setX("wizXhttpRoutePath", rec.route_path || "/xhttp");
             setX("wizXhttpInboundTarget", rec.inbound_target || "127.0.0.1:19101");
-            setX("wizXhttpMaxAge", rec.max_age ?? 300);
+            setX("wizXhttpMaxAge", rec.max_age ?? 60);
             setX("wizXhttpPrewarm", rec.prewarm === false ? "0" : "1");
             setX("wizXhttpMaxStreams", rec.max_streams ?? 0);
         }
@@ -1346,7 +1346,7 @@ async function handleDeployTunnelSubmit(e) {
         payload.download_tls_name = (document.getElementById("wizXhttpDownloadTlsName")?.value || "").trim();
         payload.route_path = (document.getElementById("wizXhttpRoutePath")?.value || "/xhttp").trim();
         payload.inbound_target = (document.getElementById("wizXhttpInboundTarget")?.value || "127.0.0.1:19101").trim();
-        payload.max_age = parseInt(document.getElementById("wizXhttpMaxAge")?.value || "300", 10);
+        payload.max_age = parseInt(document.getElementById("wizXhttpMaxAge")?.value || "60", 10);
         payload.prewarm = (document.getElementById("wizXhttpPrewarm")?.value || "1") === "1";
         payload.max_streams = parseInt(document.getElementById("wizXhttpMaxStreams")?.value || "0", 10);
         payload.cert_file = (document.getElementById("wizXhttpCertFile")?.value || "").trim();
@@ -1620,7 +1620,7 @@ export function openRebuildTunnelModal(idx) {
         setRX("rebXhttpDownloadTlsName", tun.download_tls_name || ir?.download_tls_name || kh?.download_tls_name || "");
         setRX("rebXhttpRoutePath", tun.route_path || ir?.route_path || kh?.route_path || "/xhttp");
         setRX("rebXhttpInboundTarget", tun.inbound_target || kh?.inbound_target || "127.0.0.1:19101");
-        setRX("rebXhttpMaxAge", tun.max_age ?? ir?.max_age ?? 300);
+        setRX("rebXhttpMaxAge", tun.max_age ?? ir?.max_age ?? 60);
         setRX("rebXhttpPrewarm", (tun.prewarm ?? ir?.prewarm ?? true) ? "1" : "0");
         setRX("rebXhttpMaxStreams", tun.max_streams ?? ir?.max_streams ?? 0);
         setRX("rebXhttpCertFile", tun.cert_file || ir?.cert_file || "");
@@ -1728,7 +1728,7 @@ async function handleRebuildTunnelSubmit(e) {
         payload.download_tls_name = (document.getElementById("rebXhttpDownloadTlsName")?.value || "").trim();
         payload.route_path = (document.getElementById("rebXhttpRoutePath")?.value || "/xhttp").trim();
         payload.inbound_target = (document.getElementById("rebXhttpInboundTarget")?.value || "127.0.0.1:19101").trim();
-        const ma = parseInt(document.getElementById("rebXhttpMaxAge")?.value || "300", 10);
+        const ma = parseInt(document.getElementById("rebXhttpMaxAge")?.value || "60", 10);
         if (Number.isFinite(ma)) payload.max_age = ma;
         payload.prewarm = (document.getElementById("rebXhttpPrewarm")?.value || "1") === "1";
         const ms = parseInt(document.getElementById("rebXhttpMaxStreams")?.value || "0", 10);

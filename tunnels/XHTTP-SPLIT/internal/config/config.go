@@ -38,8 +38,8 @@ func (c *Config) Defaults() {
 		c.LinkServerName = "xhttp-exit.internal"
 	}
 	if c.PoolLanes <= 0 {
-		// Default to 3 lanes (1 primary + 2 standby) to minimize ECMP path scatter and jitter.
-		c.PoolLanes = 3
+		// Default to 4 lanes to balance concurrent XHTTP streams and prevent single-TCP HoL blocking.
+		c.PoolLanes = 4
 	}
 	if c.StatusListen == "" {
 		c.StatusListen = "127.0.0.1:19181"

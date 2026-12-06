@@ -3876,7 +3876,7 @@ class TestXhttpSplitRelay(unittest.TestCase):
         self.assertEqual(rec["download_port"], 8445)
         self.assertEqual(rec["route_path"], "/xhttp")
         self.assertEqual(rec["inbound_target"], "127.0.0.1:19101")
-        self.assertEqual(rec["max_age"], 300)
+        self.assertEqual(rec["max_age"], 60)
         self.assertTrue(rec["prewarm"])
 
         ok, err, clean = tunnel_manager.validate_create_tunnel_payload({

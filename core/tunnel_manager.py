@@ -600,11 +600,11 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
         if not _validate_host_port(inbound_target):
             return False, "XHTTP Split inbound_target must be a valid host:port (e.g. 127.0.0.1:19101)", {}
 
-        raw_ma = raw.get("max_age", 300)
+        raw_ma = raw.get("max_age", 60)
         if isinstance(raw_ma, bool):
             return False, "XHTTP Split max_age must be an integer (0 or 30-86400)", {}
         try:
-            max_age = int(raw_ma if raw_ma not in (None, "") else 300)
+            max_age = int(raw_ma if raw_ma not in (None, "") else 60)
         except (TypeError, ValueError):
             return False, "XHTTP Split max_age must be an integer (0 or 30-86400)", {}
         if max_age != 0 and not (30 <= max_age <= 86400):
@@ -1682,7 +1682,7 @@ def _collect_rebuild_cfg(
     elif proto == "xhttp_split":
         raw_cfg["public_port"] = _pick(overrides.get("public_port"), (mrec or {}).get("public_port"), ir_meta.get("public_port"), ir_ep.get("public_port"), 443)
         raw_cfg["download_port"] = _pick(overrides.get("download_port"), (mrec or {}).get("download_port"), kh_meta.get("download_port"), ir_meta.get("download_port"), kh_ep.get("download_port"), ir_ep.get("download_port"), 8445)
-        raw_cfg["max_age"] = overrides["max_age"] if "max_age" in overrides else _pick((mrec or {}).get("max_age"), ir_meta.get("max_age"), ir_ep.get("max_age"), 300)
+        raw_cfg["max_age"] = overrides["max_age"] if "max_age" in overrides else _pick((mrec or {}).get("max_age"), ir_meta.get("max_age"), ir_ep.get("max_age"), 60)
         raw_cfg["max_streams"] = overrides["max_streams"] if "max_streams" in overrides else _pick((mrec or {}).get("max_streams"), ir_meta.get("max_streams"), ir_ep.get("max_streams"), 0)
         if "prewarm" in overrides:
             raw_cfg["prewarm"] = bool(overrides["prewarm"])
