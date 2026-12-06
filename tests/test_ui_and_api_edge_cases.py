@@ -2289,12 +2289,13 @@ stream {
             sh_code = f.read()
 
         # 1. Version alignment across stack
-        self.assertIn('APP_VERSION = "1.23.1"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.23.1"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.23.1</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.23.1</span>', html)
+        self.assertIn('APP_VERSION = "1.23.2"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.23.2"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.23.2</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.23.2</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
+        self.assertIn("#confirmModal {\n    z-index: 1200;\n}", style_css)
 
         # 2. Topbar manual refresh button completely removed
         self.assertNotIn('id="btnManualRefresh"', html)

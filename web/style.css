@@ -12848,6 +12848,10 @@ input#formCategory::-webkit-list-button {
     animation: fade 0.25s var(--ease);
 }
 
+#confirmModal {
+    z-index: 1200;
+}
+
 .modal-card {
     background: var(--card-surface);
     border: 1px solid var(--line-strong);
