@@ -193,6 +193,14 @@
     display: inline-flex !important;
 }
 
+[dir="rtl"] .tunnel-conduit-track {
+    background: linear-gradient(270deg, var(--good), var(--accent), var(--accent-2));
+}
+
+[dir="rtl"] .tunnel-conduit-dot {
+    transform: translate(50%, -50%);
+}
+
 [dir="rtl"] .tunnel-traffic-sub {
     text-align: right;
 }

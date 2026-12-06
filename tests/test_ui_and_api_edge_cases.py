@@ -2288,10 +2288,10 @@ stream {
             sh_code = f.read()
 
         # 1. Version alignment across stack
-        self.assertIn('APP_VERSION = "1.20.7"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.20.7"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.20.7</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.20.7</span>', html)
+        self.assertIn('APP_VERSION = "1.20.8"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.20.8"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.20.8</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.20.8</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
 
@@ -2330,6 +2330,12 @@ stream {
         self.assertIn('lastLatestLoss', stats_js)
         self.assertIn('_renderTunnelLossBadge', stats_js)
         self.assertIn('class="tunnel-telemetry-pills"', stats_js)
+        self.assertIn('class="tunnel-route-panel"', stats_js)
+        self.assertIn('tunnel-conduit-track', stats_js)
+        self.assertIn('tunnelConduitFwd', components_css)
+        self.assertIn('tunnelConduitRev', components_css)
+        self.assertIn('tunnelConduitFwd', style_css)
+        self.assertIn('tunnelConduitRev', style_css)
         self.assertIn('.tunnel-telemetry-pills', style_css)
         self.assertIn('.tunnel-telemetry-pills', components_css)
 

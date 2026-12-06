@@ -311,7 +311,8 @@
 .main-panel,
 .rule-card,
 .overview-card,
-.telemetry-card {
+.telemetry-card,
+.tunnel-card {
     position: relative;
     background: linear-gradient(to bottom, color-mix(in srgb, var(--raise-2) 55%, var(--raise)), var(--raise) 160px);
     border: 1px solid var(--line);
@@ -320,8 +321,8 @@
     transition: border-color var(--fast) var(--ease), box-shadow var(--med) var(--ease), transform var(--med) var(--ease);
 }
 
-:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card)::before,
-:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card)::after {
+:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card)::before,
+:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card)::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -331,7 +332,7 @@
     transition: opacity 0.38s var(--ease);
 }
 
-:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card)::before {
+:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card)::before {
     padding: 1px;
     inset: -1px;
     background: radial-gradient(
@@ -345,12 +346,12 @@
     mask-composite: exclude;
 }
 
-:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card)::after {
+:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card)::after {
     background: radial-gradient(400px circle at var(--mx, 50%) var(--my, 0%), var(--accent-wash), transparent 70%);
 }
 
-:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card):hover::before,
-:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card):hover::after {
+:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card):hover::before,
+:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card):hover::after {
     opacity: 1;
 }
 
@@ -1011,53 +1012,46 @@
 .tunnel-card {
     display: flex;
     flex-direction: column;
-    gap: 0;
+    gap: 11px;
     min-width: 0;
-    background: var(--raise-2);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 11px 13px;
-    transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease);
+    border-radius: 15px;
+    padding: 13px 15px;
+    border-inline-start: 3px solid var(--good);
+}
+
+.tunnel-card.is-down {
+    border-inline-start-color: var(--bad);
 }
 
 .tunnel-card:hover {
-    background: var(--raise-3);
-    border-color: var(--line-strong);
+    border-top-color: var(--line-strong);
+    border-bottom-color: var(--line-strong);
+    border-inline-end-color: var(--line-strong);
 }
 
 .tunnel-card-top {
     display: flex;
     justify-content: space-between;
-    align-items: center;
-    flex-wrap: nowrap;
-    gap: 6px;
-    padding-bottom: 9px;
-    margin-bottom: 9px;
-    border-bottom: 1px solid var(--border-color);
-}
-
-.tunnel-hdr-sep {
-    color: var(--line-strong);
-    font-size: 0.7rem;
-    line-height: 1;
-    flex-shrink: 0;
-    user-select: none;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 8px;
 }
 
 .tunnel-title-row {
     display: flex;
     align-items: center;
-    gap: 5px;
+    flex-wrap: wrap;
+    gap: 7px;
     min-width: 0;
-    flex: 1 1 0;
-    overflow: hidden;
+    flex: 1 1 auto;
 }
 
 .tunnel-name {
     font-family: var(--font-mono);
-    font-size: 0.95rem;
+    font-size: 0.94rem;
     font-weight: 700;
     color: var(--text-primary);
+    letter-spacing: -0.01em;
 }
 
 .tunnel-state-dot {
@@ -1069,64 +1063,73 @@
 }
 
 .tunnel-state-dot.is-up {
-    background: var(--accent-emerald);
-    box-shadow: 0 0 0 0 rgba(52, 224, 161, 0.55);
-    animation: tunnelDotPulseUp 2s ease-in-out infinite;
+    background: var(--good);
+    box-shadow: 0 0 0 0 rgba(53, 224, 176, 0.55);
+    animation: tunnelDotPulseUp 2.1s ease-in-out infinite;
 }
 
 .tunnel-state-dot.is-down {
-    background: var(--accent-rose);
+    background: var(--bad);
     box-shadow: 0 0 0 0 rgba(255, 107, 87, 0.55);
     animation: tunnelDotPulseDown 1.6s ease-in-out infinite;
 }
 
 @keyframes tunnelDotPulseUp {
-    0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(52, 224, 161, 0.5); }
-    50% { opacity: 0.55; box-shadow: 0 0 0 5px rgba(52, 224, 161, 0); }
+    0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(53, 224, 176, 0.5); }
+    50% { opacity: 0.6; box-shadow: 0 0 0 5px rgba(53, 224, 176, 0); }
 }
 
 @keyframes tunnelDotPulseDown {
     0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(255, 107, 87, 0.55); }
-    50% { opacity: 0.45; box-shadow: 0 0 0 5px rgba(255, 107, 87, 0); }
+    50% { opacity: 0.48; box-shadow: 0 0 0 5px rgba(255, 107, 87, 0); }
 }
 
 .tunnel-live-rate {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
-    font-size: 0.58rem;
+    gap: 6px;
+    font-size: 0.7rem;
     font-weight: 600;
     color: var(--text-secondary);
-    padding: 1px 5px;
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--raise-3) 38%, transparent);
-    backdrop-filter: blur(8px);
-    border: 1px solid color-mix(in srgb, var(--line-strong) 72%, transparent);
-    box-shadow: inset 0 1px 0 var(--edge);
+    padding: 3px 8px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--raise-2) 82%, transparent);
+    border: 1px solid var(--line);
     white-space: nowrap;
     flex-shrink: 0;
 }
 
 .tunnel-live-rate .rate-rx { color: var(--accent-2); }
-.tunnel-live-rate .rate-tx { color: var(--accent-emerald); }
-.tunnel-live-rate .rate-sep { color: var(--text-muted); }
+.tunnel-live-rate .rate-tx { color: var(--good); }
+.tunnel-live-rate .rate-sep { color: var(--ink-3); }
 
-.tunnel-type-tag {
+.tunnel-proto-badge {
     display: inline-flex;
     align-items: center;
     gap: 5px;
     font-family: var(--font-mono);
-    font-size: 0.7rem;
-    font-weight: 600;
-    padding: 0;
-    border: none;
-    background: none;
-    color: var(--text-muted);
+    font-size: 0.69rem;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--raise-2);
+    color: var(--text-secondary);
+    border: 1px solid var(--line);
     line-height: 1.2;
     white-space: nowrap;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    flex-shrink: 0;
+}
+
+.tunnel-proto-badge.is-direct {
+    background: var(--accent-wash);
+    color: var(--accent-text);
+    border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.tunnel-proto-badge.is-reverse {
+    background: var(--warn-wash);
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 32%, transparent);
 }
 
 .tunnel-dir-tag {
@@ -1140,10 +1143,10 @@
     flex-shrink: 0;
 }
 .tunnel-dir-tag.dir-reverse {
-    color: var(--amber, #fbbf24);
+    color: var(--warn);
 }
 .tunnel-dir-tag.dir-direct {
-    color: var(--text-muted);
+    color: var(--accent-text);
 }
 
 .metrics-header-controls .btn-sm {
@@ -1229,57 +1232,183 @@
 .tunnel-body {
     display: flex;
     flex-direction: column;
-    gap: 6px;
     margin: auto 0;
 }
 
-.tunnel-ip-pair-box,
-.tunnel-server-box {
+.tunnel-route-panel {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px 12px;
-    padding: 6px 10px;
-    border-radius: 9px;
-    background: color-mix(in srgb, var(--raise-3) 34%, transparent);
-    backdrop-filter: blur(8px);
-    border: 1px solid color-mix(in srgb, var(--line-strong) 70%, transparent);
-    box-shadow: inset 0 1px 0 var(--edge);
+    flex-direction: column;
+    gap: 9px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--raise-2) 72%, transparent);
+    border: 1px solid var(--line);
     min-width: 0;
 }
 
-.tunnel-server-box .tunnel-ip-row {
-    width: 100%;
+.tunnel-route-flow {
+    display: flex;
+    align-items: center;
     justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+}
+
+.tunnel-route-flow.is-single-ep {
+    justify-content: flex-start;
+}
+
+.tunnel-ep-col {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex-shrink: 0;
+}
+
+.tunnel-ep-col.is-peer {
+    align-items: flex-end;
+    text-align: end;
+}
+
+/* Optical Conduit (Local <-> Peer directional pulse without center icon) */
+.tunnel-conduit {
+    display: flex;
+    align-items: center;
+    flex: 1 1 auto;
+    min-width: 44px;
+}
+
+.tunnel-conduit-node {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.tunnel-conduit-node.is-origin {
+    background: var(--good);
+    box-shadow: 0 0 8px color-mix(in srgb, var(--good) 65%, transparent);
+}
+
+.tunnel-conduit-node.is-dest {
+    background: var(--accent-2);
+    box-shadow: 0 0 8px color-mix(in srgb, var(--accent-2) 65%, transparent);
+}
+
+.tunnel-conduit-track {
+    position: relative;
+    flex: 1 1 auto;
+    height: 2px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--good), var(--accent), var(--accent-2));
+    opacity: 0.78;
+}
+
+.tunnel-conduit-dot {
+    position: absolute;
+    top: 50%;
+    inset-inline-start: 2%;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    transform: translate(-50%, -50%);
+    opacity: 0;
+    will-change: inset-inline-start, opacity;
+}
+
+.tunnel-conduit-dot.dot-trail {
+    width: 5px;
+    height: 5px;
+}
+
+.tunnel-conduit.is-direct .tunnel-conduit-dot {
+    background: #ffffff;
+    box-shadow: 0 0 8px var(--accent-2), 0 0 12px var(--accent);
+    animation: tunnelConduitFwd 2.2s linear infinite;
+}
+
+[data-theme="light"] .tunnel-conduit.is-direct .tunnel-conduit-dot {
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent-glow);
+}
+
+.tunnel-conduit.is-reverse .tunnel-conduit-dot {
+    background: var(--warn);
+    box-shadow: 0 0 8px var(--warn), 0 0 12px var(--accent);
+    animation: tunnelConduitRev 2.2s linear infinite;
+}
+
+.tunnel-conduit.is-direct .tunnel-conduit-dot.dot-trail,
+.tunnel-conduit.is-reverse .tunnel-conduit-dot.dot-trail {
+    animation-delay: 1.1s;
+}
+
+.tunnel-conduit.is-down .tunnel-conduit-track {
+    background: repeating-linear-gradient(90deg, var(--bad) 0 4px, transparent 4px 8px);
+    opacity: 0.55;
+}
+
+.tunnel-conduit.is-down .tunnel-conduit-node {
+    background: var(--bad);
+    box-shadow: none;
+    opacity: 0.65;
+}
+
+@keyframes tunnelConduitFwd {
+    0% { inset-inline-start: 2%; opacity: 0; }
+    16% { opacity: 1; }
+    84% { opacity: 1; }
+    100% { inset-inline-start: 98%; opacity: 0; }
+}
+
+@keyframes tunnelConduitRev {
+    0% { inset-inline-start: 98%; opacity: 0; }
+    16% { opacity: 1; }
+    84% { opacity: 1; }
+    100% { inset-inline-start: 2%; opacity: 0; }
+}
+
+.tunnel-route-divider {
+    height: 1px;
+    width: 100%;
+    background: var(--line);
+}
+
+.tunnel-server-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
 }
 
 .tunnel-server-left {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     min-width: 0;
 }
 
-.tunnel-ip-row {
+.tunnel-server-icon {
     display: inline-flex;
     align-items: center;
-    justify-content: flex-start;
-    font-size: 0.76rem;
-    gap: 6px;
-    min-width: 0;
-    max-width: 100%;
+    justify-content: center;
+    color: var(--ink-3);
+    flex-shrink: 0;
 }
 
 .tunnel-label {
-    color: var(--text-muted);
+    color: var(--ink-3);
     font-size: 0.72rem;
     flex-shrink: 0;
 }
 
 .tunnel-val {
     font-family: var(--font-mono);
-    font-weight: 600;
+    font-size: 0.8rem;
+    font-weight: 700;
     color: var(--text-primary);
     overflow-wrap: anywhere;
 }
@@ -1289,20 +1418,20 @@
     align-items: center;
     justify-content: flex-end;
     flex-wrap: wrap;
-    gap: 5px;
+    gap: 4px;
     direction: ltr;
     min-width: 0;
 }
 
 .tunnel-remote-name {
-    font-size: 0.68rem;
-    font-weight: 600;
-    color: var(--text-secondary);
-    background: color-mix(in srgb, var(--raise-3) 44%, transparent);
-    border: 1px solid color-mix(in srgb, var(--line-strong) 72%, transparent);
-    padding: 1px 6px;
-    border-radius: 5px;
-    max-width: 96px;
+    font-size: 0.7rem;
+    font-weight: 650;
+    color: var(--text-primary);
+    background: var(--raise-3);
+    border: 1px solid var(--line);
+    padding: 1px 7px;
+    border-radius: 6px;
+    max-width: 112px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1313,16 +1442,14 @@
     justify-content: space-between;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
-    margin-top: 9px;
-    padding-top: 9px;
-    border-top: 1px solid var(--border-color);
+    gap: 8px;
+    padding-top: 2px;
 }
 
 .tunnel-footer-actions {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
+    gap: 6px;
     flex-wrap: wrap;
 }
 
@@ -1332,13 +1459,18 @@
     flex-wrap: wrap;
     gap: 7px;
     min-height: 26px;
-    padding: 0 9px;
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--raise-3) 36%, transparent);
-    backdrop-filter: blur(8px);
-    border: 1px solid color-mix(in srgb, var(--line-strong) 72%, transparent);
-    box-shadow: inset 0 1px 0 var(--edge);
+    padding: 0;
+    background: transparent;
+    border: none;
     min-width: 0;
+}
+
+.tunnel-ping-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    flex-shrink: 0;
 }
 
 .tunnel-footer-sep {
@@ -1443,9 +1575,13 @@
 }
 
 .tunnel-mtu-tag {
-    font-size: 0.7rem;
+    font-size: 0.68rem;
     color: var(--text-muted);
     font-family: var(--font-mono);
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    padding: 2px 6px;
+    border-radius: 6px;
     flex-shrink: 0;
     white-space: nowrap;
 }
@@ -1456,35 +1592,57 @@
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
-    height: 26px;
-    min-height: 26px;
-    gap: 4px;
-    padding: 0 7px;
+    height: 28px;
+    min-height: 28px;
+    gap: 5px;
+    padding: 0 9px;
     margin: 0;
     border-radius: 8px;
-    font-size: 0.7rem;
+    font-size: 0.72rem;
     font-weight: 600;
-    font-family: var(--font-mono);
+    font-family: var(--font-sans);
     line-height: 1;
     white-space: nowrap;
     color: var(--text-secondary);
-    background: color-mix(in srgb, var(--raise-3) 38%, transparent);
-    backdrop-filter: blur(8px);
-    border: 1px solid color-mix(in srgb, var(--line-strong) 72%, transparent);
+    background: linear-gradient(to bottom, var(--raise-2), var(--raise));
+    border: 1px solid var(--line-strong);
     box-shadow: inset 0 1px 0 var(--edge);
     vertical-align: middle;
 }
 
+.tunnel-ports-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    flex-shrink: 0;
+    opacity: 0.75;
+}
+
 .tunnel-ports-tag.has-active {
     color: var(--accent-text, var(--accent));
-    background: color-mix(in srgb, var(--raise-3) 38%, transparent);
-    border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+    background: var(--accent-wash);
+    border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+    box-shadow: none;
 }
 
 .tunnel-ports-tag.has-standby {
-    color: var(--amber, #fbbf24);
-    background: color-mix(in srgb, var(--raise-3) 38%, transparent);
-    border-color: color-mix(in srgb, var(--amber, #f59e0b) 34%, transparent);
+    color: var(--warn);
+    background: var(--warn-wash);
+    border-color: color-mix(in srgb, var(--warn) 36%, transparent);
+    box-shadow: none;
+}
+
+.tunnel-card-footer .btn-tunnel-traffic.btn-tunnel-test:not(:disabled) {
+    color: var(--accent-text);
+    background: var(--accent-wash);
+    border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+    box-shadow: none;
+}
+
+.tunnel-card-footer .btn-tunnel-traffic.btn-tunnel-test:not(:disabled):hover {
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 56%, transparent);
 }
 
 .tunnel-ports-tag.is-clickable {
@@ -7084,7 +7242,7 @@
 .tunnel-footer-actions {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     margin-inline-start: auto;
     flex-shrink: 0;
 }
@@ -7117,7 +7275,13 @@
 
 @media (max-width: 480px) {
     .tunnel-card {
-        padding: 10px 11px;
+        padding: 11px 12px;
+    }
+    .tunnel-route-panel {
+        padding: 9px 10px;
+    }
+    .tunnel-conduit {
+        min-width: 28px;
     }
     .tunnel-card-footer {
         flex-direction: column;
@@ -7130,7 +7294,6 @@
         width: 100%;
         margin-inline-start: 0;
         justify-content: space-between;
-        flex-direction: row-reverse;
     }
 }
 .btn-tunnel-traffic:disabled {

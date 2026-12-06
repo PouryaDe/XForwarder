@@ -1019,7 +1019,7 @@ export function renderNetworkTopology(network) {
                     ? `<button type="button" class="btn-tunnel-traffic btn-tunnel-test is-testing" disabled title="${escapeHtml(testBtnTitle)}"><span class="btn-spinner" style="width:10px;height:10px;display:inline-block;"></span><span>${escapeHtml(t("overview.tunnel_testing", {}, "Testing..."))}</span></button>`
                     : `<button type="button" class="btn-tunnel-traffic btn-tunnel-test" ${canTest ? `onclick="testTopologyTunnel(decodeURIComponent('${encodedTName}'), decodeURIComponent('${encodedTarget}'), this)"` : "disabled"} title="${escapeHtml(testBtnTitle)}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>${escapeHtml(t("overview.tunnel_test", {}, "Test"))}</span></button>`;
 
-                const statsBtnHtml = `<button type="button" class="btn-tunnel-traffic" onclick="openTrafficModal('tunnel', decodeURIComponent('${encodedTName}'))" title="View Tunnel Bandwidth Analytics"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span>Stats</span></button>`;
+                const statsBtnHtml = `<button type="button" class="btn-tunnel-traffic" onclick="openTrafficModal('tunnel', decodeURIComponent('${encodedTName}'))" title="View Tunnel Bandwidth Analytics"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span>${escapeHtml(t("overview.tunnel_stats", {}, "Stats"))}</span></button>`;
 
                 const portUsage = getTunnelPortUsage(effTun, currentRules);
                 const portCls = portUsage.activeCount > 0 ? "has-active" : (portUsage.totalCount > 0 ? "has-standby" : "");
@@ -1031,7 +1031,7 @@ export function renderNetworkTopology(network) {
                 const portTitle = portUsage.totalCount === 0
                     ? t("overview.tunnel_ports_none", {}, "No rules using this tunnel")
                     : `${portUsage.activeCount > 0 ? "Active" : "Standby"}: ${tipList}${tipMore} (${portUsage.activeCount}/${portUsage.totalCount})`;
-                const portsBadgeHtml = `<button type="button" class="tunnel-ports-tag ${portCls} is-clickable" onclick="openTunnelPorts(decodeURIComponent('${encodedTName}'))" title="${escapeHtml(portTitle)}">${escapeHtml(portText)}</button>`;
+                const portsBadgeHtml = `<button type="button" class="tunnel-ports-tag ${portCls} is-clickable" onclick="openTunnelPorts(decodeURIComponent('${encodedTName}'))" title="${escapeHtml(portTitle)}"><span class="tunnel-ports-dot" aria-hidden="true"></span><span>${escapeHtml(portText)}</span></button>`;
 
                 const cleanType = String(effTun.type || "").replace(/\s+Tunnel\b/gi, "").trim();
                 const isReverse = effTun.direction === "reverse";
@@ -1041,6 +1041,25 @@ export function renderNetworkTopology(network) {
                 const dirPart = effTun.direction
                     ? `<span class="tunnel-dir-tag ${isReverse ? 'dir-reverse' : 'dir-direct'}" title="${isReverse ? 'Reverse Tunnel' : 'Direct Tunnel'}">${dirSvg}</span>`
                     : "";
+                const protoBadgeCls = effTun.direction ? (isReverse ? "is-reverse" : "is-direct") : "";
+                const conduitDirCls = !isUp ? "is-down" : (isReverse ? "is-reverse" : "is-direct");
+                const conduitHtml = !isUp
+                    ? `
+                        <div class="tunnel-conduit is-down" aria-hidden="true">
+                            <span class="tunnel-conduit-node is-origin"></span>
+                            <span class="tunnel-conduit-track"></span>
+                            <span class="tunnel-conduit-node is-dest"></span>
+                        </div>`
+                    : `
+                        <div class="tunnel-conduit ${conduitDirCls}" aria-hidden="true" title="${isReverse ? 'Reverse Flow (Peer -> Local)' : 'Direct Flow (Local -> Peer)'}">
+                            <span class="tunnel-conduit-node is-origin"></span>
+                            <span class="tunnel-conduit-track">
+                                <span class="tunnel-conduit-dot dot-primary"></span>
+                                <span class="tunnel-conduit-dot dot-trail"></span>
+                            </span>
+                            <span class="tunnel-conduit-node is-dest"></span>
+                        </div>`;
+                const serverSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>`;
 
                 const rxBps = Number(effTun.rx_rate_bps) || 0;
                 const txBps = Number(effTun.tx_rate_bps) || 0;
@@ -1058,35 +1077,36 @@ export function renderNetworkTopology(network) {
                             <div class="tunnel-title-row">
                                 <span class="tunnel-state-dot ${isUp ? 'is-up' : 'is-down'}" title="${escapeHtml(effTun.state || (isUp ? 'UP' : 'DOWN'))}"></span>
                                 <span class="tunnel-name">${escapeHtml(effTun.name)}</span>
-                                <span class="tunnel-hdr-sep" aria-hidden="true">|</span>
-                                <span class="tunnel-type-tag">${escapeHtml(cleanType)}${dirPart}</span>
-                                <span class="tunnel-hdr-sep" aria-hidden="true">|</span>
+                                <span class="tunnel-proto-badge ${protoBadgeCls}">${escapeHtml(cleanType)}${dirPart}</span>
                                 <span class="tunnel-mtu-tag">MTU ${effTun.mtu || 1500}</span>
                             </div>
                             ${liveRateHtml}
                         </div>
                         <div class="tunnel-body">
-                            <div class="tunnel-ip-pair-box">
-                                <div class="tunnel-ip-row">
-                                    <span class="tunnel-label">Local</span>
-                                    <span class="tunnel-val-wrap">
-                                        <span class="tunnel-val">${escapeHtml(effTun.ip)}</span>
-                                        ${localIpClean && localIpClean !== "-" ? `<button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(localIpClean)}'), this)" title="Copy ${escapeHtml(localIpClean)}">${copySvg}</button>` : ""}
-                                    </span>
+                            <div class="tunnel-route-panel">
+                                <div class="tunnel-route-flow ${effTun.peer_ip ? '' : 'is-single-ep'}">
+                                    <div class="tunnel-ep-col is-local">
+                                        <span class="tunnel-label">${escapeHtml(t("overview.tunnel_local", {}, "Local"))}</span>
+                                        <span class="tunnel-val-wrap">
+                                            <span class="tunnel-val">${escapeHtml(effTun.ip)}</span>
+                                            ${localIpClean && localIpClean !== "-" ? `<button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(localIpClean)}'), this)" title="Copy ${escapeHtml(localIpClean)}">${copySvg}</button>` : ""}
+                                        </span>
+                                    </div>
+                                    ${effTun.peer_ip ? `
+                                    ${conduitHtml}
+                                    <div class="tunnel-ep-col is-peer">
+                                        <span class="tunnel-label">${escapeHtml(t("overview.tunnel_peer", {}, "Peer"))}</span>
+                                        <span class="tunnel-val-wrap">
+                                            <span class="tunnel-val text-cyan">${escapeHtml(effTun.peer_ip)}</span>
+                                            ${peerIpClean && peerIpClean !== "-" ? `<button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(peerIpClean)}'), this)" title="Copy ${escapeHtml(peerIpClean)}">${copySvg}</button>` : ""}
+                                        </span>
+                                    </div>` : ""}
                                 </div>
-                                ${effTun.peer_ip ? `
-                                <div class="tunnel-ip-row">
-                                    <span class="tunnel-label">Peer</span>
-                                    <span class="tunnel-val-wrap">
-                                        <span class="tunnel-val text-cyan">${escapeHtml(effTun.peer_ip)}</span>
-                                        ${peerIpClean && peerIpClean !== "-" ? `<button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(peerIpClean)}'), this)" title="Copy ${escapeHtml(peerIpClean)}">${copySvg}</button>` : ""}
-                                    </span>
-                                </div>` : ""}
-                            </div>
-                            ${remoteIpClean ? `
-                            <div class="tunnel-server-box">
-                                <div class="tunnel-ip-row tunnel-remote-row">
+                                ${remoteIpClean ? `
+                                <div class="tunnel-route-divider" aria-hidden="true"></div>
+                                <div class="tunnel-server-row">
                                     <span class="tunnel-server-left">
+                                        <span class="tunnel-server-icon" aria-hidden="true">${serverSvg}</span>
                                         <span class="tunnel-label">${escapeHtml(t("overview.tunnel_remote", {}, "Server"))}</span>
                                         ${remoteLabelClean ? `<span class="tunnel-remote-name" title="${escapeHtml(remoteLabelClean)}">${escapeHtml(remoteLabelClean)}</span>` : ""}
                                     </span>
@@ -1094,15 +1114,16 @@ export function renderNetworkTopology(network) {
                                         <span class="tunnel-val">${escapeHtml(remoteIpClean)}</span>
                                         <button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(remoteIpClean)}'), this)" title="Copy ${escapeHtml(remoteIpClean)}">${copySvg}</button>
                                     </span>
-                                </div>
-                            </div>` : ""}
+                                </div>` : ""}
+                            </div>
                         </div>
                         <div class="tunnel-card-footer">
                             <div class="tunnel-telemetry-pills">
                                 <div class="tunnel-ping-pill ${pingClass}" title="${escapeHtml(pingTitle)}">
+                                    <span class="tunnel-ping-dot" aria-hidden="true"></span>
                                     <span>${pingText}</span>
                                 </div>
-                                ${tunnelLossBadge ? `<span class="tunnel-footer-sep" aria-hidden="true">|</span>${tunnelLossBadge}` : ""}
+                                ${tunnelLossBadge ? `<span class="tunnel-footer-sep" aria-hidden="true">/</span>${tunnelLossBadge}` : ""}
                             </div>
                             <div class="tunnel-footer-actions">
                                 ${portsBadgeHtml}
