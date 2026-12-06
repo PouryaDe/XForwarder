@@ -2288,10 +2288,10 @@ stream {
             sh_code = f.read()
 
         # 1. Version alignment across stack
-        self.assertIn('APP_VERSION = "1.20.9"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.20.9"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.20.9</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.20.9</span>', html)
+        self.assertIn('APP_VERSION = "1.20.10"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.20.10"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.20.10</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.20.10</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
 
@@ -2409,8 +2409,9 @@ stream {
         self.assertIn('id="ovNetTxSpeed"', html)
         self.assertIn('id="ovTrafficRateBadge"', html)
 
-        # 6. Daily Traffic 24h Card & Interactive Hourly Chart
+        # 6. Daily Traffic 24h Card & Interactive Hourly Chart (positioned above Network Topology)
         self.assertIn('id="cardDailyTrafficAnalytics"', html)
+        self.assertLess(html.index('id="cardDailyTrafficAnalytics"'), html.index('id="networkCard"'))
         self.assertIn('id="ovTrafficRangeBadge"', html)
         self.assertIn('id="btnOvTraffic24h"', html)
         self.assertIn('id="btnOvTraffic7d"', html)

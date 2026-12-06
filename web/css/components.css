@@ -1016,17 +1016,10 @@
     min-width: 0;
     border-radius: 15px;
     padding: 13px 15px;
-    border-inline-start: 3px solid var(--good);
-}
-
-.tunnel-card.is-down {
-    border-inline-start-color: var(--bad);
 }
 
 .tunnel-card:hover {
-    border-top-color: var(--line-strong);
-    border-bottom-color: var(--line-strong);
-    border-inline-end-color: var(--line-strong);
+    border-color: var(--line-strong);
 }
 
 .tunnel-card-top {

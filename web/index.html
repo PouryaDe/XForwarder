@@ -84,7 +84,7 @@
             href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=Hanken+Grotesk:wght@400;500;600;700&family=Inter:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Vazirmatn:wght@300;400;500;600;700;800;900&display=swap"
             rel="stylesheet">
     </noscript>
-    <link rel="stylesheet" href="style.css?v=3.2.31">
+    <link rel="stylesheet" href="style.css?v=3.2.32">
 </head>
 
 <body>
@@ -287,7 +287,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.20.9</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.20.10</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -884,56 +884,8 @@
                     </div>
                 </div>
 
-                <!-- Server Network & Tunnel Topology Stack -->
-                <div class="topology-engines-grid">
-                    <!-- Server Network & Tunnel Topology Card -->
-                    <div class="network-card" id="networkCard">
-                        <div class="network-card-header">
-                            <div class="net-title-group">
-                                <div class="stat-icon icon-cyan" style="width:32px;height:32px;">
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                        stroke-width="2">
-                                        <circle cx="12" cy="12" r="10" />
-                                        <line x1="2" y1="12" x2="22" y2="12" />
-                                        <path
-                                             d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-                                    </svg>
-                                </div>
-                                <div class="net-header-title">
-                                    <h3 data-i18n="overview.net_title">Server Network &amp; Tunnel Topology</h3>
-                                    <span class="net-pill-badge" id="netActiveTunnelsBadge">0 Tunnels</span>
-                                </div>
-                            </div>
-
-                            <!-- Inline Host WAN IPs -->
-                            <div class="server-wan-box">
-                                <span class="wan-iface-tag" id="wanIfaceTag">eth0</span>
-                                <div class="server-ips-list" id="serverIpsList">
-                                    <span class="ip-pill-loading" data-i18n="overview.detecting">Detecting...</span>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Tunnel Interfaces Adaptive Grid -->
-                        <div class="tunnel-grid" id="tunnelGrid">
-                            <div class="tunnel-card tunnel-card-skeleton" aria-hidden="true">
-                                <div class="ov-skel-row"><span class="ov-skel-box is-icon"></span><span class="ov-skel-box is-title"></span><span class="ov-skel-box is-badge"></span></div>
-                                <div class="ov-skel-row"><span class="ov-skel-box is-sub"></span><span class="ov-skel-box is-pill"></span></div>
-                            </div>
-                            <div class="tunnel-card tunnel-card-skeleton" aria-hidden="true">
-                                <div class="ov-skel-row"><span class="ov-skel-box is-icon"></span><span class="ov-skel-box is-title"></span><span class="ov-skel-box is-badge"></span></div>
-                                <div class="ov-skel-row"><span class="ov-skel-box is-sub"></span><span class="ov-skel-box is-pill"></span></div>
-                            </div>
-                            <div class="tunnel-card tunnel-card-skeleton" aria-hidden="true">
-                                <div class="ov-skel-row"><span class="ov-skel-box is-icon"></span><span class="ov-skel-box is-title"></span><span class="ov-skel-box is-badge"></span></div>
-                                <div class="ov-skel-row"><span class="ov-skel-box is-sub"></span><span class="ov-skel-box is-pill"></span></div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
                 <!-- Daily Traffic & Bandwidth Analytics Card (Full Width Interactive Chart) -->
-                <div class="overview-card full-width-card is-traffic-loading" id="cardDailyTrafficAnalytics" style="margin-top: 18px; margin-bottom: 20px;">
+                <div class="overview-card full-width-card is-traffic-loading" id="cardDailyTrafficAnalytics" style="margin-bottom: 20px;">
                     <div class="overview-card-header" style="flex-wrap: wrap; gap: 12px;">
                         <div class="overview-card-title">
                             <div class="stat-icon icon-cyan" style="width:36px;height:36px;">
@@ -1022,6 +974,54 @@
                                 <span data-i18n="overview.ticks_12h">12h ago</span>
                                 <span data-i18n="overview.ticks_6h">6h ago</span>
                                 <span data-i18n="overview.ticks_now">Now</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Server Network & Tunnel Topology Stack -->
+                <div class="topology-engines-grid">
+                    <!-- Server Network & Tunnel Topology Card -->
+                    <div class="network-card" id="networkCard">
+                        <div class="network-card-header">
+                            <div class="net-title-group">
+                                <div class="stat-icon icon-cyan" style="width:32px;height:32px;">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                        stroke-width="2">
+                                        <circle cx="12" cy="12" r="10" />
+                                        <line x1="2" y1="12" x2="22" y2="12" />
+                                        <path
+                                             d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+                                    </svg>
+                                </div>
+                                <div class="net-header-title">
+                                    <h3 data-i18n="overview.net_title">Server Network &amp; Tunnel Topology</h3>
+                                    <span class="net-pill-badge" id="netActiveTunnelsBadge">0 Tunnels</span>
+                                </div>
+                            </div>
+
+                            <!-- Inline Host WAN IPs -->
+                            <div class="server-wan-box">
+                                <span class="wan-iface-tag" id="wanIfaceTag">eth0</span>
+                                <div class="server-ips-list" id="serverIpsList">
+                                    <span class="ip-pill-loading" data-i18n="overview.detecting">Detecting...</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Tunnel Interfaces Adaptive Grid -->
+                        <div class="tunnel-grid" id="tunnelGrid">
+                            <div class="tunnel-card tunnel-card-skeleton" aria-hidden="true">
+                                <div class="ov-skel-row"><span class="ov-skel-box is-icon"></span><span class="ov-skel-box is-title"></span><span class="ov-skel-box is-badge"></span></div>
+                                <div class="ov-skel-row"><span class="ov-skel-box is-sub"></span><span class="ov-skel-box is-pill"></span></div>
+                            </div>
+                            <div class="tunnel-card tunnel-card-skeleton" aria-hidden="true">
+                                <div class="ov-skel-row"><span class="ov-skel-box is-icon"></span><span class="ov-skel-box is-title"></span><span class="ov-skel-box is-badge"></span></div>
+                                <div class="ov-skel-row"><span class="ov-skel-box is-sub"></span><span class="ov-skel-box is-pill"></span></div>
+                            </div>
+                            <div class="tunnel-card tunnel-card-skeleton" aria-hidden="true">
+                                <div class="ov-skel-row"><span class="ov-skel-box is-icon"></span><span class="ov-skel-box is-title"></span><span class="ov-skel-box is-badge"></span></div>
+                                <div class="ov-skel-row"><span class="ov-skel-box is-sub"></span><span class="ov-skel-box is-pill"></span></div>
                             </div>
                         </div>
                     </div>
@@ -2123,7 +2123,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.20.9</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.20.10</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3933,7 +3933,7 @@
     <!-- Notification Toast Container -->
     <div class="toast-container" id="toastContainer"></div>
 
-    <script type="module" src="app.js?v=3.2.31"></script>
+    <script type="module" src="app.js?v=3.2.32"></script>
 </body>
 
 </html>
