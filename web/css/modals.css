@@ -126,13 +126,13 @@ select option {
 /* Use background-color (not background shorthand) so select.form-control preserves its chevron background-image */
 .priority-box .form-control,
 .priority-box .iface-trigger {
-    background-color: var(--raise);
+    background-color: var(--raise-3);
     border-color: var(--line-strong);
 }
 
 .priority-box .form-control:focus,
 .priority-box .iface-multiselect.open .iface-trigger {
-    background-color: var(--raise-2);
+    background-color: color-mix(in srgb, var(--raise-3) 86%, var(--accent));
     border-color: var(--accent);
     box-shadow: 0 0 0 4px var(--accent-wash);
 }
@@ -149,7 +149,7 @@ select option {
 
 .priority-box .dest-method-guide,
 .priority-box .dsr-flow-preview {
-    background: rgba(10, 10, 18, 0.72);
+    background: color-mix(in srgb, var(--raise-2) 86%, var(--raise));
     border-color: var(--line);
 }
 
@@ -1128,7 +1128,7 @@ input#formCategory::-webkit-list-button {
 }
 
 .modal-card {
-    background: var(--raise);
+    background: var(--card-surface);
     border: 1px solid var(--line-strong);
     border-radius: var(--r-xl);
     width: 100%;
@@ -1142,9 +1142,33 @@ input#formCategory::-webkit-list-button {
     -ms-overflow-style: none;
 }
 
+.modal-card .form-control {
+    background-color: color-mix(in srgb, var(--raise-3) 58%, var(--raise-2));
+}
+
+.modal-card .form-control:focus {
+    background-color: var(--raise-3);
+}
+
+.modal-card .rule-policy-card .form-control {
+    background-color: var(--raise-3);
+}
+
 [data-theme="light"] .modal-card {
     background: var(--raise);
     box-shadow: inset 0 1px 0 var(--edge), var(--shadow-float);
+}
+
+[data-theme="light"] .modal-card .form-control {
+    background-color: var(--raise-2);
+}
+
+[data-theme="light"] .modal-card .form-control:focus {
+    background-color: #ffffff;
+}
+
+[data-theme="light"] .modal-card .rule-policy-card .form-control {
+    background-color: var(--raise);
 }
 
 .modal-card::-webkit-scrollbar {
@@ -1211,8 +1235,13 @@ input#formCategory::-webkit-list-button {
     flex-shrink: 0;
     margin-bottom: 0;
     padding: 20px 26px 14px;
-    background: var(--raise);
+    background: color-mix(in srgb, var(--raise-2) 86%, var(--raise));
     z-index: 2;
+}
+
+[data-theme="light"] #ruleModal .modal-header,
+[data-theme="light"] #ruleModal .modal-footer {
+    background: var(--raise);
 }
 
 #ruleModal #ruleForm {
@@ -1242,7 +1271,7 @@ input#formCategory::-webkit-list-button {
     flex-shrink: 0;
     margin-top: 0;
     padding: 14px 26px 20px;
-    background: var(--raise);
+    background: color-mix(in srgb, var(--raise-2) 38%, var(--raise));
     z-index: 2;
 }
 
