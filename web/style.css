@@ -3591,6 +3591,8 @@ input:-webkit-autofill:active {
 
 .tunnel-ports-tag,
 .tunnel-card-footer .btn-tunnel-traffic {
+    appearance: none;
+    -webkit-appearance: none;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -3602,29 +3604,28 @@ input:-webkit-autofill:active {
     padding: 0 7px;
     margin: 0;
     border-radius: 8px;
-    font-size: 0.7rem;
+    font-size: 12px;
     font-weight: 600;
     font-family: var(--font-sans);
-    line-height: 1;
+    line-height: 12px;
     white-space: nowrap;
     color: var(--accent-text);
     background: var(--accent-wash);
     border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
     box-shadow: none;
-    vertical-align: middle;
     transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 
 .tunnel-ports-tag > span,
 .tunnel-card-footer .btn-tunnel-traffic > span {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    line-height: 1;
-    text-box-trim: none;
+    display: inline-block;
+    height: 12px;
+    line-height: 12px;
 }
 
 .tunnel-card-footer .btn-tunnel-traffic > svg {
+    width: 12px;
+    height: 12px;
     display: block;
     flex-shrink: 0;
 }
@@ -9225,8 +9226,6 @@ input:-webkit-autofill:active {
     display: inline-flex;
     align-items: center;
     line-height: 1;
-    text-box-trim: trim-both;
-    text-box-edge: cap alphabetic;
 }
 
 .btn-tunnel-traffic svg {
