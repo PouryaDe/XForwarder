@@ -4242,6 +4242,8 @@
 
 .overview-card {
     padding: 22px;
+    isolation: isolate;
+    contain: layout style;
 }
 
 .overview-card-header {

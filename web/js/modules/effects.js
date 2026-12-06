@@ -14,7 +14,6 @@ const SPOTLIGHT_SELECTOR = [
     ".main-panel",
     ".login-card",
     ".tunnel-card",
-    ".metrics-kpi-card",
     ".switch-log-card"
 ].join(", ");
 
@@ -56,6 +55,9 @@ export function initAmbientEffects() {
     const dotsLit = document.querySelector(".ambient .dots.lit");
     let rafId = 0;
     let lastEvent = null;
+    let lastCard = null;
+    let lastMx = "";
+    let lastMy = "";
 
     const flush = () => {
         rafId = 0;
@@ -69,8 +71,15 @@ export function initAmbientEffects() {
         const card = target && typeof target.closest === "function" ? target.closest(SPOTLIGHT_SELECTOR) : null;
         if (card) {
             const rect = card.getBoundingClientRect();
-            card.style.setProperty("--mx", `${lastEvent.clientX - rect.left}px`);
-            card.style.setProperty("--my", `${lastEvent.clientY - rect.top}px`);
+            const mx = `${Math.round(lastEvent.clientX - rect.left)}px`;
+            const my = `${Math.round(lastEvent.clientY - rect.top)}px`;
+            if (card !== lastCard || mx !== lastMx || my !== lastMy) {
+                card.style.setProperty("--mx", mx);
+                card.style.setProperty("--my", my);
+                lastCard = card;
+                lastMx = mx;
+                lastMy = my;
+            }
         }
     };
 
