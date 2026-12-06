@@ -1026,7 +1026,8 @@ export function renderNetworkTopology(network) {
                 const portTitle = portUsage.totalCount === 0
                     ? t("overview.tunnel_ports_none", {}, "No rules using this tunnel")
                     : `${portUsage.activeCount > 0 ? "Active" : "Standby"}: ${tipList}${tipMore} (${portUsage.activeCount}/${portUsage.totalCount})`;
-                const portsBadgeHtml = `<button type="button" class="tunnel-ports-tag ${portCls} is-clickable" onclick="openTunnelPorts(decodeURIComponent('${encodedTName}'))" title="${escapeHtml(portTitle)}"><span class="tunnel-ports-dot" aria-hidden="true"></span><span>${escapeHtml(portText)}</span></button>`;
+                const portsSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 20 3-3h2a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2l3 3z"/><path d="M6 8v1"/><path d="M10 8v1"/><path d="M14 8v1"/><path d="M18 8v1"/></svg>`;
+                const portsBadgeHtml = `<button type="button" class="tunnel-ports-tag ${portCls} is-clickable" onclick="openTunnelPorts(decodeURIComponent('${encodedTName}'))" title="${escapeHtml(portTitle)}">${portsSvg}<span>${escapeHtml(portText)}</span></button>`;
 
                 const cleanType = String(effTun.type || "").replace(/\s+Tunnel\b/gi, "").trim();
                 const isReverse = effTun.direction === "reverse";

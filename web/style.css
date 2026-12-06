@@ -3632,21 +3632,12 @@ input:-webkit-autofill:active {
     line-height: 12px;
 }
 
+.tunnel-ports-tag > svg,
 .tunnel-card-footer .btn-tunnel-traffic > svg {
     width: 12px;
     height: 12px;
     display: block;
     flex-shrink: 0;
-}
-
-.tunnel-ports-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: currentColor;
-    flex-shrink: 0;
-    display: block;
-    opacity: 0.85;
 }
 
 .tunnel-ports-tag.has-active,
