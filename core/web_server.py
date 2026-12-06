@@ -59,6 +59,7 @@ from core.openapi_spec import build_openapi_spec
 from core.system_info import (
     get_system_stats, get_services_status,
     get_network_interfaces_info as sys_get_network_interfaces_info,
+    get_local_xhttp_reserved_ports,
     is_ignored_interface, ping_target, DEFAULT_IGNORED_INTERFACES,
     _VERSION_CACHE, _SERVICES_CACHE, _SERVICES_LOCK, _NET_CACHE, _NET_LOCK
 )
@@ -1229,6 +1230,17 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
         if dsr_conflict_err:
             self.send_json({"ok": False, "error": dsr_conflict_err}, 409)
             return
+
+        for xport, xmeta in get_local_xhttp_reserved_ports().items():
+            if rules_ports_overlap(payload, {"port": xport}):
+                self.send_json({
+                    "ok": False,
+                    "error": (
+                        f"Port / range {rule_label} conflicts with XHTTP-SPLIT relay #{xmeta.get('id', '?')} "
+                        f"({xmeta.get('port_role', 'port')}: {xport}). Disable or change the tunnel port first."
+                    ),
+                }, 409)
+                return
 
         if not payload.get("port_range") and is_port_in_use_by_external_service(payload["port"], rule_id, rules):
             self.send_json({

@@ -1140,6 +1140,105 @@ export function renderNetworkTopology(network) {
             }
         }
     }
+
+    // Render L7 XHTTP-SPLIT relays card grid when present on host
+    const xhttpSection = document.getElementById("overviewXhttpSection");
+    const xhttpGrid = document.getElementById("overviewXhttpGrid");
+    const xhttpCountEl = document.getElementById("overviewXhttpCount");
+    const xhttpRelays = Array.isArray(network.xhttp_relays) ? network.xhttp_relays : [];
+    if (xhttpSection && xhttpGrid) {
+        if (xhttpRelays.length === 0) {
+            xhttpSection.style.display = "none";
+            if (xhttpGrid._lastRenderHtml !== "") {
+                xhttpGrid.innerHTML = "";
+                xhttpGrid._lastRenderHtml = "";
+            }
+        } else {
+            xhttpSection.style.display = "block";
+            xhttpGrid.classList.toggle("is-single", xhttpRelays.length === 1);
+            if (xhttpCountEl) xhttpCountEl.textContent = `${xhttpRelays.length}`;
+            const nextXhttpHtml = xhttpRelays.map(rel => {
+                const tid = Number(rel.id) || 1;
+                const isUp = rel.state === "UP" || rel.status === "active";
+                const roleLabel = rel.role === "kharej" ? "Kharej Exit" : "Iran Upload";
+                const pubPort = Number(rel.public_port) || 443;
+                const bhPort = Number(rel.port) || 9443;
+                const dlPort = Number(rel.download_port) || 8445;
+                const upBytes = Number(rel.upload_bytes) || 0;
+                const dlBytes = Number(rel.download_bytes) || 0;
+                const rxBps = Number(rel.rx_rate_bps) || 0;
+                const txBps = Number(rel.tx_rate_bps) || 0;
+                const rateSuffix = (rxBps > 0 || txBps > 0)
+                    ? ` (${_formatTunnelRate(rxBps)} / ${_formatTunnelRate(txBps)})`
+                    : "";
+                const portSummary = rel.role === "kharej"
+                    ? `H2 :${bhPort} · DL :${dlPort}`
+                    : `Pub :${pubPort} · H2 :${bhPort} · DL :${dlPort}`;
+                const targetEndpoint = rel.role === "kharej"
+                    ? (rel.inbound_target || "127.0.0.1:19101")
+                    : (rel.remote_real ? `${rel.remote_real}:${bhPort}` : "--");
+
+                return `
+                    <div class="tunnel-card ${isUp ? "is-up" : "is-down"}">
+                        <div class="tunnel-card-top">
+                            <div class="tunnel-title-row">
+                                <span class="tunnel-state-dot ${isUp ? "is-up" : "is-down"}"></span>
+                                <span class="tunnel-name">${escapeHtml(rel.ifname || `xhttp${tid}`)}</span>
+                                <span class="tunnel-proto-badge badge-tcp">${escapeHtml(roleLabel)}</span>
+                            </div>
+                            <span class="tunnel-mtu-tag font-mono ltr-mono">${escapeHtml(rel.route_path || "/xhttp")}</span>
+                        </div>
+                        <div class="tunnel-body">
+                            <div class="tunnel-route-panel">
+                                <div class="tunnel-server-row">
+                                    <span class="tunnel-server-left">
+                                        <span class="tunnel-label">${escapeHtml(t("tunnels.wiz_port", {}, "Ports"))}</span>
+                                    </span>
+                                    <span class="tunnel-val font-mono ltr-mono">${escapeHtml(portSummary)}</span>
+                                </div>
+                                <div class="tunnel-route-divider" aria-hidden="true"></div>
+                                <div class="tunnel-server-row">
+                                    <span class="tunnel-server-left">
+                                        <span class="tunnel-label">${escapeHtml(t("overview.tunnel_remote", {}, "Target"))}</span>
+                                    </span>
+                                    <span class="tunnel-val font-mono ltr-mono">${escapeHtml(targetEndpoint)}</span>
+                                </div>
+                                <div class="tunnel-route-divider" aria-hidden="true"></div>
+                                <div class="tunnel-live-rate-row">
+                                    <span class="tunnel-label">${escapeHtml(t("overview.xhttp_traffic", {}, "Traffic (DL / UL)"))}</span>
+                                    <div class="tunnel-live-rate font-mono ltr-mono">
+                                        <span class="rate-rx">↓ ${escapeHtml(formatBytes(dlBytes))}</span>
+                                        <span class="rate-sep">&middot;</span>
+                                        <span class="rate-tx">↑ ${escapeHtml(formatBytes(upBytes))}</span>${escapeHtml(rateSuffix)}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="tunnel-card-footer">
+                            <div class="tunnel-telemetry-pills">
+                                <span class="tunnel-ping-pill ${isUp ? "lat-good" : "lat-down"}">
+                                    <span class="tunnel-ping-dot" aria-hidden="true"></span>
+                                    <span>${escapeHtml(t("overview.xhttp_streams", {}, "Streams"))}: ${Number(rel.active_streams) || 0}</span>
+                                </span>
+                            </div>
+                            <div class="tunnel-footer-actions">
+                                <button type="button" class="btn-tunnel-traffic" onclick="window.openXhttpDetailsById && window.openXhttpDetailsById(${tid})" title="${escapeHtml(t("overview.xhttp_specs", {}, "Specs / Link"))}">
+                                    <span>${escapeHtml(t("overview.xhttp_specs", {}, "Specs / Link"))}</span>
+                                </button>
+                                <button type="button" class="btn-tunnel-traffic btn-tunnel-test" onclick="window.editXhttpTunnelById && window.editXhttpTunnelById(${tid})" title="${escapeHtml(t("overview.xhttp_edit_ports", {}, "Edit Ports"))}">
+                                    <span>${escapeHtml(t("overview.xhttp_edit_ports", {}, "Edit Ports"))}</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join("");
+            if (xhttpGrid._lastRenderHtml !== nextXhttpHtml) {
+                xhttpGrid.innerHTML = nextXhttpHtml;
+                xhttpGrid._lastRenderHtml = nextXhttpHtml;
+            }
+        }
+    }
 }
 
 /** Navigates to the Ports (Rules) section and filters rules by the clicked tunnel interface. */

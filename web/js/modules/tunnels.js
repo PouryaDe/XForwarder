@@ -3,10 +3,11 @@
 // ============================================================================
 
 import { API_BASE } from "./api.js";
-import { showToast, escapeHtml, askConfirm, copyJsonToClipboard } from "./utils.js";
+import { showToast, escapeHtml, askConfirm, copyJsonToClipboard, formatBytes } from "./utils.js";
+import { currentRules, lastNetwork } from "./state.js";
 import { t, onLanguageChanged } from "./i18n.js";
 import { switchSection } from "./navigation.js";
-import { openAddRuleModal, prefillRuleModalFromTunnel } from "./rule_modal.js";
+import { openAddRuleModal, prefillRuleModalFromTunnel, findConflictingInboundRule } from "./rule_modal.js";
 import {
     initTunnelsCanvas,
     renderTunnelsCanvas,
@@ -624,10 +625,14 @@ function renderTunnelsGrid(tunnelEntries = getTunnelEntriesSorted()) {
             portBadge = udpTags.join(" · ");
         } else if (tun.protocol === "xhttp_split") {
             const pubPort = tun.public_port || ir?.public_port || 443;
+            const dlPort = tun.download_port || kh?.download_port || ir?.download_port || 8445;
             const rp = tun.route_path || ir?.route_path || kh?.route_path || "/xhttp";
-            const maxAge = Number(tun.max_age ?? ir?.max_age ?? 120);
-            const xTags = [`HTTPS:${pubPort}→H2:${tun.port || 9443}`, rp];
+            const maxAge = Number(tun.max_age ?? ir?.max_age ?? 60);
+            const upBytes = Number(tun.upload_bytes ?? ir?.upload_bytes ?? kh?.upload_bytes ?? 0);
+            const dlBytes = Number(tun.download_bytes ?? kh?.download_bytes ?? ir?.download_bytes ?? 0);
+            const xTags = [`HTTPS:${pubPort}→H2:${tun.port || 9443}`, `DL:${dlPort}`, rp];
             if (maxAge > 0) xTags.push(`Age ${maxAge}s`);
+            if (upBytes > 0 || dlBytes > 0) xTags.push(`↓${formatBytes(dlBytes)} ↑${formatBytes(upBytes)}`);
             portBadge = xTags.join(" · ");
         } else if (tun.protocol === "backhaul") {
             const bhTags = [];
@@ -731,7 +736,7 @@ function renderTunnelsGrid(tunnelEntries = getTunnelEntriesSorted()) {
                 <div class="tunnel-actions-primary">
                     <button type="button" class="btn btn-primary btn-xs" onclick="window.runTunnelTest(${idx})">${escapeHtml(t("tunnels.btn_test", {}, "Test Tunnel"))}</button>
                     <button type="button" class="btn btn-secondary btn-xs" onclick="window.openTunnelDetailsModal(${idx})">${escapeHtml(t("tunnels.btn_details", {}, "Specs"))}</button>
-                    ${ir ? `<button type="button" class="btn btn-secondary btn-xs" onclick="window.useTunnelInPortRule(${idx})">${escapeHtml(t("tunnels.btn_use_rule", {}, "Use in Port Rule"))}</button>` : ""}
+                    ${ir && tun.protocol !== "xhttp_split" ? `<button type="button" class="btn btn-secondary btn-xs" onclick="window.useTunnelInPortRule(${idx})">${escapeHtml(t("tunnels.btn_use_rule", {}, "Use in Port Rule"))}</button>` : ""}
                 </div>
                 <div class="tunnel-actions-secondary">
                     <button type="button" class="btn btn-ghost-subtle btn-xs" onclick="window.triggerTunnelAction(${idx}, 'restart')">${escapeHtml(t("tunnels.btn_restart", {}, "Restart"))}</button>
@@ -1352,6 +1357,15 @@ async function handleDeployTunnelSubmit(e) {
         payload.cert_file = (document.getElementById("wizXhttpCertFile")?.value || "").trim();
         payload.key_file = (document.getElementById("wizXhttpKeyFile")?.value || "").trim();
         payload.front_cidrs = (document.getElementById("wizXhttpFrontCidrs")?.value || "").trim();
+
+        const xConflict = checkXhttpLocalPortConflictClient(payload, payload.iran_node_id, payload.kharej_node_id, null);
+        if (xConflict) {
+            if (errBox) {
+                errBox.textContent = xConflict;
+                errBox.style.display = "block";
+            }
+            return;
+        }
     }
     if (wizardProto === "esp_direct") {
         payload.encap = document.getElementById("wizEspEncap")?.value || "no";
@@ -1736,6 +1750,20 @@ async function handleRebuildTunnelSubmit(e) {
         payload.cert_file = (document.getElementById("rebXhttpCertFile")?.value || "").trim();
         payload.key_file = (document.getElementById("rebXhttpKeyFile")?.value || "").trim();
         payload.front_cidrs = (document.getElementById("rebXhttpFrontCidrs")?.value || "").trim();
+
+        const xConflict = checkXhttpLocalPortConflictClient(
+            { ...tun, ...payload },
+            tun.iran?.node_id || "",
+            tun.kharej?.node_id || "",
+            tun.iran?.id || tun.kharej?.id || null
+        );
+        if (xConflict) {
+            if (errBox) {
+                errBox.textContent = xConflict;
+                errBox.style.display = "block";
+            }
+            return;
+        }
     }
     if (tun.protocol === "tcp_tun") {
         const spanVal = parseInt(document.getElementById("rebPortSpan")?.value || "1", 10);
@@ -2152,6 +2180,81 @@ export function useTunnelInPortRule(idx) {
         spoof_ip: isEsp ? (ir.local_real || "") : "",
         comment: tun.label || `${tun.protocol} (${ir.ifname})`,
     });
+}
+
+function checkXhttpLocalPortConflictClient(cfg, iranNodeId, kharejNodeId, excludeTunnelId = null) {
+    const localChecks = [];
+    if (iranNodeId === "primary") {
+        const pp = Number(cfg.public_port) || 443;
+        localChecks.push(["Iran Public HTTPS Port", pp]);
+    }
+    if (kharejNodeId === "primary") {
+        const bp = Number(cfg.port) || 9443;
+        const dp = Number(cfg.download_port) || 0;
+        localChecks.push(["Backhaul mTLS Port", bp]);
+        if (dp > 0) localChecks.push(["Kharej Download HTTPS Port", dp]);
+    }
+    if (localChecks.length === 0) return null;
+
+    const panelPort = (typeof window !== "undefined" && window.location && window.location.port)
+        ? (parseInt(window.location.port, 10) || 0)
+        : 0;
+    const relays = Array.isArray(lastNetwork?.xhttp_relays) ? lastNetwork.xhttp_relays : [];
+
+    for (const [label, port] of localChecks) {
+        if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+        if (port === 22) return `${label} (${port}) conflicts with SSH (port 22).`;
+        if (panelPort > 0 && port === panelPort) return `${label} (${port}) conflicts with the XForwarder Web Dashboard port (${panelPort}).`;
+        const ruleOverlap = findConflictingInboundRule({ start: port, end: port }, [], currentRules, null);
+        if (ruleOverlap) {
+            const rl = ruleOverlap.port_range || ruleOverlap.port || ruleOverlap.id;
+            return `${label} (${port}) overlaps with existing Port Rule :${rl}. Exclude or remove that rule first.`;
+        }
+        for (const rel of relays) {
+            if (excludeTunnelId !== null && Number(rel.id) === Number(excludeTunnelId)) continue;
+            const relPorts = rel.role === "kharej"
+                ? [Number(rel.port) || 0, Number(rel.download_port) || 0]
+                : [Number(rel.public_port) || 0];
+            if (relPorts.includes(port)) {
+                return `${label} (${port}) is already used by XHTTP-SPLIT relay #${rel.id}.`;
+            }
+        }
+    }
+    return null;
+}
+
+async function openXhttpRelayModalById(tid, modalMode) {
+    switchSection("tunnels", { pushHistory: true });
+    if (!hasCompletedTunnelsLoad || cachedTunnels.length === 0) {
+        await loadTunnelsWorkspace(false);
+    }
+    const targetId = Number(tid);
+    const idx = cachedTunnels.findIndex(tun =>
+        tun && tun.protocol === "xhttp_split"
+        && (Number(tun.iran?.id) === targetId || Number(tun.kharej?.id) === targetId)
+    );
+    if (idx < 0) {
+        showToast("XHTTP-SPLIT tunnel pair not found yet — click Scan Servers to refresh.", "error");
+        return;
+    }
+    if (modalMode === "edit") {
+        openRebuildTunnelModal(idx);
+    } else {
+        openTunnelDetailsModal(idx);
+    }
+}
+
+export function editXhttpTunnelById(tid) {
+    return openXhttpRelayModalById(tid, "edit");
+}
+
+export function openXhttpDetailsById(tid) {
+    return openXhttpRelayModalById(tid, "details");
+}
+
+if (typeof window !== "undefined") {
+    window.editXhttpTunnelById = editXhttpTunnelById;
+    window.openXhttpDetailsById = openXhttpDetailsById;
 }
 
 export function initTunnelsSection() {

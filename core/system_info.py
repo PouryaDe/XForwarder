@@ -15,7 +15,8 @@ import socket
 import shutil
 import threading
 import subprocess
-from typing import Dict, Any, Tuple, Optional, List, Set
+import urllib.request
+from typing import Dict, Any, Tuple, Optional, List, Set, Callable
 
 from core.config_manager import load_config
 
@@ -755,6 +756,203 @@ def _discover_tunnel_directions(
     return directions
 
 
+def _parse_xhttp_env_file(path: str) -> Dict[str, str]:
+    """Parses KEY=VALUE entries from an XHTTP-SPLIT environment file."""
+    vals: Dict[str, str] = {}
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = re.match(r"^\s*([A-Z0-9_]+)\s*=\s*(.+?)\s*$", line)
+                if m:
+                    vals[m.group(1)] = m.group(2).split("#", 1)[0].strip().strip('"').strip("'")
+    except Exception:
+        pass
+    return vals
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def get_local_xhttp_reserved_ports(
+    env_dir: str = "/etc/xhttp-split",
+    exclude_tunnel_id: Optional[int] = None,
+    tunnels_path_override: Optional[str] = None,
+) -> Dict[int, Dict[str, Any]]:
+    """Returns host TCP ports bound by local XHTTP-SPLIT relays, mapped to relay metadata."""
+    reserved: Dict[int, Dict[str, Any]] = {}
+    if env_dir and os.path.isdir(env_dir):
+        for cfg_path in sorted(glob.glob(os.path.join(env_dir, "xhttp-*.env"))):
+            m = re.search(r"/xhttp-(\d+)\.env$", cfg_path.replace("\\", "/"))
+            if not m:
+                continue
+            tid = int(m.group(1))
+            if exclude_tunnel_id is not None and tid == exclude_tunnel_id:
+                continue
+            v = _parse_xhttp_env_file(cfg_path)
+            role = (v.get("ROLE") or "iran").lower()
+            ifn = v.get("IFNAME") or f"xhttp{tid}"
+            if role == "kharej":
+                b_port = _safe_int(v.get("PORT"), 9443)
+                d_port = _safe_int(v.get("DOWNLOAD_PORT"), 8445)
+                if 1 <= b_port <= 65535:
+                    reserved[b_port] = {"id": tid, "ifname": ifn, "role": role, "port_role": "backhaul_port"}
+                if 1 <= d_port <= 65535:
+                    reserved[d_port] = {"id": tid, "ifname": ifn, "role": role, "port_role": "download_port"}
+            else:
+                p_port = _safe_int(v.get("PUBLIC_PORT"), 443)
+                if 1 <= p_port <= 65535:
+                    reserved[p_port] = {"id": tid, "ifname": ifn, "role": role, "port_role": "public_port"}
+
+    # Include managed primary records in case a relay is configured/pending restart.
+    tunnels_file = tunnels_path_override or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", "tunnels.json")
+    for candidate in ([tunnels_path_override] if tunnels_path_override else ["/etc/xforwarder/tunnels.json", tunnels_file]):
+        if not candidate or not os.path.isfile(candidate):
+            continue
+        try:
+            with open(candidate, "r", encoding="utf-8") as tf:
+                rows = json.load(tf)
+            if isinstance(rows, list):
+                for rec in rows:
+                    if not isinstance(rec, dict) or rec.get("protocol") != "xhttp_split":
+                        continue
+                    tid = _safe_int(rec.get("tunnel_id"), 0)
+                    if exclude_tunnel_id is not None and tid == exclude_tunnel_id:
+                        continue
+                    ifn = f"xhttp{tid}" if tid > 0 else "xhttp"
+                    if rec.get("iran_node_id") == "primary":
+                        pp = _safe_int(rec.get("public_port"), 443)
+                        if 1 <= pp <= 65535 and pp not in reserved:
+                            reserved[pp] = {"id": tid, "ifname": ifn, "role": "iran", "port_role": "public_port"}
+                    if rec.get("kharej_node_id") == "primary":
+                        bp = _safe_int(rec.get("port"), 9443)
+                        dp = _safe_int(rec.get("download_port"), 8445)
+                        if 1 <= bp <= 65535 and bp not in reserved:
+                            reserved[bp] = {"id": tid, "ifname": ifn, "role": "kharej", "port_role": "backhaul_port"}
+                        if 1 <= dp <= 65535 and dp not in reserved:
+                            reserved[dp] = {"id": tid, "ifname": ifn, "role": "kharej", "port_role": "download_port"}
+            break
+        except Exception:
+            continue
+    return reserved
+
+
+def _fetch_local_xhttp_status(status_port: int) -> Dict[str, Any]:
+    """Queries the local xhttp-split loopback /status endpoint with a 0.5s ceiling."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{status_port}/status", timeout=0.5) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def discover_local_xhttp_relays(
+    env_dir: str = "/etc/xhttp-split",
+    status_fetcher: Optional[Callable[[int], Dict[str, Any]]] = None,
+    svc_checker: Optional[Callable[[str], str]] = None,
+) -> List[Dict[str, Any]]:
+    """Discovers local L7 XHTTP Split-Upload relay services with live upload/download telemetry."""
+    if not env_dir or not os.path.isdir(env_dir):
+        return []
+    fetcher = status_fetcher or _fetch_local_xhttp_status
+
+    def _default_svc_check(svc_name: str) -> str:
+        if sys.platform == "win32":
+            return "unknown"
+        try:
+            r = subprocess.run(["systemctl", "is-active", svc_name], capture_output=True, text=True, timeout=1.5)
+            return (r.stdout or "").strip() or "inactive"
+        except Exception:
+            return "unknown"
+
+    svc_fn = svc_checker or _default_svc_check
+
+    # Opportunistically read cached paired remote endpoints (zero SSH calls) to enrich download volume.
+    cached_by_id: Dict[int, Dict[str, Any]] = {}
+    td_mod = sys.modules.get("core.tunnel_discovery")
+    if td_mod is not None:
+        try:
+            with td_mod._DISCOVERY_CACHE_LOCK:
+                c_data = td_mod._DISCOVERY_CACHE.get("data")
+                for pt in (c_data or {}).get("tunnels") or []:
+                    if isinstance(pt, dict) and pt.get("protocol") == "xhttp_split":
+                        kh_ep = pt.get("kharej") or {}
+                        ir_ep = pt.get("iran") or {}
+                        eid = _safe_int(ir_ep.get("id") or kh_ep.get("id"), 0)
+                        if eid > 0:
+                            cached_by_id[eid] = pt
+        except Exception:
+            pass
+
+    relays: List[Dict[str, Any]] = []
+    now_mono = time.monotonic()
+    for cfg_path in sorted(glob.glob(os.path.join(env_dir, "xhttp-*.env"))):
+        m = re.search(r"/xhttp-(\d+)\.env$", cfg_path.replace("\\", "/"))
+        if not m:
+            continue
+        tid = int(m.group(1))
+        v = _parse_xhttp_env_file(cfg_path)
+        role = (v.get("ROLE") or "iran").lower()
+        mode = (v.get("MODE") or ("exit" if role == "kharej" else "upload")).lower()
+        ifname = v.get("IFNAME") or f"xhttp{tid}"
+        svc_name = f"xhttp-split-{tid}.service"
+        status_p = _safe_int(v.get("STATUS_PORT"), 19180 + tid)
+        st_state = svc_fn(svc_name)
+        live = fetcher(status_p) if status_p > 0 else {}
+
+        up_bytes = _safe_int(live.get("upload_bytes"), 0)
+        dl_bytes = _safe_int(live.get("download_bytes"), 0)
+        cached_pair = cached_by_id.get(tid) or {}
+        if cached_pair:
+            up_bytes = max(up_bytes, _safe_int(cached_pair.get("upload_bytes"), 0))
+            dl_bytes = max(dl_bytes, _safe_int(cached_pair.get("download_bytes"), 0))
+
+        rate_key = f"xhttp:{tid}"
+        rx_rate = 0.0
+        tx_rate = 0.0
+        with _TUNNEL_IO_LOCK:
+            prev = _TUNNEL_IO_PREV.get(rate_key)
+            if prev and now_mono > prev[2]:
+                dt = now_mono - prev[2]
+                rx_rate = round(max(0.0, (dl_bytes - prev[0]) / dt), 1)
+                tx_rate = round(max(0.0, (up_bytes - prev[1]) / dt), 1)
+            _TUNNEL_IO_PREV[rate_key] = (dl_bytes, up_bytes, now_mono)
+
+        relays.append({
+            "id": tid,
+            "ifname": ifname,
+            "protocol": "xhttp_split",
+            "role": role,
+            "mode": mode,
+            "service": svc_name,
+            "state": "UP" if (st_state == "active" or live.get("ok")) else "DOWN",
+            "status": st_state,
+            "public_port": _safe_int(v.get("PUBLIC_PORT"), 443),
+            "port": _safe_int(v.get("PORT"), 9443),
+            "download_port": _safe_int(v.get("DOWNLOAD_PORT"), 8445),
+            "route_path": v.get("ROUTE_PATH", "/xhttp"),
+            "inbound_target": v.get("INBOUND_TARGET", "127.0.0.1:19101"),
+            "local_real": v.get("LOCAL_REAL", ""),
+            "remote_real": v.get("REMOTE_REAL", ""),
+            "upload_domain": v.get("UPLOAD_DOMAIN", ""),
+            "download_domain": v.get("DOWNLOAD_DOMAIN", ""),
+            "active_streams": _safe_int(live.get("active_streams"), 0),
+            "accepted_streams": _safe_int(live.get("accepted_streams"), 0),
+            "upstream_errors": _safe_int(live.get("upstream_errors"), 0),
+            "backhaul_rotations": _safe_int(live.get("backhaul_rotations"), 0),
+            "uptime_seconds": _safe_int(live.get("uptime_seconds"), 0),
+            "upload_bytes": up_bytes,
+            "download_bytes": dl_bytes,
+            "rx_rate_bps": rx_rate,
+            "tx_rate_bps": tx_rate,
+        })
+    return relays
+
+
 def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[str, Any]:
     """
     Discovers all network interfaces, identifying server WAN IPs and all tunnel/virtual interfaces
@@ -1049,6 +1247,7 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
         "primary_interface": primary_iface,
         "server_ips": server_ips,
         "tunnel_interfaces": tunnel_interfaces,
+        "xhttp_relays": discover_local_xhttp_relays(),
         "updated_at": now
     }
 

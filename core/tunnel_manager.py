@@ -937,6 +937,63 @@ def _provision_xhttp_mtls_certs(
     return True, ""
 
 
+def check_xhttp_local_port_conflicts(
+    cfg: Dict[str, Any],
+    *,
+    exclude_tunnel_id: Optional[int] = None,
+    config_loader: Optional[Callable[[], Dict[str, Any]]] = None,
+    env_dir: str = "/etc/xhttp-split",
+    tunnels_path_override: Optional[str] = None,
+) -> Optional[str]:
+    """Checks whether local XHTTP-SPLIT bound ports collide with port rules, web port, SSH, or sibling XHTTP relays."""
+    if cfg.get("protocol") != "xhttp_split":
+        return None
+    from core.config_manager import load_config as _cm_load_config, rules_ports_overlap as _cm_rules_overlap
+    from core.system_info import get_local_xhttp_reserved_ports as _sys_xhttp_reserved
+
+    local_ports: List[Tuple[str, int]] = []
+    if cfg.get("iran_node_id") == PRIMARY_NODE_ID:
+        pp = int(cfg.get("public_port") or 443)
+        local_ports.append(("Iran Public HTTPS Port", pp))
+    if cfg.get("kharej_node_id") == PRIMARY_NODE_ID:
+        bp = int(cfg.get("port") or 9443)
+        local_ports.append(("Backhaul mTLS Port", bp))
+        dp = int(cfg.get("download_port") or 0)
+        if dp > 0:
+            local_ports.append(("Kharej Download HTTPS Port", dp))
+    if not local_ports:
+        return None
+
+    if config_loader is not None:
+        panel_cfg = config_loader() or {}
+    elif tunnels_path_override is not None:
+        # Isolated test storage without a config loader skips host config/config.json rules.
+        panel_cfg = {"web": {"port": 8090}, "rules": []}
+    else:
+        panel_cfg = _cm_load_config() or {}
+    web_port = int((panel_cfg.get("web") or {}).get("port", 8090) or 8090)
+    rules = [r for r in (panel_cfg.get("rules") or []) if isinstance(r, dict)]
+    reserved = _sys_xhttp_reserved(
+        env_dir=env_dir,
+        exclude_tunnel_id=exclude_tunnel_id,
+        tunnels_path_override=tunnels_path_override,
+    )
+
+    for label, port in local_ports:
+        if port == 22:
+            return f"{label} ({port}) conflicts with SSH (port 22)."
+        if port == web_port:
+            return f"{label} ({port}) conflicts with the XForwarder Web Dashboard port ({web_port})."
+        for r in rules:
+            if _cm_rules_overlap({"port": port}, r):
+                r_lbl = r.get("port_range") or r.get("port")
+                return f"{label} ({port}) conflicts with existing Port Rule '{r.get('id', r_lbl)}' ({r_lbl}). Remove/exclude that rule first."
+        if port in reserved:
+            xm = reserved[port]
+            return f"{label} ({port}) is already used by XHTTP-SPLIT relay #{xm.get('id', '?')} ({xm.get('port_role', 'port')})."
+    return None
+
+
 def deploy_tunnel_pair_sync(
     cfg: Dict[str, Any],
     *,
@@ -946,6 +1003,7 @@ def deploy_tunnel_pair_sync(
     ssh_dir_override: Optional[str] = None,
     runner: Optional[Callable] = None,
     port_prober: Optional[Callable[..., Optional[int]]] = None,
+    is_rebuild: bool = False,
 ) -> Tuple[bool, str, Dict[str, Any]]:
     """
     Executes two-sided tunnel deployment (stage -> Kharej -> Iran -> verify)
@@ -954,6 +1012,14 @@ def deploy_tunnel_pair_sync(
     proto = cfg["protocol"]
     meta = TUNNEL_PROTOCOLS[proto]
     iran_id, kharej_id, tid = cfg["iran_node_id"], cfg["kharej_node_id"], cfg["tunnel_id"]
+    if runner is None and proto == "xhttp_split":
+        conflict_err = check_xhttp_local_port_conflicts(
+            cfg,
+            exclude_tunnel_id=(tid if is_rebuild else None),
+            tunnels_path_override=tunnels_path_override,
+        )
+        if conflict_err:
+            return False, conflict_err, {}
     deploy_cfg = dict(cfg)
 
     def _log(step: str, msg: str) -> None:
@@ -1178,6 +1244,9 @@ def start_create_tunnel_job(raw_payload: Dict[str, Any]) -> Tuple[bool, str, Dic
     ok, err, clean = validate_create_tunnel_payload(raw_payload)
     if not ok:
         return False, err, {}
+    conflict_err = check_xhttp_local_port_conflicts(clean)
+    if conflict_err:
+        return False, conflict_err, {}
 
     target_sig = (clean["protocol"], clean["tunnel_id"], clean["iran_node_id"], clean["kharej_node_id"])
     ok_q, err_q, job_id = _enqueue_tunnel_job(target_sig, "starting", "Deployment job queued")
@@ -1699,7 +1768,16 @@ def _collect_rebuild_cfg(
             else:
                 raw_cfg[xsk] = str(_pick((mrec or {}).get(xsk), ir_meta.get(xsk), kh_meta.get(xsk), ir_ep.get(xsk), kh_ep.get(xsk), default_v) or default_v)
 
-    return validate_create_tunnel_payload(raw_cfg)
+    ok_val, err_val, clean_val = validate_create_tunnel_payload(raw_cfg)
+    if not ok_val:
+        return False, err_val, {}
+    if runner is None and proto == "xhttp_split":
+        conflict_err = check_xhttp_local_port_conflicts(
+            clean_val, exclude_tunnel_id=iran_tid, tunnels_path_override=tunnels_path_override,
+        )
+        if conflict_err:
+            return False, conflict_err, {}
+    return True, "", clean_val
 
 
 def _execute_rebuild_tunnel(
@@ -1753,6 +1831,7 @@ def _execute_rebuild_tunnel(
         ssh_dir_override=ssh_dir_override,
         runner=runner,
         port_prober=port_prober,
+        is_rebuild=True,
     )
 
 

@@ -2,7 +2,7 @@
 // XForwarder Web UI - n8n-Inspired Workflow Canvas & Topology Inspector
 // ============================================================================
 
-import { escapeHtml, compareNatural } from "./utils.js";
+import { escapeHtml, compareNatural, formatBytes } from "./utils.js";
 import { t, onLanguageChanged } from "./i18n.js";
 
 const VIEW_STORAGE_KEY = "xfwd_tunnels_view";
@@ -96,9 +96,15 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
         const prewarm = (tun?.prewarm ?? ir?.prewarm ?? true) !== false;
         const maxStreams = Number(tun?.max_streams ?? ir?.max_streams ?? 0);
         const frontCidrs = String(tun?.front_cidrs || ir?.front_cidrs || kh?.front_cidrs || "").trim();
+        const upBytes = Number(tun?.upload_bytes ?? ir?.upload_bytes ?? kh?.upload_bytes ?? 0);
+        const dlBytes = Number(tun?.download_bytes ?? kh?.download_bytes ?? ir?.download_bytes ?? 0);
+        const actStreams = Number(tun?.active_streams ?? ((Number(ir?.active_streams || 0) + Number(kh?.active_streams || 0)) || 0));
 
         chips.push({ text: `HTTPS :${pubPort} → H2 :${port || 9443} / DL :${dlPort}`, tone: "accent" });
         chips.push({ text: routePath, tone: "neutral" });
+        if (upBytes > 0 || dlBytes > 0) {
+            chips.push({ text: `↓${formatBytes(dlBytes)} ↑${formatBytes(upBytes)}`, tone: "neutral" });
+        }
         if (maxAge > 0) chips.push({ text: `MaxAge ${maxAge}s`, tone: "neutral" });
         if (prewarm) chips.push({ text: "Prewarm", tone: "neutral" });
 
@@ -111,6 +117,7 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
             { key: "download_tls_name", label: t("tunnels.wiz_xhttp_download_tls", {}, "Download TLS SNI"), value: dlTls || dlDom || "--", mono: true },
             { key: "route_path", label: t("tunnels.wiz_xhttp_route_path", {}, "XHTTP Route Path"), value: routePath, mono: true },
             { key: "inbound_target", label: t("tunnels.wiz_xhttp_inbound_target", {}, "Kharej Local Target"), value: target, mono: true },
+            { key: "traffic", label: t("overview.xhttp_traffic", {}, "Traffic (DL / UL)"), value: `↓ ${formatBytes(dlBytes)} · ↑ ${formatBytes(upBytes)} (${actStreams} streams)`, mono: true },
             { key: "max_age", label: t("tunnels.wiz_xhttp_max_age", {}, "Backhaul Max-Age"), value: maxAge > 0 ? `${maxAge}s` : t("tunnels.spec_disabled", {}, "Disabled"), mono: maxAge > 0 },
             { key: "prewarm", label: t("tunnels.wiz_xhttp_prewarm", {}, "H2 Pool Pre-Warm"), value: prewarm ? t("tunnels.spec_enabled", {}, "Enabled") : t("tunnels.spec_disabled", {}, "Disabled"), mono: false },
             { key: "max_streams", label: t("tunnels.wiz_xhttp_max_streams", {}, "Max Streams"), value: maxStreams > 0 ? String(maxStreams) : "Unlimited", mono: true },
@@ -787,7 +794,7 @@ function renderInspector(layout) {
             ${!isRegistered && missingHost ? `<button type="button" class="btn btn-secondary btn-xs" data-act="enroll-unreg" data-host="${escapeHtml(missingHost)}" data-role="${missingRole}">${PLUS_ICON_SM}<span>${escapeHtml(t("tunnels.enroll_ssh", {}, "Register Server (SSH)"))}</span></button>` : ""}
             <button type="button" class="btn btn-secondary btn-xs" data-act="tunnel-details" data-idx="${idx}">${SPECS_ICON_SM}<span>${escapeHtml(t("tunnels.btn_details", {}, "Specs"))}</span></button>
             <button type="button" class="btn btn-primary btn-xs" data-act="test-tunnel" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_test", {}, "Test Tunnel"))}</span></button>
-            ${ir ? `<button type="button" class="btn btn-secondary btn-xs" data-act="use-rule" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_use_rule", {}, "Use in Port Rule"))}</span></button>` : ""}
+            ${ir && tun.protocol !== "xhttp_split" ? `<button type="button" class="btn btn-secondary btn-xs" data-act="use-rule" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_use_rule", {}, "Use in Port Rule"))}</span></button>` : ""}
             <button type="button" class="btn btn-ghost-subtle btn-xs" data-act="tunnel-op" data-op="restart" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_restart", {}, "Restart"))}</span></button>
             <button type="button" class="btn btn-ghost-subtle btn-xs" data-act="rebuild-tunnel" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_rebuild", {}, "Rebuild"))}</span></button>
             <button type="button" class="btn btn-danger-soft btn-xs" data-act="tunnel-op" data-op="delete" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_delete", {}, "Delete"))}</span></button>

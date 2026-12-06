@@ -596,9 +596,49 @@ export function findConflictingInboundRule(inbound, excludedPorts, rulesList, ex
 }
 
 /**
+ * Checks whether a candidate inbound port/range/excluded spec overlaps any local XHTTP-SPLIT port.
+ */
+function findConflictingXhttpRelay(inbound, excludedPorts, relaysList) {
+    if (!inbound || !Array.isArray(relaysList) || relaysList.length === 0) return null;
+    const exclCandidate = Array.isArray(excludedPorts)
+        ? excludedPorts.map(Number).filter(n => !isNaN(n))
+        : [];
+    const candStart = exclCandidate.length > 0 && !inbound.rangeStr ? 1 : Number(inbound.start);
+    const candEnd = exclCandidate.length > 0 && !inbound.rangeStr ? 65535 : Number(inbound.end);
+    if (isNaN(candStart) || isNaN(candEnd)) return null;
+    const exclCandSet = new Set(exclCandidate);
+
+    for (const rel of relaysList) {
+        if (!rel || typeof rel !== "object") continue;
+        const ports = rel.role === "kharej"
+            ? [[Number(rel.port) || 0, "backhaul"], [Number(rel.download_port) || 0, "download"]]
+            : [[Number(rel.public_port) || 0, "public"]];
+        for (const [xp, xRole] of ports) {
+            if (xp < 1 || xp > 65535) continue;
+            if (candStart <= xp && xp <= candEnd && !exclCandSet.has(xp)) {
+                return { _xhttpRelay: rel, port: xp, id: rel.id || 1, _xhttpRole: xRole };
+            }
+        }
+    }
+    return null;
+}
+
+function findAnyInboundConflict(inbound, excludedPorts, rulesList, excludeRuleId = null) {
+    return findConflictingInboundRule(inbound, excludedPorts, rulesList, excludeRuleId)
+        || findConflictingXhttpRelay(inbound, excludedPorts, lastNetwork?.xhttp_relays);
+}
+
+/**
  * Formats a localized duplicate/overlap conflict message for a candidate inbound rule.
  */
 function formatInboundConflictMessage(inbound, excludedPorts, conflictRule) {
+    if (conflictRule && conflictRule._xhttpRelay) {
+        return t(
+            "modal.xhttp_port_conflict",
+            { port: conflictRule.port, id: conflictRule.id, role: conflictRule._xhttpRole || "xhttp" },
+            `Port :${conflictRule.port} is reserved by XHTTP-SPLIT relay #${conflictRule.id} (${conflictRule._xhttpRole || "xhttp"})`
+        );
+    }
     const excl = Array.isArray(excludedPorts) ? excludedPorts : [];
     const inboundLabel = excl.length > 0
         ? `!=${excl.slice(0, 4).join(",")}`
@@ -624,13 +664,13 @@ function suggestFreeInboundPort(startFrom, rulesList, excludeRuleId = null) {
     const isReserved = (p) => p === 22 || (panelPort > 0 && p === panelPort);
     for (let p = base; p <= 65535; p++) {
         if (isReserved(p)) continue;
-        if (!findConflictingInboundRule({ start: p, end: p }, [], rulesList, excludeRuleId)) {
+        if (!findAnyInboundConflict({ start: p, end: p }, [], rulesList, excludeRuleId)) {
             return p;
         }
     }
     for (let p = 1024; p < base; p++) {
         if (isReserved(p)) continue;
-        if (!findConflictingInboundRule({ start: p, end: p }, [], rulesList, excludeRuleId)) {
+        if (!findAnyInboundConflict({ start: p, end: p }, [], rulesList, excludeRuleId)) {
             return p;
         }
     }
@@ -646,7 +686,7 @@ export function refreshInboundPortConflictAlert() {
     const spec = getCurrentInboundSpec();
     const excl = (spec && Array.isArray(spec.excludedPorts)) ? spec.excludedPorts : [];
     const conflict = spec
-        ? findConflictingInboundRule(spec, excl, currentRules, currentEditingRuleId)
+        ? findAnyInboundConflict(spec, excl, currentRules, currentEditingRuleId)
         : null;
 
     if (portEl) {
@@ -3057,7 +3097,7 @@ export function initRuleModal(fetchStatusCallback) {
                 ? `!=${excludedPorts.slice(0, 4).join(",")}`
                 : (inbound.rangeStr || String(inbound.start));
 
-            const conflictingRule = findConflictingInboundRule(inbound, excludedPorts, currentRules, currentEditingRuleId);
+            const conflictingRule = findAnyInboundConflict(inbound, excludedPorts, currentRules, currentEditingRuleId);
             if (conflictingRule) {
                 refreshInboundPortConflictAlert();
                 showToast(formatInboundConflictMessage(inbound, excludedPorts, conflictingRule), "error");

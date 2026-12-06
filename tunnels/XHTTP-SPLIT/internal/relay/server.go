@@ -28,6 +28,7 @@ type Stats struct {
 	BusyRejections    uint64
 	UpstreamErrors    uint64
 	UploadBytes       uint64
+	DownloadBytes     uint64
 	BackhaulRotations uint64
 	BackhaulPrewarms  uint64
 	StartUnix         int64
@@ -42,6 +43,7 @@ type StatusSnapshot struct {
 	BusyRejections    uint64 `json:"busy_rejections"`
 	UpstreamErrors    uint64 `json:"upstream_errors"`
 	UploadBytes       uint64 `json:"upload_bytes"`
+	DownloadBytes     uint64 `json:"download_bytes"`
 	BackhaulRotations uint64 `json:"backhaul_rotations"`
 	BackhaulPrewarms  uint64 `json:"backhaul_prewarms"`
 	UptimeSeconds     int64  `json:"uptime_seconds"`
@@ -59,6 +61,26 @@ func (c *countedReadCloser) Read(p []byte) (int, error) {
 		atomic.AddUint64(c.counter, uint64(n))
 	}
 	return n, err
+}
+
+type countedResponseWriter struct {
+	http.ResponseWriter
+	counter *uint64
+}
+
+func (c *countedResponseWriter) Write(p []byte) (int, error) {
+	n, err := c.ResponseWriter.Write(p)
+	if n > 0 && c.counter != nil {
+		atomic.AddUint64(c.counter, uint64(n))
+	}
+	return n, err
+}
+
+// Flush preserves unbuffered streaming when ReverseProxy runs with FlushInterval: -1.
+func (c *countedResponseWriter) Flush() {
+	if fl, ok := c.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
 }
 
 func matchRoute(reqPath string, routes map[string]string) (string, string, bool) {
@@ -120,6 +142,7 @@ func startStatusServer(ctx context.Context, addr string, role string, maxStreams
 			BusyRejections:    atomic.LoadUint64(&stats.BusyRejections),
 			UpstreamErrors:    atomic.LoadUint64(&stats.UpstreamErrors),
 			UploadBytes:       atomic.LoadUint64(&stats.UploadBytes),
+			DownloadBytes:     atomic.LoadUint64(&stats.DownloadBytes),
 			BackhaulRotations: atomic.LoadUint64(&stats.BackhaulRotations),
 			BackhaulPrewarms:  atomic.LoadUint64(&stats.BackhaulPrewarms),
 			UptimeSeconds:     time.Now().Unix() - stats.StartUnix,
@@ -229,7 +252,8 @@ func Run(ctx context.Context, cfg config.Config) error {
 			if r.Body != nil {
 				r.Body = &countedReadCloser{ReadCloser: r.Body, counter: &stats.UploadBytes}
 			}
-			proxy.ServeHTTP(w, r)
+			cw := &countedResponseWriter{ResponseWriter: w, counter: &stats.DownloadBytes}
+			proxy.ServeHTTP(cw, r)
 		})
 	} else {
 		caPEM, err := os.ReadFile(cfg.LinkCAFile)
@@ -284,7 +308,8 @@ func Run(ctx context.Context, cfg config.Config) error {
 			if r.Body != nil {
 				r.Body = &countedReadCloser{ReadCloser: r.Body, counter: &stats.UploadBytes}
 			}
-			proxies[prefix].ServeHTTP(w, r)
+			cw := &countedResponseWriter{ResponseWriter: w, counter: &stats.DownloadBytes}
+			proxies[prefix].ServeHTTP(cw, r)
 		})
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/_xfwd_health" {

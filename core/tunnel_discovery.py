@@ -154,7 +154,7 @@ TUNNEL_PROTOCOLS: Dict[str, Dict[str, Any]] = {
 _NODE_DISCOVERY_SCRIPT = r"""
 set +e
 python3 - <<'PY' 2>/dev/null || true
-import glob, json, os, re, shlex, subprocess
+import glob, json, os, re, shlex, subprocess, urllib.request
 
 def extract_vars(path):
     vals = {}
@@ -675,6 +675,16 @@ for cfg in sorted(glob.glob("/etc/xhttp-split/xhttp-*.env")):
     listen_p = pub_port if role == "iran" else port
     svc = f"xhttp-split-{tid}.service"
     st = svc_active(svc)
+    status_p = int(v.get("STATUS_PORT") or (19180 + tid))
+    st_json = {}
+    if st == "active" and status_p > 0:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{status_p}/status", timeout=0.5) as resp:
+                st_json = json.loads(resp.read().decode("utf-8", "replace"))
+                if not isinstance(st_json, dict):
+                    st_json = {}
+        except Exception:
+            st_json = {}
     ltun = v.get("LOCAL_TUN") or (f"10.91.{tid}.2/30" if role == "kharej" else f"10.91.{tid}.1/30")
     results.append({
         "id": tid, "protocol": "xhttp_split", "ifname": ifn,
@@ -699,7 +709,14 @@ for cfg in sorted(glob.glob("/etc/xhttp-split/xhttp-*.env")):
         "front_cidrs": v.get("FRONT_CIDRS", ""),
         "cert_file": v.get("CERT_FILE", ""),
         "key_file": v.get("KEY_FILE", ""),
-        "status_port": int(v.get("STATUS_PORT") or (19180 + tid)),
+        "status_port": status_p,
+        "upload_bytes": int(st_json.get("upload_bytes") or 0),
+        "download_bytes": int(st_json.get("download_bytes") or 0),
+        "active_streams": int(st_json.get("active_streams") or 0),
+        "accepted_streams": int(st_json.get("accepted_streams") or 0),
+        "upstream_errors": int(st_json.get("upstream_errors") or 0),
+        "backhaul_rotations": int(st_json.get("backhaul_rotations") or 0),
+        "uptime_seconds": int(st_json.get("uptime_seconds") or 0),
         "service": svc, "status": st,
         "link_up": (st == "active") and tcp_listening(listen_p),
     })
@@ -802,6 +819,12 @@ def parse_node_tunnels_output(stdout: str, node_id: str, node_label: str = "") -
             item["key_file"] = str(entry.get("key_file") or "")
             if entry.get("status_port"):
                 item["status_port"] = int(entry["status_port"])
+            for sk in ("upload_bytes", "download_bytes", "active_streams", "accepted_streams", "upstream_errors", "backhaul_rotations", "uptime_seconds"):
+                if entry.get(sk) is not None and not isinstance(entry.get(sk), bool):
+                    try:
+                        item[sk] = int(entry[sk])
+                    except (TypeError, ValueError):
+                        pass
         for pk in ("local_port", "remote_port"):
             pv = entry.get(pk)
             if pv is not None and not isinstance(pv, bool):
@@ -964,6 +987,13 @@ def pair_discovered_tunnels(
                 "iran": ir, "kharej": best_kh, "created_at": (mrec or {}).get("created_at"),
             }
             _attach_protocol_pair_fields(pair_rec, ir, mrec)
+            if ir["protocol"] == "xhttp_split":
+                pair_rec["upload_bytes"] = max(int(ir.get("upload_bytes") or 0), int(best_kh.get("upload_bytes") or 0))
+                pair_rec["download_bytes"] = max(int(best_kh.get("download_bytes") or 0), int(ir.get("download_bytes") or 0))
+                pair_rec["active_streams"] = int(ir.get("active_streams") or 0) + int(best_kh.get("active_streams") or 0)
+                pair_rec["accepted_streams"] = max(int(ir.get("accepted_streams") or 0), int(best_kh.get("accepted_streams") or 0))
+                pair_rec["upstream_errors"] = int(ir.get("upstream_errors") or 0) + int(best_kh.get("upstream_errors") or 0)
+                pair_rec["backhaul_rotations"] = int(ir.get("backhaul_rotations") or 0)
             paired_list.append(pair_rec)
         else:
             mrec = next(
@@ -981,6 +1011,9 @@ def pair_discovered_tunnels(
                 "iran": ir, "kharej": None, "created_at": (mrec or {}).get("created_at"),
             }
             _attach_protocol_pair_fields(pair_rec, ir, mrec)
+            if ir["protocol"] == "xhttp_split":
+                for sk in ("upload_bytes", "download_bytes", "active_streams", "accepted_streams", "upstream_errors", "backhaul_rotations"):
+                    pair_rec[sk] = int(ir.get(sk) or 0)
             paired_list.append(pair_rec)
 
     for kh in kharejs:
@@ -996,6 +1029,9 @@ def pair_discovered_tunnels(
             "iran": None, "kharej": kh, "created_at": None,
         }
         _attach_protocol_pair_fields(pair_rec, kh, None)
+        if kh["protocol"] == "xhttp_split":
+            for sk in ("upload_bytes", "download_bytes", "active_streams", "accepted_streams", "upstream_errors", "backhaul_rotations"):
+                pair_rec[sk] = int(kh.get(sk) or 0)
         paired_list.append(pair_rec)
 
     return paired_list

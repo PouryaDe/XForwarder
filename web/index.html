@@ -287,7 +287,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.21.1</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.22.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -1022,6 +1022,18 @@
                                 <div class="ov-skel-row"><span class="ov-skel-box is-icon"></span><span class="ov-skel-box is-title"></span><span class="ov-skel-box is-badge"></span></div>
                                 <div class="ov-skel-row"><span class="ov-skel-box is-sub"></span><span class="ov-skel-box is-pill"></span></div>
                             </div>
+                        </div>
+
+                        <!-- L7 XHTTP Split-Upload Relays (auto-hidden when none present) -->
+                        <div class="overview-xhttp-section" id="overviewXhttpSection" style="display:none; margin-top:16px; padding-top:14px; border-top:1px solid var(--border-subtle, rgba(255,255,255,0.08));">
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px;">
+                                <div style="display:flex; align-items:center; gap:8px;">
+                                    <span class="tunnel-proto-badge badge-tcp">L7 XHTTP-SPLIT</span>
+                                    <strong style="font-size:0.86rem;" data-i18n="overview.xhttp_title">XHTTP Split-Upload Relays</strong>
+                                </div>
+                                <span style="font-size:0.75rem; color:var(--text-muted);" id="overviewXhttpCount"></span>
+                            </div>
+                            <div class="tunnel-grid" id="overviewXhttpGrid"></div>
                         </div>
                     </div>
                 </div>
@@ -2122,7 +2134,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.21.1</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.22.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>

@@ -4133,6 +4133,143 @@ class TestXhttpSplitRelay(unittest.TestCase):
                     for sym in ("atomic.Bool", "atomic.Int64", "atomic.Uint64", "Rewrite:"):
                         self.assertNotIn(sym, src, f"{fn} uses Go >1.18 symbol {sym}")
 
+        srv_path = os.path.join(REPO_ROOT, "tunnels", "XHTTP-SPLIT", "internal", "relay", "server.go")
+        with open(srv_path, "r", encoding="utf-8") as sf:
+            srv_txt = sf.read()
+        self.assertIn("DownloadBytes", srv_txt)
+        self.assertIn("countedResponseWriter", srv_txt)
+        self.assertIn("func (c *countedResponseWriter) Flush()", srv_txt)
+
+    def test_xhttp_local_discovery_stats_and_bidirectional_port_collision(self):
+        from core import system_info
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env_dir = os.path.join(tmpdir, "xhttp")
+            os.makedirs(env_dir, exist_ok=True)
+            tunnels_json = os.path.join(tmpdir, "tunnels.json")
+            with open(tunnels_json, "w", encoding="utf-8") as tf:
+                json.dump([], tf)
+
+            with open(os.path.join(env_dir, "xhttp-1.env"), "w", encoding="utf-8") as ef:
+                ef.write(
+                    "ROLE=iran\nMODE=upload\nIFNAME=xhttp1\n"
+                    "PORT=9443\nPUBLIC_PORT=2087\nDOWNLOAD_PORT=8445\n"
+                    "STATUS_PORT=19181\nROUTE_PATH=/connect/test\nINBOUND_TARGET=127.0.0.1:19101\n"
+                )
+            with open(os.path.join(env_dir, "xhttp-2.env"), "w", encoding="utf-8") as ef:
+                ef.write(
+                    "ROLE=kharej\nMODE=exit\nIFNAME=xhttp2\n"
+                    "PORT=9444\nPUBLIC_PORT=443\nDOWNLOAD_PORT=8446\n"
+                    "STATUS_PORT=19182\nROUTE_PATH=/xhttp2\nINBOUND_TARGET=127.0.0.1:19102\n"
+                )
+
+            reserved = system_info.get_local_xhttp_reserved_ports(env_dir=env_dir, tunnels_path_override=tunnels_json)
+            self.assertIn(2087, reserved)
+            self.assertNotIn(9443, reserved)  # Iran role only binds public_port locally
+            self.assertIn(9444, reserved)
+            self.assertIn(8446, reserved)
+
+            reserved_ex1 = system_info.get_local_xhttp_reserved_ports(
+                env_dir=env_dir, exclude_tunnel_id=1, tunnels_path_override=tunnels_json,
+            )
+            self.assertNotIn(2087, reserved_ex1)
+            self.assertIn(9444, reserved_ex1)
+
+            def fake_status(sp):
+                return {"ok": True, "active_streams": 4, "upload_bytes": 12000, "download_bytes": 48000}
+
+            relays = system_info.discover_local_xhttp_relays(
+                env_dir=env_dir, status_fetcher=fake_status, svc_checker=lambda _s: "active",
+            )
+            self.assertEqual(len(relays), 2)
+            self.assertEqual(relays[0]["public_port"], 2087)
+            self.assertEqual(relays[0]["upload_bytes"], 12000)
+            self.assertEqual(relays[0]["download_bytes"], 48000)
+            self.assertEqual(relays[0]["active_streams"], 4)
+
+            mock_panel_cfg = {
+                "web": {"port": 8090},
+                "rules": [
+                    {"id": "rule-443", "port": 443, "destinations": []},
+                    {"id": "rule-range", "port": 2000, "port_range": "2000-2050", "destinations": []},
+                    {"id": "rule-excl", "port": 1, "port_range": "1-65535", "excluded_ports": [22, 2088, 8090], "destinations": []},
+                ],
+            }
+            # Direct port rule conflict
+            err_rule = tunnel_manager.check_xhttp_local_port_conflicts(
+                {"protocol": "xhttp_split", "iran_node_id": "primary", "kharej_node_id": "kh-1", "public_port": 443, "port": 9443, "download_port": 8445},
+                config_loader=lambda: mock_panel_cfg, env_dir=env_dir, tunnels_path_override=tunnels_json,
+            )
+            self.assertIsNotNone(err_rule)
+            self.assertIn("443", err_rule)
+
+            # Range overlap conflict
+            err_range = tunnel_manager.check_xhttp_local_port_conflicts(
+                {"protocol": "xhttp_split", "iran_node_id": "primary", "kharej_node_id": "kh-1", "public_port": 2020, "port": 9443, "download_port": 8445},
+                config_loader=lambda: mock_panel_cfg, env_dir=env_dir, tunnels_path_override=tunnels_json,
+            )
+            self.assertIsNotNone(err_range)
+            self.assertIn("2000-2050", err_range)
+
+            # Web port conflict & SSH conflict
+            err_web = tunnel_manager.check_xhttp_local_port_conflicts(
+                {"protocol": "xhttp_split", "iran_node_id": "primary", "kharej_node_id": "kh-1", "public_port": 8090, "port": 9443, "download_port": 8445},
+                config_loader=lambda: mock_panel_cfg, env_dir=env_dir, tunnels_path_override=tunnels_json,
+            )
+            self.assertIsNotNone(err_web)
+            self.assertIn("8090", err_web)
+
+            # Sibling XHTTP port conflict (without exclude) vs allowed on rebuild (with exclude_tunnel_id=1)
+            cfg_same = {"protocol": "xhttp_split", "iran_node_id": "primary", "kharej_node_id": "kh-1", "public_port": 2087, "port": 9443, "download_port": 8445}
+            err_sib = tunnel_manager.check_xhttp_local_port_conflicts(
+                cfg_same, config_loader=lambda: {"web": {"port": 8090}, "rules": []}, env_dir=env_dir, tunnels_path_override=tunnels_json,
+            )
+            self.assertIsNotNone(err_sib)
+            err_self = tunnel_manager.check_xhttp_local_port_conflicts(
+                cfg_same, exclude_tunnel_id=1, config_loader=lambda: {"web": {"port": 8090}, "rules": []}, env_dir=env_dir, tunnels_path_override=tunnels_json,
+            )
+            self.assertIsNone(err_self)
+
+            # Excluded port in wildcard rule (2088 excluded from 1-65535) must be permitted
+            err_ok = tunnel_manager.check_xhttp_local_port_conflicts(
+                {"protocol": "xhttp_split", "iran_node_id": "primary", "kharej_node_id": "kh-1", "public_port": 2088, "port": 9443, "download_port": 8445},
+                config_loader=lambda: mock_panel_cfg, env_dir=env_dir, tunnels_path_override=tunnels_json,
+            )
+            self.assertIsNone(err_ok)
+
+            # Port Rule API upsert must also reject (409) ports bound by XHTTP-SPLIT
+            from core import web_server
+            import threading, urllib.request, urllib.error
+
+            cfg_data = {"web": {"port": 8090, "admin_path": "/"}, "rules": []}
+            srv = web_server._XForwarderThreadingHTTPServer(("127.0.0.1", 0), web_server.XForwarderWebHandler)
+            port_srv = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                with patch("core.web_server.load_config", side_effect=lambda: cfg_data), \
+                     patch("core.web_server.save_config", lambda c: None), \
+                     patch("core.web_server._require_scope", lambda *_a, **_kw: True), \
+                     patch("core.web_server.get_local_xhttp_reserved_ports", return_value={2087: {"id": 1, "role": "iran", "port_role": "public_port"}}):
+                    body = json.dumps({
+                        "port": 2087,
+                        "destinations": [{"priority": 1, "type": "haproxy", "target": "2001:db8:1::10", "port": 2087}],
+                    }).encode("utf-8")
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port_srv}/api/v1/rules",
+                        data=body,
+                        method="POST",
+                        headers={"Content-Type": "application/json", "Authorization": "Bearer test"},
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(req, timeout=5)
+                    self.assertEqual(ctx.exception.code, 409)
+                    err_payload = json.loads(ctx.exception.read().decode("utf-8"))
+                    self.assertIn("XHTTP-SPLIT", err_payload.get("error", ""))
+                    ctx.exception.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
