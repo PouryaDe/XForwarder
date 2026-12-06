@@ -4293,6 +4293,8 @@ class TestXhttpSplitRelay(unittest.TestCase):
             self.assertEqual(len(relays), 1)
             self.assertEqual(relays[0]["upload_bytes"], 51000)
             self.assertEqual(relays[0]["download_bytes"], 950000)
+            self.assertEqual(relays[0]["local_download_bytes"], 1200)
+            self.assertEqual(relays[0]["peer_download_bytes"], 950000)
             self.assertEqual(relays[0]["active_streams"], 3)
 
             db_path = os.path.join(tmpdir, "metrics.db")

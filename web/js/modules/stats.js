@@ -1166,11 +1166,18 @@ export function renderNetworkTopology(network) {
                 const dlPort = Number(rel.download_port) || 8445;
                 const upBytes = Number(rel.upload_bytes) || 0;
                 const dlBytes = Number(rel.download_bytes) || 0;
+                const localDlBytes = Number(rel.local_download_bytes) || 0;
                 const rxBps = Number(rel.rx_rate_bps) || 0;
                 const txBps = Number(rel.tx_rate_bps) || 0;
-                const rateSuffix = (rxBps > 0 || txBps > 0)
-                    ? ` (${_formatTunnelRate(rxBps)} / ${_formatTunnelRate(txBps)})`
-                    : "";
+                const dlLabel = rel.role === "iran"
+                    ? t("overview.xhttp_kh_dl", {}, "Kharej Direct DL")
+                    : t("overview.xhttp_dl", {}, "Direct DL");
+                const ulLabel = rel.role === "iran"
+                    ? t("overview.xhttp_ir_ul", {}, "Iran Upload")
+                    : t("overview.xhttp_ul", {}, "Upload In");
+                const dlRateSuffix = rxBps > 0 ? ` (${_formatTunnelRate(rxBps)})` : "";
+                const ulRateSuffix = txBps > 0 ? ` (${_formatTunnelRate(txBps)})` : "";
+                const iranCtrlNote = (rel.role === "iran" && localDlBytes > 0) ? ` · Iran ctrl ${formatBytes(localDlBytes)}` : "";
                 const portSummary = rel.role === "kharej"
                     ? `H2 :${bhPort} · DL :${dlPort}`
                     : `Pub :${pubPort} · H2 :${bhPort} · DL :${dlPort}`;
@@ -1204,13 +1211,17 @@ export function renderNetworkTopology(network) {
                                     <span class="tunnel-val font-mono ltr-mono">${escapeHtml(targetEndpoint)}</span>
                                 </div>
                                 <div class="tunnel-route-divider" aria-hidden="true"></div>
-                                <div class="tunnel-live-rate-row">
-                                    <span class="tunnel-label">${escapeHtml(t("overview.xhttp_traffic", {}, "Traffic (DL / UL)"))}</span>
-                                    <div class="tunnel-live-rate font-mono ltr-mono">
-                                        <span class="rate-rx">↓ ${escapeHtml(formatBytes(dlBytes))}</span>
-                                        <span class="rate-sep">&middot;</span>
-                                        <span class="rate-tx">↑ ${escapeHtml(formatBytes(upBytes))}</span>${escapeHtml(rateSuffix)}
-                                    </div>
+                                <div class="tunnel-server-row" title="${escapeHtml(`${dlLabel}: ${formatBytes(dlBytes)}${iranCtrlNote}`)}">
+                                    <span class="tunnel-server-left">
+                                        <span class="tunnel-label">${escapeHtml(dlLabel)}</span>
+                                    </span>
+                                    <span class="tunnel-val font-mono ltr-mono rate-rx">↓ ${escapeHtml(formatBytes(dlBytes))}${escapeHtml(dlRateSuffix)}</span>
+                                </div>
+                                <div class="tunnel-server-row" title="${escapeHtml(`${ulLabel}: ${formatBytes(upBytes)}${iranCtrlNote}`)}">
+                                    <span class="tunnel-server-left">
+                                        <span class="tunnel-label">${escapeHtml(ulLabel)}</span>
+                                    </span>
+                                    <span class="tunnel-val font-mono ltr-mono rate-tx">↑ ${escapeHtml(formatBytes(upBytes))}${escapeHtml(ulRateSuffix)}</span>
                                 </div>
                             </div>
                         </div>

@@ -327,6 +327,21 @@ export async function loadTrafficModalData() {
         recordsCountEl.textContent = "Loading...";
     }
 
+    const isXhttpView = (entityType === "tunnel" && String(entityId || "").startsWith("xhttp"))
+        || (entityType === "tunnel_type" && entityId === "xhttp_split");
+    const txMetaEl = document.getElementById("kpiTxMeta");
+    const rxMetaEl = document.getElementById("kpiRxMeta");
+    if (txMetaEl) {
+        txMetaEl.textContent = isXhttpView
+            ? t("traffic_modal.xhttp_dl_meta", {}, "Direct from Kharej (bypasses Iran)")
+            : t("traffic_modal.outbound_meta", {}, "Sent to clients / targets");
+    }
+    if (rxMetaEl) {
+        rxMetaEl.textContent = isXhttpView
+            ? t("traffic_modal.xhttp_ul_meta", {}, "Client upload via Iran relay")
+            : t("traffic_modal.inbound_meta", {}, "Received from clients");
+    }
+
     if (titleEl) {
         if (entityType === "all") {
             titleEl.textContent = "Global Traffic & Bandwidth Analytics";
@@ -352,10 +367,18 @@ export async function loadTrafficModalData() {
         } else if (entityType === "tunnel_type") {
             const tLabel = entityId.toUpperCase();
             titleEl.textContent = `${tLabel} Tunnels Bandwidth Analytics`;
-            if (subEl) subEl.textContent = `Aggregated bandwidth for all ${tLabel} virtual interfaces`;
+            if (subEl) {
+                subEl.textContent = isXhttpView
+                    ? t("traffic_modal.xhttp_sub", {}, "Split-path telemetry: Upload via Iran, Download directly from Kharej")
+                    : `Aggregated bandwidth for all ${tLabel} virtual interfaces`;
+            }
         } else if (entityType === "tunnel") {
-            titleEl.textContent = `Tunnel Interface ${entityId} Analytics`;
-            if (subEl) subEl.textContent = `Kernel device accounting for virtual interface ${entityId}`;
+            titleEl.textContent = isXhttpView ? `XHTTP Split Relay ${entityId} Analytics` : `Tunnel Interface ${entityId} Analytics`;
+            if (subEl) {
+                subEl.textContent = isXhttpView
+                    ? t("traffic_modal.xhttp_sub", {}, "Split-path telemetry: Upload via Iran, Download directly from Kharej")
+                    : `Kernel device accounting for virtual interface ${entityId}`;
+            }
         }
     }
 

@@ -904,8 +904,12 @@ def discover_local_xhttp_relays(
         st_state = svc_fn(svc_name)
         live = fetcher(status_p) if status_p > 0 else {}
 
-        up_bytes = max(_safe_int(live.get("upload_bytes"), 0), _safe_int(live.get("peer_upload_bytes"), 0))
-        dl_bytes = max(_safe_int(live.get("download_bytes"), 0), _safe_int(live.get("peer_download_bytes"), 0))
+        local_up_bytes = _safe_int(live.get("upload_bytes"), 0)
+        local_dl_bytes = _safe_int(live.get("download_bytes"), 0)
+        peer_up_bytes = _safe_int(live.get("peer_upload_bytes"), 0)
+        peer_dl_bytes = _safe_int(live.get("peer_download_bytes"), 0)
+        up_bytes = max(local_up_bytes, peer_up_bytes)
+        dl_bytes = max(local_dl_bytes, peer_dl_bytes)
         act_streams = max(_safe_int(live.get("active_streams"), 0), _safe_int(live.get("peer_active_streams"), 0))
         cached_pair = cached_by_id.get(tid) or {}
         if cached_pair:
@@ -948,6 +952,10 @@ def discover_local_xhttp_relays(
             "uptime_seconds": _safe_int(live.get("uptime_seconds"), 0),
             "upload_bytes": up_bytes,
             "download_bytes": dl_bytes,
+            "local_upload_bytes": local_up_bytes,
+            "local_download_bytes": local_dl_bytes,
+            "peer_upload_bytes": peer_up_bytes,
+            "peer_download_bytes": peer_dl_bytes,
             "rx_rate_bps": rx_rate,
             "tx_rate_bps": tx_rate,
         })
