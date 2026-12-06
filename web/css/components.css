@@ -1026,15 +1026,15 @@
 .tunnel-card-top {
     display: flex;
     justify-content: space-between;
-    align-items: flex-start;
-    flex-wrap: wrap;
+    align-items: center;
+    flex-wrap: nowrap;
     gap: 8px;
 }
 
 .tunnel-title-row {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 7px;
     min-width: 0;
     flex: 1 1 auto;
@@ -1046,6 +1046,7 @@
     font-weight: 700;
     color: var(--text-primary);
     letter-spacing: -0.01em;
+    flex-shrink: 0;
 }
 
 .tunnel-state-dot {
@@ -1078,17 +1079,25 @@
     50% { opacity: 0.48; box-shadow: 0 0 0 5px rgba(255, 107, 87, 0); }
 }
 
+.tunnel-live-rate-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
 .tunnel-live-rate {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 0.7rem;
-    font-weight: 600;
+    font-size: 0.75rem;
+    font-weight: 700;
     color: var(--text-secondary);
-    padding: 3px 8px;
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--raise-2) 82%, transparent);
-    border: 1px solid var(--line);
+    padding: 0;
+    background: transparent;
+    border: none;
     white-space: nowrap;
     flex-shrink: 0;
 }
@@ -1111,19 +1120,15 @@
     border: 1px solid var(--line);
     line-height: 1.2;
     white-space: nowrap;
-    flex-shrink: 0;
+    flex-shrink: 1;
+    min-width: 0;
 }
 
-.tunnel-proto-badge.is-direct {
+.tunnel-proto-badge.is-direct,
+.tunnel-proto-badge.is-reverse {
     background: var(--accent-wash);
     color: var(--accent-text);
     border-color: color-mix(in srgb, var(--accent) 30%, transparent);
-}
-
-.tunnel-proto-badge.is-reverse {
-    background: var(--warn-wash);
-    color: var(--warn);
-    border-color: color-mix(in srgb, var(--warn) 32%, transparent);
 }
 
 .tunnel-dir-tag {
@@ -1136,9 +1141,7 @@
     line-height: 1;
     flex-shrink: 0;
 }
-.tunnel-dir-tag.dir-reverse {
-    color: var(--warn);
-}
+.tunnel-dir-tag.dir-reverse,
 .tunnel-dir-tag.dir-direct {
     color: var(--accent-text);
 }
@@ -1366,15 +1369,16 @@
     animation: tunnelConduitFwd 2.2s linear infinite;
 }
 
-[data-theme="light"] :is(.tunnel-card:hover, .tunnel-card:focus-within) .tunnel-conduit.is-direct .tunnel-conduit-dot {
-    background: var(--accent);
-    box-shadow: 0 0 8px var(--accent-glow);
+:is(.tunnel-card:hover, .tunnel-card:focus-within) .tunnel-conduit.is-reverse .tunnel-conduit-dot {
+    background: #ffffff;
+    box-shadow: 0 0 8px var(--accent), 0 0 12px var(--accent-2);
+    animation: tunnelConduitRev 2.2s linear infinite;
 }
 
-:is(.tunnel-card:hover, .tunnel-card:focus-within) .tunnel-conduit.is-reverse .tunnel-conduit-dot {
-    background: var(--warn);
-    box-shadow: 0 0 8px var(--warn), 0 0 12px var(--accent);
-    animation: tunnelConduitRev 2.2s linear infinite;
+[data-theme="light"] :is(.tunnel-card:hover, .tunnel-card:focus-within) .tunnel-conduit.is-direct .tunnel-conduit-dot,
+[data-theme="light"] :is(.tunnel-card:hover, .tunnel-card:focus-within) .tunnel-conduit.is-reverse .tunnel-conduit-dot {
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent-glow);
 }
 
 :is(.tunnel-card:hover, .tunnel-card:focus-within) .tunnel-conduit.is-direct .tunnel-conduit-dot.dot-trail,
@@ -1648,7 +1652,7 @@
     height: 28px;
     min-height: 28px;
     gap: 5px;
-    padding: 0 9px;
+    padding: 0 10px;
     margin: 0;
     border-radius: 8px;
     font-size: 0.72rem;
@@ -1663,12 +1667,27 @@
     vertical-align: middle;
 }
 
+.tunnel-ports-tag > span,
+.tunnel-card-footer .btn-tunnel-traffic > span {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    text-box-trim: none;
+}
+
+.tunnel-card-footer .btn-tunnel-traffic > svg {
+    display: block;
+    flex-shrink: 0;
+}
+
 .tunnel-ports-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: currentColor;
     flex-shrink: 0;
+    display: block;
     opacity: 0.75;
 }
 

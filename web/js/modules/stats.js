@@ -1064,12 +1064,16 @@ export function renderNetworkTopology(network) {
                 const rxBps = Number(effTun.rx_rate_bps) || 0;
                 const txBps = Number(effTun.tx_rate_bps) || 0;
                 const showLiveRate = (rxBps * 8 >= 1000000) || (txBps * 8 >= 1000000);
-                const liveRateHtml = showLiveRate ? `
-                            <div class="tunnel-live-rate font-mono ltr-mono" title="Live interface throughput (Download / Upload)">
-                                <span class="rate-rx">↓ ${_formatTunnelRate(rxBps)}</span>
-                                <span class="rate-sep">&middot;</span>
-                                <span class="rate-tx">↑ ${_formatTunnelRate(txBps)}</span>
-                            </div>` : "";
+                const liveRateRowHtml = showLiveRate ? `
+                                <div class="tunnel-route-divider" aria-hidden="true"></div>
+                                <div class="tunnel-live-rate-row" title="Live interface throughput (Download / Upload)">
+                                    <span class="tunnel-label">${escapeHtml(t("overview.tunnel_live_rate", {}, "Live Traffic"))}</span>
+                                    <div class="tunnel-live-rate font-mono ltr-mono">
+                                        <span class="rate-rx">↓ ${_formatTunnelRate(rxBps)}</span>
+                                        <span class="rate-sep">&middot;</span>
+                                        <span class="rate-tx">↑ ${_formatTunnelRate(txBps)}</span>
+                                    </div>
+                                </div>` : "";
 
                 return `
                     <div class="tunnel-card ${isUp ? 'is-up' : 'is-down'}">
@@ -1078,9 +1082,8 @@ export function renderNetworkTopology(network) {
                                 <span class="tunnel-state-dot ${isUp ? 'is-up' : 'is-down'}" title="${escapeHtml(effTun.state || (isUp ? 'UP' : 'DOWN'))}"></span>
                                 <span class="tunnel-name">${escapeHtml(effTun.name)}</span>
                                 <span class="tunnel-proto-badge ${protoBadgeCls}">${escapeHtml(cleanType)}${dirPart}</span>
-                                <span class="tunnel-mtu-tag">MTU ${effTun.mtu || 1500}</span>
                             </div>
-                            ${liveRateHtml}
+                            <span class="tunnel-mtu-tag">MTU ${effTun.mtu || 1500}</span>
                         </div>
                         <div class="tunnel-body">
                             <div class="tunnel-route-panel">
@@ -1115,6 +1118,7 @@ export function renderNetworkTopology(network) {
                                         <button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(remoteIpClean)}'), this)" title="Copy ${escapeHtml(remoteIpClean)}">${copySvg}</button>
                                     </span>
                                 </div>` : ""}
+                                ${liveRateRowHtml}
                             </div>
                         </div>
                         <div class="tunnel-card-footer">
