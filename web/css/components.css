@@ -1016,6 +1016,7 @@
     flex-direction: column;
     gap: 11px;
     min-width: 0;
+    container-type: inline-size;
     background: linear-gradient(180deg, color-mix(in srgb, var(--raise-2) 94%, var(--raise)), color-mix(in srgb, var(--raise-2) 68%, var(--raise)) 180px);
     border-radius: 15px;
     padding: 13px 15px;
@@ -1500,28 +1501,31 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
+    flex-wrap: nowrap;
+    gap: 6px;
     padding-top: 2px;
 }
 
 .tunnel-footer-actions {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
+    gap: 4px;
+    flex-wrap: nowrap;
+    margin-inline-start: auto;
+    flex-shrink: 0;
 }
 
 .tunnel-telemetry-pills {
     display: inline-flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 7px;
+    flex-wrap: nowrap;
+    gap: 5px;
     min-height: 26px;
     padding: 0;
     background: transparent;
     border: none;
     min-width: 0;
+    white-space: nowrap;
 }
 
 .tunnel-ping-dot {
@@ -1651,14 +1655,14 @@
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
-    height: 28px;
-    min-height: 28px;
-    min-width: 72px;
-    gap: 5px;
-    padding: 0 10px;
+    height: 26px;
+    min-height: 26px;
+    min-width: 58px;
+    gap: 4px;
+    padding: 0 7px;
     margin: 0;
     border-radius: 8px;
-    font-size: 0.72rem;
+    font-size: 0.7rem;
     font-weight: 600;
     font-family: var(--font-sans);
     line-height: 1;
@@ -7305,9 +7309,34 @@
 .tunnel-footer-actions {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     margin-inline-start: auto;
     flex-shrink: 0;
+}
+
+@container (max-width: 330px) {
+    .tunnel-card-footer {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+    .tunnel-telemetry-pills {
+        width: 100%;
+    }
+    .tunnel-footer-actions {
+        width: 100%;
+        margin-inline-start: 0;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+    }
+    .tunnel-ports-tag,
+    .tunnel-card-footer .btn-tunnel-traffic {
+        width: 100%;
+        min-width: 0;
+        height: 28px;
+        min-height: 28px;
+    }
 }
 
 @media (max-width: 1024px) {
@@ -7349,6 +7378,7 @@
     .tunnel-card-footer {
         flex-direction: column;
         align-items: stretch;
+        gap: 8px;
     }
     .tunnel-telemetry-pills {
         width: 100%;
@@ -7356,7 +7386,16 @@
     .tunnel-footer-actions {
         width: 100%;
         margin-inline-start: 0;
-        justify-content: space-between;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+    }
+    .tunnel-ports-tag,
+    .tunnel-card-footer .btn-tunnel-traffic {
+        width: 100%;
+        min-width: 0;
+        height: 28px;
+        min-height: 28px;
     }
 }
 .btn-tunnel-traffic:disabled {

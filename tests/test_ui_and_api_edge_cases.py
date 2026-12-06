@@ -2289,10 +2289,10 @@ stream {
             sh_code = f.read()
 
         # 1. Version alignment across stack
-        self.assertIn('APP_VERSION = "1.20.14"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.20.14"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.20.14</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.20.14</span>', html)
+        self.assertIn('APP_VERSION = "1.20.15"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.20.15"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.20.15</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.20.15</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
 
