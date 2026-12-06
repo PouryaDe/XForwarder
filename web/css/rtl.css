@@ -193,7 +193,7 @@
     display: inline-flex !important;
 }
 
-[dir="rtl"] .tunnel-conduit-track {
+[dir="rtl"] .tunnel-conduit-track::after {
     background: linear-gradient(270deg, var(--good), var(--accent), var(--accent-2));
 }
 

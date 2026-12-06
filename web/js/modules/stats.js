@@ -1085,8 +1085,9 @@ export function renderNetworkTopology(network) {
                         <div class="tunnel-body">
                             <div class="tunnel-route-panel">
                                 <div class="tunnel-route-flow ${effTun.peer_ip ? '' : 'is-single-ep'}">
-                                    <div class="tunnel-ep-col is-local">
-                                        <span class="tunnel-label">${escapeHtml(t("overview.tunnel_local", {}, "Local"))}</span>
+                                    <span class="tunnel-label is-local-lbl">${escapeHtml(t("overview.tunnel_local", {}, "Local"))}</span>
+                                    ${effTun.peer_ip ? `<span class="tunnel-label is-peer-lbl">${escapeHtml(t("overview.tunnel_peer", {}, "Peer"))}</span>` : ""}
+                                    <div class="tunnel-ep-val is-local">
                                         <span class="tunnel-val-wrap">
                                             <span class="tunnel-val">${escapeHtml(effTun.ip)}</span>
                                             ${localIpClean && localIpClean !== "-" ? `<button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(localIpClean)}'), this)" title="Copy ${escapeHtml(localIpClean)}">${copySvg}</button>` : ""}
@@ -1094,8 +1095,7 @@ export function renderNetworkTopology(network) {
                                     </div>
                                     ${effTun.peer_ip ? `
                                     ${conduitHtml}
-                                    <div class="tunnel-ep-col is-peer">
-                                        <span class="tunnel-label">${escapeHtml(t("overview.tunnel_peer", {}, "Peer"))}</span>
+                                    <div class="tunnel-ep-val is-peer">
                                         <span class="tunnel-val-wrap">
                                             <span class="tunnel-val text-cyan">${escapeHtml(effTun.peer_ip)}</span>
                                             ${peerIpClean && peerIpClean !== "-" ? `<button type="button" class="btn-copy-ip" onclick="copyIpToClipboard(decodeURIComponent('${encodeURIComponent(peerIpClean)}'), this)" title="Copy ${escapeHtml(peerIpClean)}">${copySvg}</button>` : ""}
