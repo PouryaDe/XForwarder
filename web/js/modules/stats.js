@@ -915,7 +915,6 @@ export function renderNetworkTopology(network) {
         } else {
             serverIpsList.innerHTML = ips.map(s => `
                 <div class="server-ip-pill" title="Click to copy IP">
-                    <span class="ip-ver-badge ${s.version === 6 ? 'ver-6' : 'ver-4'}">IPv${s.version}</span>
                     <span class="ip-address-text">${escapeHtml(s.ip)}</span>
                     <button type="button" class="btn-copy-ip" onclick="copyIpToClipboard('${escapeHtml(s.ip)}', this)" title="Copy ${escapeHtml(s.ip)}">
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -939,12 +938,6 @@ export function renderNetworkTopology(network) {
         if (name.startsWith("veth") || name.startsWith("docker") || name.startsWith("br-") || name.startsWith("virbr")) return false;
         return true;
     }).sort((a, b) => compareNatural(a.name, b.name));
-
-    const netActiveTunnelsBadge = document.getElementById("netActiveTunnelsBadge");
-    if (netActiveTunnelsBadge) {
-        netActiveTunnelsBadge.textContent = tunnels.length === 1 ? "1 Tunnel" : `${tunnels.length} Tunnels`;
-        netActiveTunnelsBadge.classList.toggle("badge-active", tunnels.length > 0);
-    }
 
     if (tunnelGrid) {
         tunnelGrid.classList.toggle("is-single", tunnels.length === 1);

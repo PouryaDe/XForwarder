@@ -189,7 +189,8 @@
 }
 
 [dir="rtl"] .tunnel-telemetry-pills .tunnel-ping-pill,
-[dir="rtl"] .tunnel-telemetry-pills .loss50-pill {
+[dir="rtl"] .tunnel-telemetry-pills .loss50-pill,
+[dir="rtl"] .wan-iface-tag {
     display: inline-flex !important;
 }
 

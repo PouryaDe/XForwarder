@@ -867,6 +867,7 @@
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
+    direction: ltr;
 }
 
 .server-wan-header {
@@ -884,20 +885,23 @@
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
+    height: 30px;
+    min-height: 30px;
     font-family: var(--font-mono);
-    font-size: 0.7rem;
+    font-size: 0.8rem;
+    font-weight: 600;
     line-height: 1;
-    padding: 3px 8px;
-    border-radius: 5px;
-    background: rgba(255, 255, 255, 0.05);
+    padding: 0 10px;
+    border-radius: 8px;
+    background: var(--raise-2);
     color: var(--text-secondary);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    border: 1px solid var(--border-color);
 }
 
 [data-theme="light"] .wan-iface-tag {
     background: rgba(15, 23, 42, 0.05);
     color: var(--text-secondary);
-    border-color: rgba(15, 23, 42, 0.08);
+    border-color: var(--border-color);
 }
 
 .server-ips-list {
@@ -911,13 +915,17 @@
 .server-ip-pill {
     display: inline-flex;
     align-items: center;
+    box-sizing: border-box;
+    height: 30px;
+    min-height: 30px;
     gap: 8px;
-    padding: 4px 10px;
+    padding: 0 10px;
     border-radius: 8px;
-    background: rgba(255, 255, 255, 0.03);
+    background: var(--raise-2);
     border: 1px solid var(--border-color);
     font-family: var(--font-mono);
-    font-size: 0.82rem;
+    font-size: 0.8rem;
+    line-height: 1;
     color: var(--text-primary);
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
     transition: all 0.2s ease;
