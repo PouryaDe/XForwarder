@@ -16,6 +16,8 @@ import socket
 import struct
 import threading
 import time
+import urllib.parse
+import uuid
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 try:
@@ -70,6 +72,25 @@ _PSK_SAFE_REGEX = re.compile(r"^[a-zA-Z0-9_-]{4,64}$")
 _HEX_64_REGEX = re.compile(r"^[0-9a-fA-F]{64}$")
 _SUBNET_PREFIX_REGEX = re.compile(r"^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$")
 _IFACE_REGEX = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$")
+_HOST_DOMAIN_REGEX = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,251}[a-zA-Z0-9]$|^[a-zA-Z0-9]$")
+_ROUTE_PATH_REGEX = re.compile(r"^/[a-zA-Z0-9._/-]{1,64}$")
+_ABS_FILE_PATH_REGEX = re.compile(r"^/[a-zA-Z0-9_./+-]{1,256}$")
+
+
+def _validate_host_port(val: str) -> bool:
+    host, sep, port_str = str(val or "").strip().rpartition(":")
+    if not sep or not host or not port_str.isdigit():
+        return False
+    port_num = int(port_str)
+    if not (1 <= port_num <= 65535):
+        return False
+    if host.startswith("[") and host.endswith("]"):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+            return True
+        except ValueError:
+            return False
+    return bool(_HOST_DOMAIN_REGEX.fullmatch(host)) or _is_valid_ipv4(host)
 
 _TUNNELS_LOCK = threading.RLock()
 _STAGE_FETCH_LOCK = threading.Lock()
@@ -165,6 +186,7 @@ _TUNNEL_PROTOCOL_FILES: Dict[str, Tuple[str, ...]] = {
     "tcp_tun": ("tcptun.sh", "tcptun.c"),
     "udp_rotate": ("udptun.sh", "udptun.c"),
     "backhaul": ("backhaul.sh",),
+    "xhttp_split": ("xhttp-split.sh",),
 }
 _RAW_TUNNELS_BASE_URL = "https://raw.githubusercontent.com/PouryaDe/XForwarder/main/tunnels"
 
@@ -543,6 +565,93 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
             return False, "Backhaul PSK must be 4-64 alphanumeric, '-' or '_' characters", {}
         clean["encapsulation"], clean["ipx_profile"], clean["psk"] = encap, ipx_prof, psk
 
+    if proto == "xhttp_split":
+        raw_pp = raw.get("public_port", 443)
+        if isinstance(raw_pp, bool):
+            return False, "XHTTP Split public_port must be an integer between 1 and 65535", {}
+        try:
+            pub_port = int(raw_pp if raw_pp not in (None, "") else 443)
+        except (TypeError, ValueError):
+            return False, "XHTTP Split public_port must be an integer between 1 and 65535", {}
+        if not (1 <= pub_port <= 65535):
+            return False, "XHTTP Split public_port must be between 1 and 65535", {}
+
+        raw_dp = raw.get("download_port", 8445)
+        if isinstance(raw_dp, bool):
+            return False, "XHTTP Split download_port must be an integer between 1 and 65535", {}
+        try:
+            dl_port = int(raw_dp if raw_dp not in (None, "") else 8445)
+        except (TypeError, ValueError):
+            return False, "XHTTP Split download_port must be an integer between 1 and 65535", {}
+        if not (1 <= dl_port <= 65535):
+            return False, "XHTTP Split download_port must be between 1 and 65535", {}
+
+        for dk in ("upload_domain", "download_domain", "download_tls_name"):
+            dv = str(raw.get(dk, "") or "").strip()
+            if dv and not (_HOST_DOMAIN_REGEX.fullmatch(dv) or _is_valid_ipv4(dv)):
+                return False, f"Invalid {dk} host/domain '{dv}'", {}
+            clean[dk] = dv
+
+        route_path = str(raw.get("route_path", "/xhttp") or "/xhttp").strip()
+        if not _ROUTE_PATH_REGEX.fullmatch(route_path) or ".." in route_path:
+            return False, "XHTTP Split route_path must start with '/' and use safe URL characters", {}
+
+        inbound_target = str(raw.get("inbound_target", "127.0.0.1:19101") or "127.0.0.1:19101").strip()
+        if not _validate_host_port(inbound_target):
+            return False, "XHTTP Split inbound_target must be a valid host:port (e.g. 127.0.0.1:19101)", {}
+
+        raw_ma = raw.get("max_age", 300)
+        if isinstance(raw_ma, bool):
+            return False, "XHTTP Split max_age must be an integer (0 or 30-86400)", {}
+        try:
+            max_age = int(raw_ma if raw_ma not in (None, "") else 300)
+        except (TypeError, ValueError):
+            return False, "XHTTP Split max_age must be an integer (0 or 30-86400)", {}
+        if max_age != 0 and not (30 <= max_age <= 86400):
+            return False, "XHTTP Split max_age must be 0 (disabled) or between 30 and 86400 seconds", {}
+
+        raw_ms = raw.get("max_streams", 0)
+        if isinstance(raw_ms, bool):
+            return False, "XHTTP Split max_streams must be a non-negative integer", {}
+        try:
+            max_streams = int(raw_ms if raw_ms not in (None, "") else 0)
+        except (TypeError, ValueError):
+            return False, "XHTTP Split max_streams must be a non-negative integer", {}
+        if not (0 <= max_streams <= 1000000):
+            return False, "XHTTP Split max_streams must be between 0 and 1000000", {}
+
+        raw_cidrs = raw.get("front_cidrs", "")
+        if isinstance(raw_cidrs, list):
+            cidr_tokens = [str(x).strip() for x in raw_cidrs if str(x).strip()]
+        else:
+            cidr_tokens = [x.strip() for x in str(raw_cidrs or "").split(",") if x.strip()]
+        norm_cidrs: List[str] = []
+        for tok in cidr_tokens:
+            try:
+                net_obj = ipaddress.ip_network(tok, strict=False)
+                norm_cidrs.append(str(net_obj))
+            except ValueError:
+                return False, f"Invalid front_cidrs entry '{tok}'", {}
+
+        cert_file = str(raw.get("cert_file", "") or "").strip()
+        key_file = str(raw.get("key_file", "") or "").strip()
+        if bool(cert_file) != bool(key_file):
+            return False, "Both cert_file and key_file must be provided together", {}
+        for fp_name, fp_val in (("cert_file", cert_file), ("key_file", key_file)):
+            if fp_val and (not _ABS_FILE_PATH_REGEX.fullmatch(fp_val) or ".." in fp_val):
+                return False, f"Invalid {fp_name} path '{fp_val}'", {}
+
+        clean["public_port"] = pub_port
+        clean["download_port"] = dl_port
+        clean["route_path"] = route_path
+        clean["inbound_target"] = inbound_target
+        clean["max_age"] = max_age
+        clean["prewarm"] = bool(raw.get("prewarm", True))
+        clean["max_streams"] = max_streams
+        clean["front_cidrs"] = ",".join(norm_cidrs)
+        clean["cert_file"] = cert_file
+        clean["key_file"] = key_file
+
     return True, "", clean
 
 
@@ -628,6 +737,27 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
         ls, rs = cfg.get("local_spoof", ""), cfg.get("remote_spoof", "")
         if ls and rs and (ls != cfg["iran_public_ip"] or rs != cfg["kharej_public_ip"]):
             args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
+    elif proto == "xhttp_split":
+        args.extend([
+            "--port", str(cfg.get("port", 9443)),
+            "--public-port", str(cfg.get("public_port", 443)),
+            "--download-port", str(cfg.get("download_port", 8445)),
+            "--route-path", str(cfg.get("route_path", "/xhttp")),
+            "--inbound-target", str(cfg.get("inbound_target", "127.0.0.1:19101")),
+            "--max-age", str(cfg.get("max_age", 120)),
+            "--prewarm", "1" if cfg.get("prewarm", True) else "0",
+            "--max-streams", str(cfg.get("max_streams", 0)),
+        ])
+        if cfg.get("upload_domain"):
+            args.extend(["--upload-domain", str(cfg["upload_domain"])])
+        if cfg.get("download_domain"):
+            args.extend(["--download-domain", str(cfg["download_domain"])])
+        if cfg.get("download_tls_name"):
+            args.extend(["--download-tls-name", str(cfg["download_tls_name"])])
+        if cfg.get("front_cidrs"):
+            args.extend(["--front-cidrs", str(cfg["front_cidrs"])])
+        if role == "iran" and cfg.get("cert_file") and cfg.get("key_file"):
+            args.extend(["--cert-file", str(cfg["cert_file"]), "--key-file", str(cfg["key_file"])])
     return " ".join(shlex.quote(a) for a in args)
 
 
@@ -722,6 +852,91 @@ def get_tunnel_job(job_id: str) -> Optional[Dict[str, Any]]:
         return json.loads(json.dumps(j)) if j else None
 
 
+def _provision_xhttp_mtls_certs(
+    iran_id: str,
+    kharej_id: str,
+    tid: int,
+    kharej_ip: str,
+    *,
+    nodes_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+) -> Tuple[bool, str]:
+    """Generates an internal ECDSA P-256 mTLS bundle on Kharej and installs role certs on both nodes."""
+    san_ext = "DNS:xhttp-exit.internal"
+    if _is_valid_ipv4(kharej_ip):
+        san_ext += f",IP:{kharej_ip}"
+    gen_script = (
+        "python3 - <<'PY'\n"
+        "import json, os, shutil, subprocess, tempfile\n"
+        f"san = {('subjectAltName=' + san_ext)!r}\n"
+        "d = tempfile.mkdtemp()\n"
+        "try:\n"
+        "    def run(*args):\n"
+        "        subprocess.run(list(args), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)\n"
+        "    run('openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', f'{d}/ca.key')\n"
+        "    run('openssl', 'req', '-new', '-x509', '-days', '1825', '-key', f'{d}/ca.key', '-subj', '/CN=XForwarder XHTTP Internal CA', '-out', f'{d}/ca.pem')\n"
+        "    for role_cn, ext_line, ku in [\n"
+        "        ('exit', f'{san}\\nextendedKeyUsage=serverAuth', 'server'),\n"
+        "        ('upload', 'extendedKeyUsage=clientAuth', 'client'),\n"
+        "    ]:\n"
+        "        with open(f'{d}/{role_cn}.ext', 'w') as ef:\n"
+        "            ef.write(ext_line + '\\n')\n"
+        "        cn = 'xhttp-exit.internal' if ku == 'server' else 'xhttp-upload-client'\n"
+        "        run('openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', f'{d}/{role_cn}.key')\n"
+        "        run('openssl', 'req', '-new', '-key', f'{d}/{role_cn}.key', '-subj', f'/CN={cn}', '-out', f'{d}/{role_cn}.csr')\n"
+        "        run('openssl', 'x509', '-req', '-days', '1825', '-in', f'{d}/{role_cn}.csr', '-CA', f'{d}/ca.pem', '-CAkey', f'{d}/ca.key', '-CAcreateserial', '-extfile', f'{d}/{role_cn}.ext', '-out', f'{d}/{role_cn}.pem')\n"
+        "    out = {\n"
+        "        'ca': open(f'{d}/ca.pem').read(),\n"
+        "        'exit_cert': open(f'{d}/exit.pem').read(),\n"
+        "        'exit_key': open(f'{d}/exit.key').read(),\n"
+        "        'upload_cert': open(f'{d}/upload.pem').read(),\n"
+        "        'upload_key': open(f'{d}/upload.key').read(),\n"
+        "    }\n"
+        "    print(json.dumps(out))\n"
+        "finally:\n"
+        "    shutil.rmtree(d, ignore_errors=True)\n"
+        "PY\n"
+    )
+    gen_res = run_node_command(
+        kharej_id, gen_script, timeout=30.0,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+    )
+    if not gen_res.get("ok") or not gen_res.get("stdout"):
+        return False, _format_node_command_error(gen_res, "openssl mTLS bundle generation failed on Kharej")
+    bundle = None
+    for ln in reversed(str(gen_res["stdout"]).splitlines()):
+        ln = ln.strip()
+        if ln.startswith("{") and ln.endswith("}"):
+            try:
+                bundle = json.loads(ln)
+                break
+            except Exception:
+                pass
+    if not isinstance(bundle, dict) or not bundle.get("ca"):
+        return False, "Invalid mTLS certificate bundle returned from Kharej"
+
+    cert_dir = f"/etc/xhttp-split/certs/xhttp-{tid}"
+    for nid, c_key, k_key in (
+        (kharej_id, "exit_cert", "exit_key"),
+        (iran_id, "upload_cert", "upload_key"),
+    ):
+        install_cmd = (
+            f"mkdir -p {shlex.quote(cert_dir)} && chmod 700 {shlex.quote(cert_dir)} && "
+            f"cat > {shlex.quote(cert_dir + '/link-ca.pem')} <<'EOF_CA'\n{bundle['ca'].strip()}\nEOF_CA\n"
+            f"cat > {shlex.quote(cert_dir + '/link-cert.pem')} <<'EOF_CERT'\n{bundle[c_key].strip()}\nEOF_CERT\n"
+            f"cat > {shlex.quote(cert_dir + '/link-key.pem')} <<'EOF_KEY'\n{bundle[k_key].strip()}\nEOF_KEY\n"
+            f"chmod 644 {shlex.quote(cert_dir + '/link-ca.pem')} {shlex.quote(cert_dir + '/link-cert.pem')} && "
+            f"chmod 600 {shlex.quote(cert_dir + '/link-key.pem')}"
+        )
+        wr_res = run_node_command(
+            nid, install_cmd, timeout=20.0,
+            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+        )
+        if not wr_res.get("ok"):
+            return False, f"Failed writing mTLS certs on {nid}: {_format_node_command_error(wr_res, 'write failed')}"
+    return True, ""
+
+
 def deploy_tunnel_pair_sync(
     cfg: Dict[str, Any],
     *,
@@ -782,6 +997,15 @@ def deploy_tunnel_pair_sync(
 
     kh_script = _resolve_node_script_path(kharej_id, proto)
     ir_script = _resolve_node_script_path(iran_id, proto)
+
+    if proto == "xhttp_split" and runner is None:
+        _log("certs", "Provisioning dedicated mTLS certificates for Iran <-> Kharej HTTP/2 backhaul...")
+        ok_certs, err_certs = _provision_xhttp_mtls_certs(
+            iran_id, kharej_id, tid, deploy_cfg.get("kharej_public_ip", ""),
+            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+        )
+        if not ok_certs:
+            return False, f"Failed to provision mTLS backhaul certificates: {err_certs}", {}
 
     _log("deploy_kharej", f"Installing {meta['name']} (Kharej/Exit) on {kharej_id}...")
     kh_res = run_node_command(
@@ -862,6 +1086,14 @@ def deploy_tunnel_pair_sync(
     elif proto == "backhaul":
         record["encapsulation"] = str(deploy_cfg.get("encapsulation", "ipx") or "ipx")
         record["ipx_profile"] = str(deploy_cfg.get("ipx_profile", "udp") or "udp")
+    elif proto == "xhttp_split":
+        for xk in (
+            "public_port", "download_port", "upload_domain", "download_domain", "download_tls_name",
+            "route_path", "inbound_target", "max_age", "prewarm", "max_streams",
+            "front_cidrs", "cert_file", "key_file",
+        ):
+            if deploy_cfg.get(xk) not in (None, ""):
+                record[xk] = deploy_cfg[xk]
     with _TUNNELS_LOCK:
         managed = [m for m in load_managed_tunnels(tunnels_path_override) if m.get("pair_id") != pair_id]
         managed.append(record)
@@ -877,8 +1109,22 @@ def deploy_tunnel_pair_sync(
         diag = test_tunnel_end_to_end(
             {
                 "protocol": proto,
-                "iran": {"node_id": iran_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}", "remote_tun": f"{deploy_cfg['subnet_prefix']}.2", "mtu": deploy_cfg["mtu"], "port": deploy_cfg.get("port", meta["default_port"])},
-                "kharej": {"node_id": kharej_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}", "remote_tun": f"{deploy_cfg['subnet_prefix']}.1", "mtu": deploy_cfg["mtu"], "port": deploy_cfg.get("port", meta["default_port"])},
+                "iran": {
+                    "node_id": iran_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}",
+                    "remote_tun": f"{deploy_cfg['subnet_prefix']}.2", "mtu": deploy_cfg["mtu"],
+                    "port": deploy_cfg.get("port", meta["default_port"]),
+                    "public_port": deploy_cfg.get("public_port", 443),
+                    "download_port": deploy_cfg.get("download_port", 8445),
+                    "remote_real": deploy_cfg.get("kharej_public_ip", ""),
+                },
+                "kharej": {
+                    "node_id": kharej_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}",
+                    "remote_tun": f"{deploy_cfg['subnet_prefix']}.1", "mtu": deploy_cfg["mtu"],
+                    "port": deploy_cfg.get("port", meta["default_port"]),
+                    "public_port": deploy_cfg.get("public_port", 443),
+                    "download_port": deploy_cfg.get("download_port", 8445),
+                    "remote_real": deploy_cfg.get("iran_public_ip", ""),
+                },
             },
             nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
         )
@@ -1215,6 +1461,15 @@ def _read_endpoint_rebuild_metadata(
         "'port':c.get('PORT',''),'psk':c.get('PSK',''),'encapsulation':c.get('ENCAPSULATION',''),"
         "'ipx_profile':c.get('IPX_PROFILE',''),'direction':c.get('DIRECTION',''),"
         "'local_spoof':c.get('LOCAL_SPOOF',''),'remote_spoof':c.get('REMOTE_SPOOF','')}\n"
+        "elif proto=='xhttp_split':\n"
+        " c=kv(f'/etc/xhttp-split/xhttp-{tid}.env')\n"
+        " d={'local_real':c.get('LOCAL_REAL',''),'remote_real':c.get('REMOTE_REAL',''),'wan_iface':c.get('IF_WAN',''),"
+        "'local_tun':c.get('LOCAL_TUN',''),'remote_tun':c.get('REMOTE_TUN',''),'mtu':c.get('MTU',''),"
+        "'port':c.get('PORT',''),'public_port':c.get('PUBLIC_PORT',''),'download_port':c.get('DOWNLOAD_PORT',''),'upload_domain':c.get('UPLOAD_DOMAIN',''),"
+        "'download_domain':c.get('DOWNLOAD_DOMAIN',''),'download_tls_name':c.get('DOWNLOAD_TLS_NAME',''),"
+        "'route_path':c.get('ROUTE_PATH',''),'inbound_target':c.get('INBOUND_TARGET',''),"
+        "'max_age':c.get('MAX_AGE',''),'prewarm':c.get('PREWARM',''),'max_streams':c.get('MAX_STREAMS',''),"
+        "'front_cidrs':c.get('FRONT_CIDRS',''),'cert_file':c.get('CERT_FILE',''),'key_file':c.get('KEY_FILE','')}\n"
         "else:\n"
         " v=kv(f'/usr/local/bin/{ifn}-up.sh')\n"
         " d={'local_real':v.get('LOCAL_REAL',''),'remote_real':v.get('REMOTE_REAL',''),'wan_iface':v.get('IF_WAN',''),"
@@ -1424,6 +1679,25 @@ def _collect_rebuild_cfg(
         raw_cfg["encapsulation"] = str(overrides.get("encapsulation") or (mrec or {}).get("encapsulation") or ir_meta.get("encapsulation") or kh_meta.get("encapsulation") or ir_ep.get("encapsulation") or "ipx").lower()
         raw_cfg["ipx_profile"] = str(overrides.get("ipx_profile") or (mrec or {}).get("ipx_profile") or ir_meta.get("ipx_profile") or kh_meta.get("ipx_profile") or ir_ep.get("ipx_profile") or "udp").lower()
         raw_cfg["psk"] = str(_pick(ir_meta.get("psk"), kh_meta.get("psk"), f"xfwd-{secrets.token_hex(8)}"))
+    elif proto == "xhttp_split":
+        raw_cfg["public_port"] = _pick(overrides.get("public_port"), (mrec or {}).get("public_port"), ir_meta.get("public_port"), ir_ep.get("public_port"), 443)
+        raw_cfg["download_port"] = _pick(overrides.get("download_port"), (mrec or {}).get("download_port"), kh_meta.get("download_port"), ir_meta.get("download_port"), kh_ep.get("download_port"), ir_ep.get("download_port"), 8445)
+        raw_cfg["max_age"] = overrides["max_age"] if "max_age" in overrides else _pick((mrec or {}).get("max_age"), ir_meta.get("max_age"), ir_ep.get("max_age"), 300)
+        raw_cfg["max_streams"] = overrides["max_streams"] if "max_streams" in overrides else _pick((mrec or {}).get("max_streams"), ir_meta.get("max_streams"), ir_ep.get("max_streams"), 0)
+        if "prewarm" in overrides:
+            raw_cfg["prewarm"] = bool(overrides["prewarm"])
+        else:
+            raw_pre = _pick((mrec or {}).get("prewarm"), ir_meta.get("prewarm"), ir_ep.get("prewarm"), True)
+            raw_cfg["prewarm"] = raw_pre if isinstance(raw_pre, bool) else str(raw_pre).lower() in ("1", "true", "yes")
+        for xsk, default_v in (
+            ("upload_domain", ""), ("download_domain", ""), ("download_tls_name", ""),
+            ("route_path", "/xhttp"), ("inbound_target", "127.0.0.1:19101"),
+            ("front_cidrs", ""), ("cert_file", ""), ("key_file", ""),
+        ):
+            if xsk in overrides:
+                raw_cfg[xsk] = overrides[xsk]
+            else:
+                raw_cfg[xsk] = str(_pick((mrec or {}).get(xsk), ir_meta.get(xsk), kh_meta.get(xsk), ir_ep.get(xsk), kh_ep.get(xsk), default_v) or default_v)
 
     return validate_create_tunnel_payload(raw_cfg)
 
@@ -1555,7 +1829,7 @@ def _parse_tunnel_action_spec(payload: Any) -> Tuple[bool, str, Dict[str, Any]]:
             if isinstance(ip_bh, bool) or str(ip_bh).strip().lower() not in ("udp", "tcp", "icmp", "ipip", "gre", "bip"):
                 return False, "Rebuild ipx_profile override must be udp, tcp, icmp, ipip, gre, or bip", {}
             overrides["ipx_profile"] = str(ip_bh).strip().lower()
-        for ik in ("mtu", "port", "local_port", "remote_port", "port_span", "streams", "race", "race_small", "stream_ttl"):
+        for ik in ("mtu", "port", "local_port", "remote_port", "port_span", "streams", "race", "race_small", "stream_ttl", "public_port", "download_port", "max_age", "max_streams"):
             if payload.get(ik) not in (None, ""):
                 if isinstance(payload.get(ik), bool):
                     return False, f"Rebuild {ik} override must be an integer", {}
@@ -1563,6 +1837,13 @@ def _parse_tunnel_action_spec(payload: Any) -> Tuple[bool, str, Dict[str, Any]]:
                     overrides[ik] = int(payload[ik])
                 except (TypeError, ValueError):
                     return False, f"Rebuild {ik} override must be an integer", {}
+        if "prewarm" in payload and payload.get("prewarm") is not None:
+            overrides["prewarm"] = bool(payload["prewarm"]) if isinstance(payload["prewarm"], bool) else str(payload["prewarm"]).lower() in ("1", "true", "yes")
+        for xsk in ("upload_domain", "download_domain", "download_tls_name", "route_path", "inbound_target", "front_cidrs", "cert_file", "key_file"):
+            if xsk in payload and payload[xsk] is not None:
+                if not isinstance(payload[xsk], str):
+                    return False, f"Rebuild {xsk} override must be a string", {}
+                overrides[xsk] = payload[xsk].strip()
         if payload.get("obfs") not in (None, ""):
             ov_obfs = str(payload["obfs"]).strip().lower()
             if isinstance(payload.get("obfs"), bool) or ov_obfs not in ("none", "xor"):
@@ -2274,6 +2555,67 @@ def test_tunnel_end_to_end(
             return {"ok": False, "error": f"Invalid interface name '{ifname}'"}
 
         svc_name = f"{meta['svc_prefix']}-{tid}.service"
+        if proto == "xhttp_split":
+            pub_port = int(ep.get("public_port") or 443)
+            dl_port = int(ep.get("download_port") or 8445)
+            listen_p = pub_port if side_label == "Iran" else port
+            status_p = int(ep.get("status_port") or (19180 + tid))
+            remote_real = str(ep.get("remote_real") or "").strip()
+            cert_dir = f"/etc/xhttp-split/certs/xhttp-{tid}"
+            mtls_cmd = ""
+            dl_cmd = "echo DL_LISTEN=1\n"
+            if side_label == "Kharej" and dl_port > 0:
+                dl_cmd = f"ss -Htlpn 2>/dev/null | grep -Eq ':{dl_port}\\b' && echo DL_LISTEN=1 || echo DL_LISTEN=0\n"
+            if side_label == "Iran" and _is_valid_ipv4(remote_real):
+                mtls_cmd = (
+                    f"curl -sf --max-time 4 --cacert {shlex.quote(cert_dir + '/link-ca.pem')} "
+                    f"--cert {shlex.quote(cert_dir + '/link-cert.pem')} --key {shlex.quote(cert_dir + '/link-key.pem')} "
+                    f"--resolve {shlex.quote(f'xhttp-exit.internal:{port}:{remote_real}')} "
+                    f"-o /dev/null -w 'MTLS_OK=1 MTLS_MS=%{{time_total}}\n' "
+                    f"{shlex.quote(f'https://xhttp-exit.internal:{port}/_xfwd_health')} 2>/dev/null || echo 'MTLS_OK=0 MTLS_MS=0'\n"
+                )
+            else:
+                mtls_cmd = "echo MTLS_OK=1\n"
+            probe_script = (
+                f"SVC=$(systemctl is-active {shlex.quote(svc_name)} 2>/dev/null || echo inactive)\n"
+                f"echo SVC=$SVC\n"
+                f"ss -Htlpn 2>/dev/null | grep -Eq ':{listen_p}\\b' && echo LISTEN=1 || echo LISTEN=0\n"
+                f"{dl_cmd}"
+                f"curl -sf --max-time 2 http://127.0.0.1:{status_p}/status >/dev/null 2>&1 && echo STATUS_OK=1 || echo STATUS_OK=0\n"
+                f"{mtls_cmd}"
+            )
+            res = run_node_command(nid, probe_script, timeout=15.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner)
+            if not res.get("ok") and not res.get("stdout"):
+                checks.append({"side": side_label, "node_id": nid, "ok": False, "error": res.get("error", "SSH probe failed")})
+                diagnosis.append(f"{side_label} node unreachable over SSH: {res.get('error')}")
+                continue
+            kv = {k.strip(): v.strip() for line in (res.get("stdout", "")).splitlines() for tok in line.split() if "=" in tok for k, v in [tok.split("=", 1)]}
+            svc_ok = kv.get("SVC") == "active"
+            listen_ok = kv.get("LISTEN") == "1"
+            dl_listen_ok = kv.get("DL_LISTEN", "1") == "1"
+            status_ok = kv.get("STATUS_OK") == "1"
+            mtls_ok = kv.get("MTLS_OK") == "1"
+            lat_ms = None
+            try:
+                if kv.get("MTLS_MS") and float(kv["MTLS_MS"]) > 0:
+                    lat_ms = round(float(kv["MTLS_MS"]) * 1000.0, 2)
+            except (TypeError, ValueError):
+                lat_ms = None
+            if svc_ok and not listen_ok:
+                diagnosis.append(f"{side_label}: xhttp-split service active but TCP/{listen_p} is not listening.")
+            if side_label == "Kharej" and svc_ok and not dl_listen_ok:
+                diagnosis.append(f"Kharej: xhttp-split public download listener TCP/{dl_port} is not listening.")
+            if side_label == "Iran" and svc_ok and listen_ok and not mtls_ok:
+                diagnosis.append(f"Iran: mTLS HTTP/2 backhaul probe to Kharej TCP/{port} failed — verify firewall port {port} and link certificates.")
+            checks.append({
+                "side": side_label, "node_id": nid, "ifname": ifname, "remote_tun": remote_tun,
+                "service_active": svc_ok, "link_up": listen_ok and dl_listen_ok, "protocol_ready": status_ok and mtls_ok,
+                "pmtu_ok": True, "mtu": mtu, "latency_ms": lat_ms, "jitter_ms": None,
+                "loss_pct": 0.0 if (svc_ok and listen_ok and dl_listen_ok and mtls_ok) else 100.0,
+                "ok": svc_ok and listen_ok and dl_listen_ok and status_ok and mtls_ok,
+            })
+            continue
+
         if proto == "esp_direct":
             extra_cmd = f"swanctl --list-sas --ike {shlex.quote(f'esp-tun-{tid}')} 2>/dev/null | grep -q INSTALLED && echo SA_UP=1 || echo SA_UP=0"
         elif proto in ("gre_fou", "ipip_fou"):
@@ -2342,3 +2684,118 @@ def test_tunnel_end_to_end(
     if not checks:
         return {"ok": False, "error": "At least one valid tunnel endpoint is required"}
     return {"ok": True, "healthy": all(c.get("ok") for c in checks), "protocol": proto, "checks": checks, "diagnosis": diagnosis}
+
+
+def build_xhttp_split_client_profile(
+    cfg: Dict[str, Any],
+    user_uuid: str,
+    remark: str = "XForwarder-XHTTP",
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """Builds a VLESS/XHTTP URI and full Xray JSON client profile with downloadSettings split."""
+    if not isinstance(cfg, dict):
+        return False, "Configuration payload must be a JSON object", {}
+    try:
+        parsed_uuid = str(uuid.UUID(str(user_uuid or "").strip()))
+    except ValueError:
+        return False, "Invalid VLESS UUID format", {}
+
+    upload_host = str(cfg.get("upload_domain") or cfg.get("iran_public_ip") or "").strip()
+    if not upload_host:
+        return False, "upload_domain (or Iran public IP) is required", {}
+    try:
+        upload_port = int(cfg.get("public_port") or 443)
+        if not (1 <= upload_port <= 65535):
+            raise ValueError()
+    except (TypeError, ValueError):
+        return False, "public_port must be between 1 and 65535", {}
+
+    download_host = str(cfg.get("download_domain") or cfg.get("kharej_public_ip") or upload_host).strip()
+    raw_dp = cfg.get("download_port")
+    if raw_dp in (None, ""):
+        download_port = 8445
+    elif isinstance(raw_dp, bool):
+        return False, "download_port must be between 1 and 65535", {}
+    else:
+        try:
+            download_port = int(raw_dp)
+            if not (1 <= download_port <= 65535):
+                raise ValueError()
+        except (TypeError, ValueError):
+            return False, "download_port must be between 1 and 65535", {}
+    download_tls_name = str(cfg.get("download_tls_name") or download_host).strip()
+    route_path = str(cfg.get("route_path") or "/xhttp").strip() or "/xhttp"
+    if not route_path.startswith("/"):
+        route_path = "/" + route_path
+    clean_remark = str(remark or "XForwarder-XHTTP").strip()[:64] or "XForwarder-XHTTP"
+
+    download_settings = {
+        "address": download_host,
+        "port": download_port,
+        "network": "xhttp",
+        "security": "tls",
+        "tlsSettings": {
+            "serverName": download_tls_name,
+            "alpn": ["h2", "http/1.1"],
+            "fingerprint": "firefox",
+        },
+        "xhttpSettings": {
+            "path": route_path,
+            "mode": "auto",
+        },
+    }
+    extra_obj = {"downloadSettings": download_settings}
+    params = urllib.parse.urlencode({
+        "encryption": "none",
+        "security": "tls",
+        "type": "xhttp",
+        "mode": "stream-up",
+        "sni": upload_host,
+        "fp": "firefox",
+        "alpn": "h2,http/1.1",
+        "path": route_path,
+        "extra": json.dumps(extra_obj, separators=(",", ":")),
+    })
+    uri = f"vless://{parsed_uuid}@{upload_host}:{upload_port}?{params}#{urllib.parse.quote(clean_remark)}"
+
+    json_profile = {
+        "log": {"loglevel": "warning"},
+        "inbounds": [
+            {
+                "tag": "socks-in",
+                "listen": "127.0.0.1",
+                "port": 10808,
+                "protocol": "socks",
+                "settings": {"udp": True},
+            }
+        ],
+        "outbounds": [
+            {
+                "tag": "xhttp-split-out",
+                "protocol": "vless",
+                "settings": {
+                    "vnext": [
+                        {
+                            "address": upload_host,
+                            "port": upload_port,
+                            "users": [{"id": parsed_uuid, "encryption": "none"}],
+                        }
+                    ]
+                },
+                "streamSettings": {
+                    "network": "xhttp",
+                    "security": "tls",
+                    "tlsSettings": {
+                        "serverName": upload_host,
+                        "alpn": ["h2", "http/1.1"],
+                        "fingerprint": "firefox",
+                    },
+                    "xhttpSettings": {
+                        "path": route_path,
+                        "mode": "stream-up",
+                        "extra": extra_obj,
+                    },
+                },
+            }
+        ],
+    }
+    return True, "", {"uri": uri, "json_profile": json_profile}

@@ -13,6 +13,7 @@
 | [`IPIP-FOU`](./IPIP-FOU/README.md) | IPIP over Foo-over-UDP | `ipip<ID>` | `10.81.<ID>.0/30` | سبک‌ترین کپسوله‌سازی UDP با کمترین سربار (۲۸ بایت) و بدون امضای GRE |
 | [`TCP-TUN`](./TCP-TUN/README.md) | L3 TUN over Multi-Stream TCP | `tcptun<ID>` | `10.88.<ID>.0/30` | دور زدن محدودیت، پکت‌لاست یا اختلال UDP و ESP با بستر TCP چندجریانی |
 | [`BACKHAUL`](./BACKHAUL/README.md) | Backhaul Go Core (TUN/IPX, TUN/TCP, TCP) | `bh<ID>` | `10.90.<ID>.0/30` | تونل TUN روی IPX (UDP/TCP/ICMP/IPIP/GRE/BIP با Spoof) یا TCP اصالت‌سنجی‌شده |
+| [`XHTTP-SPLIT`](./XHTTP-SPLIT/README.md) | Native L7 Split-Upload H2 mTLS Relay | `xhttp<ID>` | `10.91.<ID>.0/30` | رله تفکیک آپلود/دانلود برای `VLESS/XHTTP` بدون نیاز به IP Spoof در سرور خارج |
 
 ---
 

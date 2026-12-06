@@ -44,7 +44,7 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
             {"name": "Import & Backup", "description": "Rule discovery, migration & backup import/export"},
             {"name": "Services & System", "description": "Relay service controls, network interfaces & OTA updates"},
             {"name": "Nodes", "description": "Primary and remote SSH server node orchestration & hardware profiling"},
-            {"name": "Tunnels", "description": "Automated ESP-Direct, GRE-FOU, IPIP-FOU & TCP-TUN orchestration, discovery & testing"},
+            {"name": "Tunnels", "description": "Automated ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN, UDP-ROTATE, Backhaul & XHTTP-Split orchestration, discovery & testing"},
         ],
         "components": {
             "securitySchemes": {
@@ -676,6 +676,9 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
             },
             "/api/tunnels/test": {
                 "post": {"tags": ["Tunnels"], "summary": "Run control-plane, ICMP latency/loss, and PMTU fragmentation diagnostics (write scope)", "responses": {"200": {"description": "Diagnostic report"}}},
+            },
+            "/api/tunnels/xhttp-link": {
+                "post": {"tags": ["Tunnels"], "summary": "Build VLESS/XHTTP split-upload URI and Xray JSON client profile (read scope)", "responses": {"200": {"description": "Generated client URI and JSON profile"}}},
             },
         },
     }

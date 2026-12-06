@@ -1,0 +1,379 @@
+package relay
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand"
+	"net"
+	"net/http"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type laneEntry struct {
+	mu         sync.RWMutex
+	transport  *http.Transport
+	createdAt  time.Time
+	maxAge     time.Duration
+	rotating   uint32
+	ewmaMs     float64
+	failCount  int
+	slowStreak int
+	lastProbe  time.Time
+}
+
+// BackhaulPool manages multiple mTLS HTTP/2 transport lanes with pre-warming and max-age rotation.
+type BackhaulPool struct {
+	backhaulAddr string
+	tlsCfg       *tls.Config
+	maxAgeBase   time.Duration
+	prewarm      bool
+	lanes        []*laneEntry
+	nextIdx      uint64
+	prewarms     *uint64
+	rotations    *uint64
+	dialer       *net.Dialer
+}
+
+// NewBackhaulPool builds a pool of independent mTLS HTTP/2 lanes targeting backhaulAddr.
+func NewBackhaulPool(
+	backhaulAddr, caFile, certFile, keyFile, serverName string,
+	poolLanes, maxAgeSec int,
+	prewarm bool,
+	prewarms, rotations *uint64,
+) (*BackhaulPool, error) {
+	caPEM, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("read link_ca_file: %w", err)
+	}
+	caPool := x509.NewCertPool()
+	if !caPool.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("invalid PEM in link_ca_file")
+	}
+	clientCert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load upload mTLS keypair: %w", err)
+	}
+
+	tlsCfg := &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		NextProtos:   []string{"h2", "http/1.1"},
+		ServerName:   serverName,
+		RootCAs:      caPool,
+		Certificates: []tls.Certificate{clientCert},
+	}
+
+	p := &BackhaulPool{
+		backhaulAddr: backhaulAddr,
+		tlsCfg:       tlsCfg,
+		maxAgeBase:   time.Duration(maxAgeSec) * time.Second,
+		prewarm:      prewarm,
+		lanes:        make([]*laneEntry, poolLanes),
+		prewarms:     prewarms,
+		rotations:    rotations,
+		dialer: &net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		},
+	}
+
+	now := time.Now()
+	for i := range p.lanes {
+		p.lanes[i] = &laneEntry{
+			transport: p.newTransport(),
+			createdAt: now,
+			maxAge:    p.jitteredMaxAge(),
+		}
+	}
+	return p, nil
+}
+
+func (p *BackhaulPool) jitteredMaxAge() time.Duration {
+	if p.maxAgeBase <= 0 {
+		return 0
+	}
+	// Apply +/-15% jitter so lanes rotate smoothly instead of all at once.
+	jitterSpan := int64(p.maxAgeBase) * 30 / 100
+	if jitterSpan <= 0 {
+		return p.maxAgeBase
+	}
+	offset := rand.Int63n(jitterSpan) - jitterSpan/2
+	return p.maxAgeBase + time.Duration(offset)
+}
+
+func (p *BackhaulPool) newTransport() *http.Transport {
+	return &http.Transport{
+		DialContext:           p.dialer.DialContext,
+		TLSClientConfig:       p.tlsCfg.Clone(),
+		ForceAttemptHTTP2:     true,
+		DisableCompression:    true,
+		MaxIdleConns:          4,
+		MaxIdleConnsPerHost:   2,
+		IdleConnTimeout:       120 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ReadBufferSize:        64 * 1024,
+		WriteBufferSize:       64 * 1024,
+	}
+}
+
+func (p *BackhaulPool) probeTransport(ctx context.Context, tr *http.Transport) (float64, bool) {
+	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://"+p.backhaulAddr+"/_xfwd_health", nil)
+	if err != nil {
+		return 0, false
+	}
+	start := time.Now()
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		return 0, false
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+
+	rttMs := float64(time.Since(start).Microseconds()) / 1000.0
+	if rttMs < 0.1 {
+		rttMs = 0.1
+	}
+	return rttMs, resp.StatusCode >= 200 && resp.StatusCode < 300
+}
+
+func (p *BackhaulPool) warmTransport(ctx context.Context, entry *laneEntry, tr *http.Transport) {
+	isCold := false
+	if entry != nil {
+		entry.mu.RLock()
+		isCold = entry.ewmaMs <= 0
+		entry.mu.RUnlock()
+	}
+
+	rttMs, ok := p.probeTransport(ctx, tr)
+	// Discard cold TCP+mTLS handshake latency by running one immediate second request on the warm H2 conn.
+	if ok && isCold {
+		if warmMs, wok := p.probeTransport(ctx, tr); wok {
+			rttMs = warmMs
+		}
+	}
+
+	if entry != nil {
+		entry.mu.Lock()
+		if entry.transport == tr {
+			if ok {
+				entry.failCount = 0
+				if entry.ewmaMs <= 0 {
+					entry.ewmaMs = rttMs
+				} else {
+					entry.ewmaMs = 0.3*rttMs + 0.7*entry.ewmaMs
+				}
+			} else {
+				entry.failCount++
+			}
+			entry.lastProbe = time.Now()
+		}
+		entry.mu.Unlock()
+	}
+	if ok && p.prewarms != nil {
+		atomic.AddUint64(p.prewarms, 1)
+	}
+}
+
+func (p *BackhaulPool) rotateLane(ctx context.Context, entry *laneEntry) {
+	if !atomic.CompareAndSwapUint32(&entry.rotating, 0, 1) {
+		return
+	}
+	defer atomic.StoreUint32(&entry.rotating, 0)
+
+	fresh := p.newTransport()
+	var freshEwma float64
+	if p.prewarm {
+		if _, ok := p.probeTransport(ctx, fresh); ok {
+			if warmMs, wok := p.probeTransport(ctx, fresh); wok {
+				freshEwma = warmMs
+			}
+			if p.prewarms != nil {
+				atomic.AddUint64(p.prewarms, 1)
+			}
+		}
+	}
+
+	entry.mu.Lock()
+	old := entry.transport
+	entry.transport = fresh
+	entry.createdAt = time.Now()
+	entry.maxAge = p.jitteredMaxAge()
+	entry.ewmaMs = freshEwma
+	entry.failCount = 0
+	entry.slowStreak = 0
+	entry.lastProbe = time.Now()
+	entry.mu.Unlock()
+
+	if p.rotations != nil {
+		atomic.AddUint64(p.rotations, 1)
+	}
+	if old != nil {
+		// Make-before-break: close idle connections in stages while active streams finish.
+		time.AfterFunc(15*time.Second, old.CloseIdleConnections)
+		time.AfterFunc(60*time.Second, old.CloseIdleConnections)
+	}
+}
+
+func (p *BackhaulPool) bestHealthyEwma() float64 {
+	best := 0.0
+	for _, lane := range p.lanes {
+		lane.mu.RLock()
+		fails := lane.failCount
+		ewma := lane.ewmaMs
+		lane.mu.RUnlock()
+		if fails == 0 && ewma > 0 && (best == 0 || ewma < best) {
+			best = ewma
+		}
+	}
+	return best
+}
+
+// StartWarmers warms lanes sequentially (if prewarm enabled) and runs staggered 30s health maintenance.
+func (p *BackhaulPool) StartWarmers(ctx context.Context) {
+	if p.prewarm {
+		go func() {
+			for i, lane := range p.lanes {
+				if ctx.Err() != nil {
+					return
+				}
+				lane.mu.RLock()
+				tr := lane.transport
+				lane.mu.RUnlock()
+				p.warmTransport(ctx, lane, tr)
+				if i+1 < len(p.lanes) {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(150 * time.Millisecond):
+					}
+				}
+			}
+		}()
+	}
+
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				now := time.Now()
+				bestEwma := p.bestHealthyEwma()
+				for i, lane := range p.lanes {
+					if ctx.Err() != nil {
+						return
+					}
+					lane.mu.Lock()
+					age := now.Sub(lane.createdAt)
+					maxAge := lane.maxAge
+					fails := lane.failCount
+					ewma := lane.ewmaMs
+					tr := lane.transport
+					if bestEwma > 0 && ewma > bestEwma*2.5 && ewma > 300.0 {
+						lane.slowStreak++
+					} else {
+						lane.slowStreak = 0
+					}
+					slowHits := lane.slowStreak
+					lane.mu.Unlock()
+
+					if fails >= 2 || slowHits >= 2 || (maxAge > 0 && age >= maxAge) {
+						go p.rotateLane(ctx, lane)
+					} else if p.prewarm {
+						p.warmTransport(ctx, lane, tr)
+					}
+
+					if i+1 < len(p.lanes) {
+						select {
+						case <-ctx.Done():
+							return
+						case <-time.After(200 * time.Millisecond):
+						}
+					}
+				}
+			}
+		}
+	}()
+}
+
+// selectLane picks the healthy lane with the lowest measured EWMA RTT, rotating cleanly on fallback.
+func (p *BackhaulPool) selectLane() *laneEntry {
+	n := len(p.lanes)
+	if n == 1 {
+		return p.lanes[0]
+	}
+	startIdx := int(atomic.AddUint64(&p.nextIdx, 1) % uint64(n))
+
+	var best *laneEntry
+	bestFails := int(1<<30)
+	bestEwma := 1e12
+
+	for off := 0; off < n; off++ {
+		lane := p.lanes[(startIdx+off)%n]
+		lane.mu.RLock()
+		fails := lane.failCount
+		ewma := lane.ewmaMs
+		lane.mu.RUnlock()
+
+		// Unprobed healthy lanes (ewma == 0) act as fallback behind probed low-RTT lanes.
+		scoreEwma := ewma
+		if scoreEwma <= 0 {
+			scoreEwma = 999999.0 + float64(off)
+		}
+		if fails < bestFails || (fails == bestFails && scoreEwma < bestEwma) {
+			best = lane
+			bestFails = fails
+			bestEwma = scoreEwma
+		}
+	}
+	if best == nil {
+		return p.lanes[startIdx]
+	}
+	return best
+}
+
+// RoundTrip dispatches a request across the healthiest low-RTT lane, triggering rotation if aged.
+func (p *BackhaulPool) RoundTrip(req *http.Request) (*http.Response, error) {
+	entry := p.selectLane()
+
+	entry.mu.RLock()
+	tr := entry.transport
+	aged := entry.maxAge > 0 && time.Since(entry.createdAt) >= entry.maxAge
+	entry.mu.RUnlock()
+
+	if aged {
+		go p.rotateLane(context.Background(), entry)
+	}
+	resp, err := tr.RoundTrip(req)
+	if err != nil && req.Context().Err() == nil {
+		entry.mu.Lock()
+		if entry.transport == tr {
+			entry.failCount++
+		}
+		entry.mu.Unlock()
+	}
+	return resp, err
+}
+
+// Close closes idle connections on all transports in the pool.
+func (p *BackhaulPool) Close() {
+	for _, entry := range p.lanes {
+		entry.mu.RLock()
+		tr := entry.transport
+		entry.mu.RUnlock()
+		if tr != nil {
+			tr.CloseIdleConnections()
+		}
+	}
+}

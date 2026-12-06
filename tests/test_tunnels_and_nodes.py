@@ -14,6 +14,7 @@ import unittest
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -21,7 +22,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from core import auth, config_manager, openapi_spec, ssh_nodes, tunnel_manager, web_server
+from core import auth, config_manager, openapi_spec, ssh_nodes, tunnel_discovery, tunnel_manager, web_server
 
 
 class TestStandaloneTunnelsSuite(unittest.TestCase):
@@ -611,12 +612,31 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
             code, body = self._req("GET", "/api/v1/tunnels", self.read_key)
         self.assertEqual(code, 200)
         self.assertIn("ipip_fou", body["protocols"])
+        self.assertIn("xhttp_split", body["protocols"])
+
+        # read key can build xhttp-split client profile URI & Xray JSON
+        code, link_body = self._req("POST", "/api/v1/tunnels/xhttp-link", self.read_key, {
+            "uuid": "11111111-2222-3333-4444-555555555555",
+            "upload_domain": "up.example.org",
+            "public_port": 443,
+            "download_domain": "down.example.org",
+            "download_tls_name": "tls.example.org",
+            "route_path": "/xhttp",
+            "remark": "SplitTest",
+        })
+        self.assertEqual(code, 200)
+        self.assertTrue(link_body["ok"])
+        self.assertIn("up.example.org:443", link_body["uri"])
+        code_bad, body_bad = self._req("POST", "/api/v1/tunnels/xhttp-link", self.read_key, {"uuid": "bad", "upload_domain": "up.example.org"})
+        self.assertEqual(code_bad, 400)
+        self.assertFalse(body_bad["ok"])
 
         # OpenAPI spec documents new routes
         spec = openapi_spec.build_openapi_spec(version="1.13.0")
         self.assertIn("/api/nodes", spec["paths"])
         self.assertIn("/api/tunnels", spec["paths"])
         self.assertIn("/api/tunnels/test", spec["paths"])
+        self.assertIn("/api/tunnels/xhttp-link", spec["paths"])
 
         # write key gets 400 on invalid /api/v1/tunnels payload and 404 on unknown job
         code, body = self._req("POST", "/api/v1/tunnels", self.write_key, {"protocol": "bad_proto"})
@@ -3828,6 +3848,290 @@ class TestBackhaulProtocol(unittest.TestCase):
                 )
             self.assertTrue(ok_dep, err_dep)
             self.assertEqual(res_dep["pair"]["direction"], "reverse")
+
+
+class TestXhttpSplitRelay(unittest.TestCase):
+    def test_xhttp_split_script_lf_and_go_files(self):
+        repo = Path(__file__).resolve().parent.parent
+        sh_raw = (repo / "tunnels" / "XHTTP-SPLIT" / "xhttp-split.sh").read_bytes()
+        self.assertGreater(len(sh_raw), 1000)
+        self.assertNotIn(b"\r\n", sh_raw)
+        self.assertTrue((repo / "tunnels" / "XHTTP-SPLIT" / "go.mod").is_file())
+        self.assertTrue((repo / "tunnels" / "XHTTP-SPLIT" / "cmd" / "xhttp-split" / "main.go").is_file())
+
+    def test_recommend_and_validate_xhttp_split(self):
+        self.assertIn("xhttp_split", tunnel_discovery.TUNNEL_PROTOCOLS)
+        iran = {
+            "id": "primary", "host": "198.51.100.10",
+            "profile": {"ram_mb": 1024, "cpu_cores": 2, "wan_mtu": 1500, "virt": "openvz", "wan_iface": "eth0", "capabilities": {"xhttp_split": "ready"}},
+        }
+        kharej = {
+            "id": "kh-1", "host": "203.0.113.20",
+            "profile": {"ram_mb": 2048, "cpu_cores": 2, "wan_mtu": 1500, "virt": "kvm", "wan_iface": "ens3", "capabilities": {"xhttp_split": "ready"}},
+        }
+        rec = tunnel_discovery.recommend_tunnel_params("xhttp_split", iran, kharej)
+        self.assertEqual(rec["blocking_errors"], [])
+        self.assertEqual(rec["port"], 9443)
+        self.assertEqual(rec["public_port"], 443)
+        self.assertEqual(rec["download_port"], 8445)
+        self.assertEqual(rec["route_path"], "/xhttp")
+        self.assertEqual(rec["inbound_target"], "127.0.0.1:19101")
+        self.assertEqual(rec["max_age"], 300)
+        self.assertTrue(rec["prewarm"])
+
+        ok, err, clean = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "xhttp_split",
+            "iran_node_id": "primary",
+            "kharej_node_id": "kh-1",
+            "tunnel_id": 2,
+            "iran_public_ip": "198.51.100.10",
+            "kharej_public_ip": "203.0.113.20",
+            "port": 9443,
+            "public_port": 8443,
+            "download_port": 9445,
+            "upload_domain": "up.example.org",
+            "download_domain": "down.example.org",
+            "download_tls_name": "tls.example.org",
+            "route_path": "/connect/shop",
+            "inbound_target": "127.0.0.1:19101",
+            "max_age": 180,
+            "prewarm": True,
+            "max_streams": 500,
+            "front_cidrs": "192.0.2.1/32, 198.51.100.0/24",
+            "cert_file": "/etc/letsencrypt/live/up.example.org/fullchain.pem",
+            "key_file": "/etc/letsencrypt/live/up.example.org/privkey.pem",
+        })
+        self.assertTrue(ok, err)
+        self.assertEqual(clean["public_port"], 8443)
+        self.assertEqual(clean["download_port"], 9445)
+        self.assertEqual(clean["max_age"], 180)
+        self.assertEqual(clean["front_cidrs"], "192.0.2.1/32,198.51.100.0/24")
+
+        for bad_patch in (
+            {"route_path": "no-leading-slash"},
+            {"route_path": "/bad/../path"},
+            {"inbound_target": "not-a-host-port"},
+            {"download_port": 0},
+            {"download_port": 70000},
+            {"download_port": True},
+            {"max_age": 15},
+            {"front_cidrs": "not-a-cidr"},
+            {"cert_file": "/etc/ssl/fullchain.pem", "key_file": ""},
+        ):
+            bad_req = {
+                "protocol": "xhttp_split", "iran_node_id": "primary", "kharej_node_id": "kh-1",
+                "tunnel_id": 2, "iran_public_ip": "198.51.100.10", "kharej_public_ip": "203.0.113.20",
+                **bad_patch,
+            }
+            ok_bad, _, _ = tunnel_manager.validate_create_tunnel_payload(bad_req)
+            self.assertFalse(ok_bad, f"Expected failure for {bad_patch}")
+
+    def test_install_cmd_deploy_rollback_and_discovery_xhttp_split(self):
+        ok, err, cfg = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "xhttp_split", "iran_node_id": "primary", "kharej_node_id": "kh-1",
+            "tunnel_id": 3, "iran_public_ip": "198.51.100.10", "kharej_public_ip": "203.0.113.20",
+            "port": 9443, "public_port": 443, "upload_domain": "up.example.org",
+            "download_domain": "down.example.org", "download_tls_name": "tls.example.org",
+            "route_path": "/xhttp", "inbound_target": "127.0.0.1:19101", "max_age": 120,
+        })
+        self.assertTrue(ok, err)
+        cmd_ir = tunnel_manager.build_install_command("/opt/xhttp-split.sh", "iran", cfg)
+        cmd_kh = tunnel_manager.build_install_command("/opt/xhttp-split.sh", "kharej", cfg)
+        self.assertIn("--public-port 443", cmd_ir)
+        self.assertIn("--upload-domain up.example.org", cmd_ir)
+        self.assertIn("--inbound-target 127.0.0.1:19101", cmd_kh)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_path = os.path.join(tmpdir, "nodes.json")
+            tunnels_path = os.path.join(tmpdir, "tunnels.json")
+            ssh_dir = os.path.join(tmpdir, "ssh")
+            os.makedirs(ssh_dir, exist_ok=True)
+            ssh_nodes.save_nodes_store([
+                {"id": "primary", "label": "Iran", "host": "198.51.100.10", "port": 22, "username": "root", "is_primary": True, "profile": {"wan_ips": ["198.51.100.10"], "wan_iface": "eth0"}},
+                {"id": "kh-1", "label": "Kharej", "host": "203.0.113.20", "port": 22, "username": "root", "auth_mode": "password", "password": "pw", "is_primary": False, "profile": {"wan_ips": ["203.0.113.20"], "wan_iface": "ens3"}},
+            ], nodes_path)
+
+            seen = []
+
+            def fake_deploy_runner(nid, cmd, timeout=30.0, **kwargs):
+                seen.append((nid, cmd))
+                if "openssl" in cmd and "prime256v1" in cmd:
+                    return {"ok": True, "returncode": 0, "stdout": json.dumps({"ca": "CA", "exit_cert": "EC", "exit_key": "EK", "upload_cert": "UC", "upload_key": "UK"}) + "\n", "stderr": ""}
+                if nid == "primary" and "--action install" in cmd:
+                    return {"ok": False, "returncode": 1, "stdout": "[ERR] Port 443 already in use\n", "stderr": ""}
+                return {"ok": True, "returncode": 0, "stdout": "OK\n", "stderr": ""}
+
+            with patch("core.tunnel_manager.run_node_command", side_effect=fake_deploy_runner), \
+                 patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": True}):
+                ok_rb, err_rb, res_rb = tunnel_manager.deploy_tunnel_pair_sync(
+                    cfg, nodes_path_override=nodes_path, tunnels_path_override=tunnels_path,
+                    ssh_dir_override=ssh_dir,
+                )
+            self.assertFalse(ok_rb)
+            self.assertTrue(res_rb.get("rolled_back"))
+            self.assertIn("Port 443 already in use", err_rb)
+            self.assertTrue(any(nid == "kh-1" and "--action uninstall" in c for nid, c in seen))
+
+            def fake_ok_runner(nid, cmd, timeout=30.0, **kwargs):
+                if "openssl" in cmd and "prime256v1" in cmd:
+                    return {"ok": True, "returncode": 0, "stdout": json.dumps({"ca": "CA", "exit_cert": "EC", "exit_key": "EK", "upload_cert": "UC", "upload_key": "UK"}) + "\n", "stderr": ""}
+                if "STATUS_OK=" in cmd:
+                    return {"ok": True, "returncode": 0, "stdout": "SVC=active\nLISTEN=1\nSTATUS_OK=1\nMTLS_OK=1 MTLS_MS=0.042\n", "stderr": ""}
+                return {"ok": True, "returncode": 0, "stdout": "OK\n", "stderr": ""}
+
+            with patch("core.tunnel_manager.run_node_command", side_effect=fake_ok_runner), \
+                 patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": True}):
+                ok_dep, err_dep, res_dep = tunnel_manager.deploy_tunnel_pair_sync(
+                    cfg, nodes_path_override=nodes_path, tunnels_path_override=tunnels_path,
+                    ssh_dir_override=ssh_dir,
+                )
+            self.assertTrue(ok_dep, err_dep)
+            self.assertEqual(res_dep["pair"]["protocol"], "xhttp_split")
+            self.assertTrue(res_dep["diagnostics"]["healthy"])
+            self.assertEqual(res_dep["diagnostics"]["checks"][0]["latency_ms"], 42.0)
+
+        ep_ir = json.dumps([{
+            "id": 3, "protocol": "xhttp_split", "ifname": "xhttp3", "role": "iran", "mode": "upload",
+            "local_real": "198.51.100.10", "remote_real": "203.0.113.20",
+            "local_tun": "10.91.3.1/30", "remote_tun": "10.91.3.2/30",
+            "mtu": 1400, "port": 9443, "public_port": 443,
+            "upload_domain": "up.example.org", "download_domain": "down.example.org",
+            "download_tls_name": "tls.example.org", "route_path": "/xhttp",
+            "inbound_target": "127.0.0.1:19101", "max_age": 120, "prewarm": True,
+            "service": "xhttp-split-3.service", "status": "active", "link_up": True,
+        }])
+        ep_kh = json.dumps([{
+            "id": 3, "protocol": "xhttp_split", "ifname": "xhttp3", "role": "kharej", "mode": "exit",
+            "local_real": "203.0.113.20", "remote_real": "198.51.100.10",
+            "local_tun": "10.91.3.2/30", "remote_tun": "10.91.3.1/30",
+            "mtu": 1400, "port": 9443, "public_port": 443, "download_port": 8445,
+            "route_path": "/xhttp", "inbound_target": "127.0.0.1:19101",
+            "service": "xhttp-split-3.service", "status": "active", "link_up": True,
+        }])
+        eps = tunnel_discovery.parse_node_tunnels_output(ep_ir, "primary", "Iran") + tunnel_discovery.parse_node_tunnels_output(ep_kh, "kh-1", "Kharej")
+        nodes = [
+            {"id": "primary", "label": "Iran", "host": "198.51.100.10", "profile": {"wan_ips": ["198.51.100.10"]}},
+            {"id": "kh-1", "label": "Kharej", "host": "203.0.113.20", "profile": {"wan_ips": ["203.0.113.20"]}},
+        ]
+        paired = tunnel_discovery.pair_discovered_tunnels(eps, nodes, [])
+        self.assertEqual(len(paired), 1)
+        self.assertTrue(paired[0]["paired"])
+        self.assertEqual(paired[0]["upload_domain"], "up.example.org")
+        self.assertEqual(paired[0]["download_tls_name"], "tls.example.org")
+        self.assertEqual(paired[0]["download_port"], 8445)
+
+    def test_build_xhttp_split_client_profile_and_rebuild(self):
+        ok, err, res = tunnel_manager.build_xhttp_split_client_profile(
+            {
+                "upload_domain": "up.example.org",
+                "public_port": 443,
+                "download_domain": "down.example.org",
+                "download_port": 8446,
+                "download_tls_name": "tls.example.org",
+                "route_path": "/connect/shop",
+            },
+            "11111111-2222-3333-4444-555555555555",
+            "ShopSplit",
+        )
+        self.assertTrue(ok, err)
+        self.assertTrue(res["uri"].startswith("vless://11111111-2222-3333-4444-555555555555@up.example.org:443?"))
+        self.assertIn("type=xhttp", res["uri"])
+        self.assertIn("mode=stream-up", res["uri"])
+        dl = res["json_profile"]["outbounds"][0]["streamSettings"]["xhttpSettings"]["extra"]["downloadSettings"]
+        self.assertEqual(dl["address"], "down.example.org")
+        self.assertEqual(dl["port"], 8446)
+        self.assertEqual(dl["tlsSettings"]["serverName"], "tls.example.org")
+        self.assertEqual(dl["xhttpSettings"]["path"], "/connect/shop")
+
+        ok_bad, _, _ = tunnel_manager.build_xhttp_split_client_profile({"upload_domain": "up.example.org"}, "bad-uuid")
+        self.assertFalse(ok_bad)
+        ok_bad_dp, _, _ = tunnel_manager.build_xhttp_split_client_profile(
+            {"upload_domain": "up.example.org", "download_port": 99999},
+            "11111111-2222-3333-4444-555555555555",
+        )
+        self.assertFalse(ok_bad_dp)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_path = os.path.join(tmpdir, "nodes.json")
+            tunnels_path = os.path.join(tmpdir, "tunnels.json")
+            ssh_dir = os.path.join(tmpdir, "ssh")
+            os.makedirs(ssh_dir, exist_ok=True)
+            ssh_nodes.save_nodes_store([
+                {"id": "primary", "label": "Iran", "host": "198.51.100.10", "port": 22, "username": "root", "is_primary": True, "profile": {"wan_ips": ["198.51.100.10"], "wan_iface": "eth0"}},
+                {"id": "kh-1", "label": "Kharej", "host": "203.0.113.20", "port": 22, "username": "root", "auth_mode": "password", "password": "pw", "is_primary": False, "profile": {"wan_ips": ["203.0.113.20"], "wan_iface": "ens3"}},
+            ], nodes_path)
+            pair_id = "xhttp_split:primary:4->kh-1:4"
+            tunnel_manager.save_managed_tunnels([{
+                "pair_id": pair_id, "protocol": "xhttp_split", "iran_node_id": "primary",
+                "kharej_node_id": "kh-1", "tunnel_id": 4, "kharej_tunnel_id": 4,
+                "subnet_prefix": "10.91.4", "mtu": 1400, "port": 9443, "public_port": 443,
+                "route_path": "/xhttp", "inbound_target": "127.0.0.1:19101", "max_age": 120,
+            }], tunnels_path)
+            seen_cmds = []
+
+            def fake_reb(nid, cmd, timeout=45.0, **kwargs):
+                seen_cmds.append((nid, cmd))
+                if "openssl" in cmd and "prime256v1" in cmd:
+                    return {"ok": True, "returncode": 0, "stdout": json.dumps({"ca": "CA", "exit_cert": "EC", "exit_key": "EK", "upload_cert": "UC", "upload_key": "UK"}) + "\n", "stderr": ""}
+                if "python3 -c" in cmd:
+                    is_ir = (nid == "primary")
+                    return {"ok": True, "returncode": 0, "stdout": json.dumps({
+                        "local_real": "198.51.100.10" if is_ir else "203.0.113.20",
+                        "remote_real": "203.0.113.20" if is_ir else "198.51.100.10",
+                        "wan_iface": "eth0" if is_ir else "ens3",
+                        "local_tun": "10.91.4.1/30" if is_ir else "10.91.4.2/30",
+                        "remote_tun": "10.91.4.2" if is_ir else "10.91.4.1",
+                        "mtu": "1400", "port": "9443", "public_port": "443",
+                        "route_path": "/xhttp", "inbound_target": "127.0.0.1:19101", "max_age": "120",
+                    }) + "\n", "stderr": ""}
+                if "STATUS_OK=" in cmd:
+                    return {"ok": True, "returncode": 0, "stdout": "SVC=active\nLISTEN=1\nSTATUS_OK=1\nMTLS_OK=1 MTLS_MS=0.030\n", "stderr": ""}
+                return {"ok": True, "returncode": 0, "stdout": "OK\n", "stderr": ""}
+
+            with patch("core.tunnel_manager.discover_node_tunnels", return_value={"ok": True, "tunnels": []}), \
+                 patch("core.tunnel_manager.run_node_command", side_effect=fake_reb), \
+                 patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": True}):
+                ok_r, err_r, res_r = tunnel_manager.execute_tunnel_action({
+                    "action": "rebuild", "protocol": "xhttp_split", "pair_id": pair_id,
+                    "iran": {"node_id": "primary", "id": 4},
+                    "kharej": {"node_id": "kh-1", "id": 4},
+                    "max_age": 240, "route_path": "/v2/xhttp", "download_port": 8450,
+                }, nodes_path_override=nodes_path, tunnels_path_override=tunnels_path, ssh_dir_override=ssh_dir)
+            self.assertTrue(ok_r, err_r)
+            self.assertEqual(res_r["pair"]["max_age"], 240)
+            self.assertEqual(res_r["pair"]["route_path"], "/v2/xhttp")
+            self.assertEqual(res_r["pair"]["download_port"], 8450)
+
+            # Verify E2E diagnostics flags Kharej missing download_port listener
+            def fake_dl_down(nid, cmd, timeout=15.0, **kwargs):
+                return {"ok": True, "returncode": 0, "stdout": "SVC=active\nLISTEN=1\nDL_LISTEN=0\nSTATUS_OK=1\nMTLS_OK=1\n", "stderr": ""}
+
+            with patch("core.tunnel_manager.run_node_command", side_effect=fake_dl_down):
+                e2e_diag = tunnel_manager.test_tunnel_end_to_end(
+                    {
+                        "protocol": "xhttp_split",
+                        "iran": {"node_id": "primary", "id": 4, "ifname": "xhttp4", "port": 9443, "public_port": 443, "remote_real": "203.0.113.20"},
+                        "kharej": {"node_id": "kh-1", "id": 4, "ifname": "xhttp4", "port": 9443, "download_port": 8450},
+                    },
+                    nodes_path_override=nodes_path, ssh_dir_override=ssh_dir,
+                )
+            self.assertFalse(e2e_diag["healthy"])
+            self.assertTrue(any("8450" in d for d in e2e_diag["diagnosis"]))
+
+    def test_xhttp_split_shell_lf_and_go118_compat(self):
+        sh_path = os.path.join(REPO_ROOT, "tunnels", "XHTTP-SPLIT", "xhttp-split.sh")
+        with open(sh_path, "rb") as f:
+            sh_raw = f.read()
+        self.assertGreater(len(sh_raw), 1000)
+        self.assertNotIn(b"\r\n", sh_raw)
+        go_root = os.path.join(REPO_ROOT, "tunnels", "XHTTP-SPLIT")
+        for dirpath, _, filenames in os.walk(go_root):
+            for fn in filenames:
+                if fn.endswith(".go"):
+                    with open(os.path.join(dirpath, fn), "r", encoding="utf-8") as gf:
+                        src = gf.read()
+                    for sym in ("atomic.Bool", "atomic.Int64", "atomic.Uint64", "Rewrite:"):
+                        self.assertNotIn(sym, src, f"{fn} uses Go >1.18 symbol {sym}")
 
 
 if __name__ == "__main__":

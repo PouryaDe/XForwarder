@@ -23,6 +23,7 @@ const PROTO_ICONS = {
     tcp_tun: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
     udp_rotate: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>`,
     backhaul: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg>`,
+    xhttp_split: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/><path d="M4 21h16"/></svg>`,
 };
 
 const SERVER_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>`;
@@ -83,7 +84,41 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
     const specs = [];
     const chips = [{ text: `MTU ${mtu}`, tone: "neutral" }];
 
-    if (proto === "backhaul") {
+    if (proto === "xhttp_split") {
+        const pubPort = tun?.public_port || ir?.public_port || 443;
+        const dlPort = Number(tun?.download_port || kh?.download_port || ir?.download_port || 8445);
+        const upDom = String(tun?.upload_domain || ir?.upload_domain || "").trim();
+        const dlDom = String(tun?.download_domain || ir?.download_domain || kh?.download_domain || "").trim();
+        const dlTls = String(tun?.download_tls_name || ir?.download_tls_name || kh?.download_tls_name || "").trim();
+        const routePath = String(tun?.route_path || ir?.route_path || kh?.route_path || "/xhttp");
+        const target = String(tun?.inbound_target || kh?.inbound_target || "127.0.0.1:19101");
+        const maxAge = Number(tun?.max_age ?? ir?.max_age ?? 300);
+        const prewarm = (tun?.prewarm ?? ir?.prewarm ?? true) !== false;
+        const maxStreams = Number(tun?.max_streams ?? ir?.max_streams ?? 0);
+        const frontCidrs = String(tun?.front_cidrs || ir?.front_cidrs || kh?.front_cidrs || "").trim();
+
+        chips.push({ text: `HTTPS :${pubPort} → H2 :${port || 9443} / DL :${dlPort}`, tone: "accent" });
+        chips.push({ text: routePath, tone: "neutral" });
+        if (maxAge > 0) chips.push({ text: `MaxAge ${maxAge}s`, tone: "neutral" });
+        if (prewarm) chips.push({ text: "Prewarm", tone: "neutral" });
+
+        specs.push(
+            { key: "upload_domain", label: t("tunnels.wiz_xhttp_upload_domain", {}, "Iran Upload Domain"), value: upDom || (irReal ? `${irReal}:${pubPort}` : "--"), mono: true },
+            { key: "public_port", label: t("tunnels.wiz_xhttp_public_port", {}, "Iran Public HTTPS Port"), value: `TCP ${pubPort}`, mono: true },
+            { key: "port", label: t("tunnels.wiz_port", {}, "Backhaul mTLS Port"), value: `TCP ${port || 9443}`, mono: true },
+            { key: "download_domain", label: t("tunnels.wiz_xhttp_download_domain", {}, "Kharej Download Domain"), value: dlDom || khReal || "--", mono: true },
+            { key: "download_port", label: t("tunnels.wiz_xhttp_download_port", {}, "Kharej Download HTTPS Port"), value: `TCP ${dlPort}`, mono: true },
+            { key: "download_tls_name", label: t("tunnels.wiz_xhttp_download_tls", {}, "Download TLS SNI"), value: dlTls || dlDom || "--", mono: true },
+            { key: "route_path", label: t("tunnels.wiz_xhttp_route_path", {}, "XHTTP Route Path"), value: routePath, mono: true },
+            { key: "inbound_target", label: t("tunnels.wiz_xhttp_inbound_target", {}, "Kharej Local Target"), value: target, mono: true },
+            { key: "max_age", label: t("tunnels.wiz_xhttp_max_age", {}, "Backhaul Max-Age"), value: maxAge > 0 ? `${maxAge}s` : t("tunnels.spec_disabled", {}, "Disabled"), mono: maxAge > 0 },
+            { key: "prewarm", label: t("tunnels.wiz_xhttp_prewarm", {}, "H2 Pool Pre-Warm"), value: prewarm ? t("tunnels.spec_enabled", {}, "Enabled") : t("tunnels.spec_disabled", {}, "Disabled"), mono: false },
+            { key: "max_streams", label: t("tunnels.wiz_xhttp_max_streams", {}, "Max Streams"), value: maxStreams > 0 ? String(maxStreams) : "Unlimited", mono: true },
+        );
+        if (frontCidrs) {
+            specs.push({ key: "front_cidrs", label: t("tunnels.wiz_xhttp_front_cidrs", {}, "Allowed Front CIDRs"), value: frontCidrs, mono: true });
+        }
+    } else if (proto === "backhaul") {
         const enc = String(tun?.encapsulation || ir?.encapsulation || kh?.encapsulation || "ipx").toLowerCase();
         const ipxProf = String(tun?.ipx_profile || ir?.ipx_profile || kh?.ipx_profile || "udp").toUpperCase();
         const dirMode = String(tun?.direction || ir?.direction || kh?.direction || "direct").toLowerCase();
@@ -667,7 +702,7 @@ function renderTunnelCanvasNode(item, enteringTunnelKeys = null) {
     const dirChip = specModel.chips.find(c => c && (c.text === "⇄ Reverse" || c.text === "→ Direct"));
     if (dirChip && !metaParts.includes(dirChip.text)) metaParts.push(dirChip.text);
     if (tun.source === "discovered") metaParts.push("CLI");
-    const toneMap = { ipip_fou: "tone-emerald", gre_fou: "tone-cyan", esp_direct: "tone-indigo", tcp_tun: "tone-amber", udp_rotate: "tone-cyan", backhaul: "tone-emerald" };
+    const toneMap = { ipip_fou: "tone-emerald", gre_fou: "tone-cyan", esp_direct: "tone-indigo", tcp_tun: "tone-amber", udp_rotate: "tone-cyan", backhaul: "tone-emerald", xhttp_split: "tone-indigo" };
     const iconTone = isRegistered ? (toneMap[tun.protocol] || "tone-emerald") : "tone-muted";
 
     return `

@@ -133,6 +133,22 @@ TUNNEL_PROTOCOLS: Dict[str, Dict[str, Any]] = {
         "uses_port": True,
         "transport": "IPX / TCP",
     },
+    "xhttp_split": {
+        "name": "XHTTP Split-Upload (L7 H2)",
+        "dir": "XHTTP-SPLIT",
+        "script": "xhttp-split.sh",
+        "if_prefix": "xhttp",
+        "svc_prefix": "xhttp-split",
+        "subnet_base": "10.91",
+        "overhead": 0,
+        "default_mtu": 1400,
+        "min_mtu": 1200,
+        "max_mtu": 1500,
+        "default_port": 9443,
+        "uses_port": True,
+        "transport": "HTTPS / mTLS H2",
+        "is_l7": True,
+    },
 }
 
 _NODE_DISCOVERY_SCRIPT = r"""
@@ -636,6 +652,58 @@ for net_path in sorted(glob.glob("/sys/class/net/bh*")):
         "link_up": up_ok,
     })
 
+def tcp_listening(port_num):
+    try:
+        r = subprocess.run(["ss", "-Htlpn"], capture_output=True, text=True, timeout=2)
+        pat = re.compile(r":" + str(int(port_num)) + r"\b")
+        return bool(pat.search(r.stdout or ""))
+    except Exception:
+        return False
+
+for cfg in sorted(glob.glob("/etc/xhttp-split/xhttp-*.env")):
+    m = re.search(r"/xhttp-(\d+)\.env$", cfg.replace("\\", "/"))
+    if not m:
+        continue
+    tid = int(m.group(1))
+    v = extract_vars(cfg)
+    ifn = v.get("IFNAME") or f"xhttp{tid}"
+    role = (v.get("ROLE") or "iran").lower()
+    mode = (v.get("MODE") or ("exit" if role == "kharej" else "upload")).lower()
+    port = int(v.get("PORT") or 9443)
+    pub_port = int(v.get("PUBLIC_PORT") or 443)
+    dl_port = int(v.get("DOWNLOAD_PORT") or 8445)
+    listen_p = pub_port if role == "iran" else port
+    svc = f"xhttp-split-{tid}.service"
+    st = svc_active(svc)
+    ltun = v.get("LOCAL_TUN") or (f"10.91.{tid}.2/30" if role == "kharej" else f"10.91.{tid}.1/30")
+    results.append({
+        "id": tid, "protocol": "xhttp_split", "ifname": ifn,
+        "role": role, "mode": mode,
+        "local_real": v.get("LOCAL_REAL", "") or get_wan_ip(),
+        "remote_real": v.get("REMOTE_REAL", ""),
+        "if_wan": v.get("IF_WAN", ""),
+        "local_tun": ltun,
+        "remote_tun": v.get("REMOTE_TUN") or derive_remote(ltun),
+        "mtu": int(v.get("MTU") or 1400),
+        "port": port,
+        "public_port": pub_port,
+        "download_port": dl_port,
+        "upload_domain": v.get("UPLOAD_DOMAIN", ""),
+        "download_domain": v.get("DOWNLOAD_DOMAIN", ""),
+        "download_tls_name": v.get("DOWNLOAD_TLS_NAME", ""),
+        "route_path": v.get("ROUTE_PATH", "/xhttp"),
+        "inbound_target": v.get("INBOUND_TARGET", "127.0.0.1:19101"),
+        "max_age": int(v.get("MAX_AGE") or 300),
+        "prewarm": str(v.get("PREWARM", "1")).lower() in ("1", "true", "yes"),
+        "max_streams": int(v.get("MAX_STREAMS") or 0),
+        "front_cidrs": v.get("FRONT_CIDRS", ""),
+        "cert_file": v.get("CERT_FILE", ""),
+        "key_file": v.get("KEY_FILE", ""),
+        "status_port": int(v.get("STATUS_PORT") or (19180 + tid)),
+        "service": svc, "status": st,
+        "link_up": (st == "active") and tcp_listening(listen_p),
+    })
+
 print(json.dumps(results))
 PY
 """.strip()
@@ -718,6 +786,22 @@ def parse_node_tunnels_output(stdout: str, node_id: str, node_label: str = "") -
             item["ipx_profile"] = str(entry.get("ipx_profile") or "udp").lower()
         if proto in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul") or entry.get("direction") in ("direct", "reverse"):
             item["direction"] = "reverse" if str(entry.get("direction", "")).lower() == "reverse" else "direct"
+        if proto == "xhttp_split":
+            item["public_port"] = int(entry.get("public_port") or 443)
+            item["download_port"] = int(entry.get("download_port") or 8445)
+            item["upload_domain"] = str(entry.get("upload_domain") or "")
+            item["download_domain"] = str(entry.get("download_domain") or "")
+            item["download_tls_name"] = str(entry.get("download_tls_name") or "")
+            item["route_path"] = str(entry.get("route_path") or "/xhttp")
+            item["inbound_target"] = str(entry.get("inbound_target") or "127.0.0.1:19101")
+            item["max_age"] = int(entry.get("max_age") if entry.get("max_age") is not None else 300)
+            item["prewarm"] = bool(entry.get("prewarm", True))
+            item["max_streams"] = int(entry.get("max_streams") or 0)
+            item["front_cidrs"] = str(entry.get("front_cidrs") or "")
+            item["cert_file"] = str(entry.get("cert_file") or "")
+            item["key_file"] = str(entry.get("key_file") or "")
+            if entry.get("status_port"):
+                item["status_port"] = int(entry["status_port"])
         for pk in ("local_port", "remote_port"):
             pv = entry.get(pk)
             if pv is not None and not isinstance(pv, bool):
@@ -828,6 +912,15 @@ def pair_discovered_tunnels(
         elif p == "backhaul":
             pair_rec["encapsulation"] = ep.get("encapsulation") or (mrec_row or {}).get("encapsulation") or "ipx"
             pair_rec["ipx_profile"] = ep.get("ipx_profile") or (mrec_row or {}).get("ipx_profile") or "udp"
+        elif p == "xhttp_split":
+            for xk in (
+                "public_port", "download_port", "upload_domain", "download_domain", "download_tls_name",
+                "route_path", "inbound_target", "max_age", "prewarm", "max_streams",
+                "front_cidrs", "cert_file", "key_file",
+            ):
+                val = ep.get(xk) if ep.get(xk) not in (None, "") else (mrec_row or {}).get(xk)
+                if val not in (None, ""):
+                    pair_rec[xk] = val
         if p in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul"):
             pair_rec["direction"] = ep.get("direction") or (mrec_row or {}).get("direction") or "direct"
         if p == "esp_direct" and pair_rec.get("direction") == "reverse":
@@ -1020,6 +1113,8 @@ def _find_next_free_port(protocol: str, endpoints: List[Dict[str, Any]], iran_id
         candidates = [8450, 8451, 8452, 3478, 2096, 4500]
     elif protocol == "backhaul":
         candidates = [8443, 8444, 2096, 2087, 443, 9443]
+    elif protocol == "xhttp_split":
+        candidates = [9443, 9444, 9445, 8443, 2096, 2087]
     else:
         candidates = [1194, 3478, 8443, 2083, 2096, 4500]
     return next((c for c in candidates if c not in used_ports), 14000 + (len(used_ports) % 1000))
@@ -1079,7 +1174,7 @@ def recommend_tunnel_params(
         if cap == "unsupported":
             if protocol == "esp_direct" and prof.get("ipv6_disabled_boot"):
                 blocking_errors.append(f"{role_name} node has 'ipv6.disable=1' at boot; xfrm_interface requires IPv6 enabled in kernel.")
-            elif (prof.get("virt") or "").lower() == "openvz" and protocol not in ("tcp_tun", "udp_rotate", "backhaul"):
+            elif (prof.get("virt") or "").lower() == "openvz" and protocol not in ("tcp_tun", "udp_rotate", "backhaul", "xhttp_split"):
                 blocking_errors.append(f"{role_name} node uses OpenVZ virtualization which blocks kernel {meta['name']}. Use TCP-TUN instead.")
             else:
                 warnings.append(f"{role_name} node did not confirm kernel module readiness for {meta['name']}; setup will attempt modprobe.")
@@ -1158,4 +1253,18 @@ def recommend_tunnel_params(
         rec["encapsulation"] = "ipx"
         rec["ipx_profile"] = "udp"
         rec["psk"] = f"xfwd-{secrets.token_hex(8)}"
+    elif protocol == "xhttp_split":
+        rec["public_port"] = 443
+        rec["download_port"] = 8445
+        rec["upload_domain"] = ""
+        rec["download_domain"] = ""
+        rec["download_tls_name"] = ""
+        rec["route_path"] = "/xhttp"
+        rec["inbound_target"] = "127.0.0.1:19101"
+        rec["max_age"] = 300
+        rec["prewarm"] = True
+        rec["max_streams"] = 0
+        rec["front_cidrs"] = ""
+        rec["cert_file"] = ""
+        rec["key_file"] = ""
     return rec

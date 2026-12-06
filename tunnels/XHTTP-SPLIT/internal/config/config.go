@@ -1,0 +1,133 @@
+// Package config loads and validates XHTTP Split-Upload Relay configuration.
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+)
+
+// Config defines the runtime parameters for one xhttp-split relay endpoint.
+type Config struct {
+	Role                  string            `json:"role"`
+	ListenAddr            string            `json:"listen_addr"`
+	DownloadListenAddr    string            `json:"download_listen_addr,omitempty"`
+	BackhaulAddr          string            `json:"backhaul_addr,omitempty"`
+	StatusListen          string            `json:"status_listen"`
+	PublicCertFile        string            `json:"public_cert_file,omitempty"`
+	PublicKeyFile         string            `json:"public_key_file,omitempty"`
+	LinkCAFile            string            `json:"link_ca_file"`
+	LinkCertFile          string            `json:"link_cert_file"`
+	LinkKeyFile           string            `json:"link_key_file"`
+	LinkServerName        string            `json:"link_server_name,omitempty"`
+	AllowedFrontCIDRs     []string          `json:"allowed_front_cidrs,omitempty"`
+	InboundRoutes         map[string]string `json:"inbound_routes"`
+	PoolLanes             int               `json:"pool_lanes,omitempty"`
+	BackhaulMaxAgeSeconds int               `json:"backhaul_max_age_seconds"`
+	BackhaulPrewarm       bool              `json:"backhaul_prewarm"`
+	MaxStreams            int               `json:"max_streams"`
+}
+
+// Defaults fills sensible defaults for optional configuration fields.
+func (c *Config) Defaults() {
+	c.Role = strings.ToLower(strings.TrimSpace(c.Role))
+	if c.LinkServerName == "" {
+		c.LinkServerName = "xhttp-exit.internal"
+	}
+	if c.PoolLanes <= 0 {
+		// Default to 3 lanes (1 primary + 2 standby) to minimize ECMP path scatter and jitter.
+		c.PoolLanes = 3
+	}
+	if c.StatusListen == "" {
+		c.StatusListen = "127.0.0.1:19181"
+	}
+}
+
+// Validate verifies required fields and bounds for the configured role.
+func (c *Config) Validate() error {
+	if c.Role != "upload" && c.Role != "exit" {
+		return errors.New("role must be 'upload' or 'exit'")
+	}
+	if _, _, err := net.SplitHostPort(c.ListenAddr); err != nil {
+		return fmt.Errorf("invalid listen_addr %q: %w", c.ListenAddr, err)
+	}
+	if _, _, err := net.SplitHostPort(c.StatusListen); err != nil {
+		return fmt.Errorf("invalid status_listen %q: %w", c.StatusListen, err)
+	}
+	if c.LinkCAFile == "" || c.LinkCertFile == "" || c.LinkKeyFile == "" {
+		return errors.New("link_ca_file, link_cert_file, and link_key_file are required")
+	}
+	if len(c.InboundRoutes) == 0 {
+		return errors.New("at least one inbound_routes entry is required")
+	}
+	for prefix, target := range c.InboundRoutes {
+		if !strings.HasPrefix(prefix, "/") {
+			return fmt.Errorf("route prefix %q must start with '/'", prefix)
+		}
+		if c.Role == "exit" {
+			if _, _, err := net.SplitHostPort(target); err != nil {
+				return fmt.Errorf("invalid exit target %q for route %q: %w", target, prefix, err)
+			}
+		}
+	}
+	for _, rawCIDR := range c.AllowedFrontCIDRs {
+		cidr := strings.TrimSpace(rawCIDR)
+		if cidr == "" {
+			continue
+		}
+		if !strings.Contains(cidr, "/") {
+			if ip := net.ParseIP(cidr); ip == nil {
+				return fmt.Errorf("invalid front IP/CIDR %q", rawCIDR)
+			}
+			continue
+		}
+		if _, _, err := net.ParseCIDR(cidr); err != nil {
+			return fmt.Errorf("invalid front CIDR %q: %w", rawCIDR, err)
+		}
+	}
+	if c.BackhaulMaxAgeSeconds != 0 && (c.BackhaulMaxAgeSeconds < 30 || c.BackhaulMaxAgeSeconds > 86400) {
+		return errors.New("backhaul_max_age_seconds must be 0 or between 30 and 86400")
+	}
+	if c.MaxStreams < 0 {
+		return errors.New("max_streams must be >= 0")
+	}
+	if c.PoolLanes < 1 || c.PoolLanes > 64 {
+		return errors.New("pool_lanes must be between 1 and 64")
+	}
+	if c.Role == "upload" {
+		if _, _, err := net.SplitHostPort(c.BackhaulAddr); err != nil {
+			return fmt.Errorf("invalid backhaul_addr %q: %w", c.BackhaulAddr, err)
+		}
+		if c.PublicCertFile == "" || c.PublicKeyFile == "" {
+			return errors.New("public_cert_file and public_key_file are required for upload role")
+		}
+	} else if c.DownloadListenAddr != "" {
+		if _, _, err := net.SplitHostPort(c.DownloadListenAddr); err != nil {
+			return fmt.Errorf("invalid download_listen_addr %q: %w", c.DownloadListenAddr, err)
+		}
+		if c.PublicCertFile == "" || c.PublicKeyFile == "" {
+			return errors.New("public_cert_file and public_key_file are required when download_listen_addr is set")
+		}
+	}
+	return nil
+}
+
+// Load reads, defaults, and validates a JSON config file.
+func Load(path string) (Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}, err
+	}
+	cfg.Defaults()
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}

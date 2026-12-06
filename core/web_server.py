@@ -184,6 +184,7 @@ try:
         get_tunnel_job,
         execute_tunnel_action,
         test_tunnel_end_to_end,
+        build_xhttp_split_client_profile,
     )
 except ImportError:
     from ssh_nodes import (
@@ -205,6 +206,7 @@ except ImportError:
         get_tunnel_job,
         execute_tunnel_action,
         test_tunnel_end_to_end,
+        build_xhttp_split_client_profile,
     )
 
 WEB_DIR = os.path.join(BASE_DIR, "web")
@@ -2594,6 +2596,23 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 return
             test_res = test_tunnel_end_to_end(body)
             self.send_json(test_res, 200 if test_res.get("ok") else 400)
+            return
+
+        elif subpath == "/api/tunnels/xhttp-link":
+            if not _require_scope(self, "read"):
+                return
+            if not isinstance(body, dict):
+                self.send_json({"ok": False, "error": "Payload must be a JSON object"}, 400)
+                return
+            ok_prof, err_prof, prof_res = build_xhttp_split_client_profile(
+                body,
+                str(body.get("uuid", "") or ""),
+                str(body.get("remark", "XForwarder-XHTTP") or "XForwarder-XHTTP"),
+            )
+            if ok_prof:
+                self.send_json({"ok": True, **prof_res})
+            else:
+                self.send_json({"ok": False, "error": err_prof}, 400)
             return
 
         else:

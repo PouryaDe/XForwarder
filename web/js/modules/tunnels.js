@@ -297,6 +297,13 @@ const PROTOCOL_META = {
         badge: "IPX · TUN · TCP",
         transport: "BH",
     },
+    xhttp_split: {
+        id: "xhttp_split",
+        nameKey: "tunnels.proto_xhttpsplit_name",
+        descKey: "tunnels.proto_xhttpsplit_desc",
+        badge: "L7 · H2 mTLS",
+        transport: "XHTTP",
+    },
 };
 
 function getNodeById(nodeId) {
@@ -540,6 +547,7 @@ function renderNodesGrid() {
                     ${getCapBadgeHtml(caps.tcp_tun, "TCP-TUN")}
                     ${getCapBadgeHtml(caps.udp_rotate, "UDP-ROTATE")}
                     ${getCapBadgeHtml(caps.backhaul, "BACKHAUL")}
+                    ${getCapBadgeHtml(caps.xhttp_split, "XHTTP-SPLIT")}
                 </div>
                 <div class="node-card-actions">
                     <button type="button" class="btn btn-secondary btn-xs" onclick="window.refreshNodeItem('${escapeHtml(node.id)}')" title="${escapeHtml(t("nodes.refresh", {}, "Refresh"))}">
@@ -614,6 +622,13 @@ function renderTunnelsGrid(tunnelEntries = getTunnelEntriesSorted()) {
                 udpTags.push("Half-Spoof");
             }
             portBadge = udpTags.join(" · ");
+        } else if (tun.protocol === "xhttp_split") {
+            const pubPort = tun.public_port || ir?.public_port || 443;
+            const rp = tun.route_path || ir?.route_path || kh?.route_path || "/xhttp";
+            const maxAge = Number(tun.max_age ?? ir?.max_age ?? 120);
+            const xTags = [`HTTPS:${pubPort}→H2:${tun.port || 9443}`, rp];
+            if (maxAge > 0) xTags.push(`Age ${maxAge}s`);
+            portBadge = xTags.join(" · ");
         } else if (tun.protocol === "backhaul") {
             const bhTags = [];
             const enc = (tun.encapsulation || ir?.encapsulation || "ipx").toLowerCase();
@@ -902,6 +917,7 @@ async function handleTestNodeConnection() {
                     ${getCapBadgeHtml(caps.tcp_tun, "TCP-TUN")}
                     ${getCapBadgeHtml(caps.udp_rotate, "UDP-ROTATE")}
                     ${getCapBadgeHtml(caps.backhaul, "BACKHAUL")}
+                    ${getCapBadgeHtml(caps.xhttp_split, "XHTTP-SPLIT")}
                 </div>
             `;
         }
@@ -1137,6 +1153,7 @@ export function selectWizardProtocol(proto) {
     const isTcp = proto === "tcp_tun";
     const isUdpRot = proto === "udp_rotate";
     const isBh = proto === "backhaul";
+    const isXhttp = proto === "xhttp_split";
     const isSpoofable = proto === "gre_fou" || proto === "ipip_fou" || isTcp || isUdpRot || isBh;
 
     document.getElementById("wizPortGroup").style.display = isEsp ? "none" : "block";
@@ -1151,6 +1168,10 @@ export function selectWizardProtocol(proto) {
     const wizBhEl = document.getElementById("wizBackhaulGroup");
     if (wizBhEl) wizBhEl.style.display = isBh ? "grid" : "none";
     syncWizardBackhaulVisibility();
+    const wizXhttpEl = document.getElementById("wizXhttpSplitGroup");
+    if (wizXhttpEl) wizXhttpEl.style.display = isXhttp ? "block" : "none";
+    const wizXhttpAdvEl = document.getElementById("wizXhttpAdvGroup");
+    if (wizXhttpAdvEl) wizXhttpAdvEl.style.display = isXhttp ? "block" : "none";
     document.getElementById("wizPskGroup").style.display = (isEsp || isTcp || isUdpRot || isBh) ? "block" : "none";
     refreshTunnelRecommendation();
 }
@@ -1224,6 +1245,19 @@ async function refreshTunnelRecommendation() {
             const rsEl = document.getElementById("wizRemoteSpoof");
             if (lsEl) lsEl.value = "";
             if (rsEl) rsEl.value = "";
+        }
+        if (wizardProto === "xhttp_split") {
+            const setX = (id, val) => {
+                const el = document.getElementById(id);
+                if (el && val !== undefined && val !== null) el.value = String(val);
+            };
+            setX("wizXhttpPublicPort", rec.public_port ?? 443);
+            setX("wizXhttpDownloadPort", rec.download_port ?? 8445);
+            setX("wizXhttpRoutePath", rec.route_path || "/xhttp");
+            setX("wizXhttpInboundTarget", rec.inbound_target || "127.0.0.1:19101");
+            setX("wizXhttpMaxAge", rec.max_age ?? 300);
+            setX("wizXhttpPrewarm", rec.prewarm === false ? "0" : "1");
+            setX("wizXhttpMaxStreams", rec.max_streams ?? 0);
         }
         const wizRsEl = document.getElementById("wizRemoteSpoof");
         if (wizRsEl) {
@@ -1303,6 +1337,21 @@ async function handleDeployTunnelSubmit(e) {
             payload.local_spoof = "";
             payload.remote_spoof = "";
         }
+    }
+    if (wizardProto === "xhttp_split") {
+        payload.public_port = parseInt(document.getElementById("wizXhttpPublicPort")?.value || "443", 10);
+        payload.upload_domain = (document.getElementById("wizXhttpUploadDomain")?.value || "").trim();
+        payload.download_domain = (document.getElementById("wizXhttpDownloadDomain")?.value || "").trim();
+        payload.download_port = parseInt(document.getElementById("wizXhttpDownloadPort")?.value || "8445", 10);
+        payload.download_tls_name = (document.getElementById("wizXhttpDownloadTlsName")?.value || "").trim();
+        payload.route_path = (document.getElementById("wizXhttpRoutePath")?.value || "/xhttp").trim();
+        payload.inbound_target = (document.getElementById("wizXhttpInboundTarget")?.value || "127.0.0.1:19101").trim();
+        payload.max_age = parseInt(document.getElementById("wizXhttpMaxAge")?.value || "300", 10);
+        payload.prewarm = (document.getElementById("wizXhttpPrewarm")?.value || "1") === "1";
+        payload.max_streams = parseInt(document.getElementById("wizXhttpMaxStreams")?.value || "0", 10);
+        payload.cert_file = (document.getElementById("wizXhttpCertFile")?.value || "").trim();
+        payload.key_file = (document.getElementById("wizXhttpKeyFile")?.value || "").trim();
+        payload.front_cidrs = (document.getElementById("wizXhttpFrontCidrs")?.value || "").trim();
     }
     if (wizardProto === "esp_direct") {
         payload.encap = document.getElementById("wizEspEncap")?.value || "no";
@@ -1518,6 +1567,7 @@ export function openRebuildTunnelModal(idx) {
     const isTcp = tun.protocol === "tcp_tun";
     const isUdpRot = tun.protocol === "udp_rotate";
     const isBh = tun.protocol === "backhaul";
+    const isXhttp = tun.protocol === "xhttp_split";
     const isSpoofable = tun.protocol === "gre_fou" || tun.protocol === "ipip_fou" || isTcp || isUdpRot || isBh;
     const rebDirEl = document.getElementById("rebDirectionGroup");
     if (rebDirEl) rebDirEl.style.display = (isEsp || isTcp || isUdpRot || isBh) ? "block" : "none";
@@ -1555,6 +1605,27 @@ export function openRebuildTunnelModal(idx) {
         const rebBhProf = document.getElementById("rebBhIpxProfile");
         if (rebBhProf) rebBhProf.value = (tun.ipx_profile || ir?.ipx_profile || "udp").toLowerCase();
         syncRebuildBackhaulVisibility();
+    }
+    const rebXhttpGroup = document.getElementById("rebXhttpSplitGroup");
+    if (rebXhttpGroup) rebXhttpGroup.style.display = isXhttp ? "block" : "none";
+    if (isXhttp) {
+        const setRX = (id, v) => {
+            const el = document.getElementById(id);
+            if (el) el.value = v !== undefined && v !== null ? String(v) : "";
+        };
+        setRX("rebXhttpUploadDomain", tun.upload_domain || ir?.upload_domain || "");
+        setRX("rebXhttpPublicPort", tun.public_port || ir?.public_port || 443);
+        setRX("rebXhttpDownloadDomain", tun.download_domain || ir?.download_domain || kh?.download_domain || "");
+        setRX("rebXhttpDownloadPort", tun.download_port || kh?.download_port || ir?.download_port || 8445);
+        setRX("rebXhttpDownloadTlsName", tun.download_tls_name || ir?.download_tls_name || kh?.download_tls_name || "");
+        setRX("rebXhttpRoutePath", tun.route_path || ir?.route_path || kh?.route_path || "/xhttp");
+        setRX("rebXhttpInboundTarget", tun.inbound_target || kh?.inbound_target || "127.0.0.1:19101");
+        setRX("rebXhttpMaxAge", tun.max_age ?? ir?.max_age ?? 300);
+        setRX("rebXhttpPrewarm", (tun.prewarm ?? ir?.prewarm ?? true) ? "1" : "0");
+        setRX("rebXhttpMaxStreams", tun.max_streams ?? ir?.max_streams ?? 0);
+        setRX("rebXhttpCertFile", tun.cert_file || ir?.cert_file || "");
+        setRX("rebXhttpKeyFile", tun.key_file || ir?.key_file || "");
+        setRX("rebXhttpFrontCidrs", tun.front_cidrs || ir?.front_cidrs || kh?.front_cidrs || "");
     }
 
     if (isEsp) {
@@ -1646,6 +1717,25 @@ async function handleRebuildTunnelSubmit(e) {
             payload.local_spoof = "";
             payload.remote_spoof = "";
         }
+    }
+    if (tun.protocol === "xhttp_split") {
+        const pp = parseInt(document.getElementById("rebXhttpPublicPort")?.value || "443", 10);
+        if (pp >= 1 && pp <= 65535) payload.public_port = pp;
+        const dp = parseInt(document.getElementById("rebXhttpDownloadPort")?.value || "8445", 10);
+        if (dp >= 1 && dp <= 65535) payload.download_port = dp;
+        payload.upload_domain = (document.getElementById("rebXhttpUploadDomain")?.value || "").trim();
+        payload.download_domain = (document.getElementById("rebXhttpDownloadDomain")?.value || "").trim();
+        payload.download_tls_name = (document.getElementById("rebXhttpDownloadTlsName")?.value || "").trim();
+        payload.route_path = (document.getElementById("rebXhttpRoutePath")?.value || "/xhttp").trim();
+        payload.inbound_target = (document.getElementById("rebXhttpInboundTarget")?.value || "127.0.0.1:19101").trim();
+        const ma = parseInt(document.getElementById("rebXhttpMaxAge")?.value || "300", 10);
+        if (Number.isFinite(ma)) payload.max_age = ma;
+        payload.prewarm = (document.getElementById("rebXhttpPrewarm")?.value || "1") === "1";
+        const ms = parseInt(document.getElementById("rebXhttpMaxStreams")?.value || "0", 10);
+        if (Number.isFinite(ms)) payload.max_streams = ms;
+        payload.cert_file = (document.getElementById("rebXhttpCertFile")?.value || "").trim();
+        payload.key_file = (document.getElementById("rebXhttpKeyFile")?.value || "").trim();
+        payload.front_cidrs = (document.getElementById("rebXhttpFrontCidrs")?.value || "").trim();
     }
     if (tun.protocol === "tcp_tun") {
         const spanVal = parseInt(document.getElementById("rebPortSpan")?.value || "1", 10);
@@ -2002,6 +2092,14 @@ function renderTunnelDetailsModalBody(tun) {
             ${renderTunnelSpecEndpointCard(t("tunnels.role_kharej", {}, "Kharej / Exit"), model.endpoints.kharej, model.protocol)}
         </div>
     `;
+    const linkBox = document.getElementById("tunnelDetailsXhttpLinkBox");
+    if (linkBox) {
+        linkBox.style.display = model.protocol === "xhttp_split" ? "block" : "none";
+        const outBox = document.getElementById("xhttpLinkOutput");
+        const errBox = document.getElementById("xhttpLinkErr");
+        if (outBox) outBox.style.display = "none";
+        if (errBox) errBox.style.display = "none";
+    }
 }
 
 /** Resolves the live tunnel entry for an open Details modal cleanly across workspace refreshes. */
@@ -2170,6 +2268,53 @@ export function initTunnelsSection() {
         if (idx < 0 || !tun) return;
         closeTunnelDetailsModal();
         openRebuildTunnelModal(idx);
+    });
+    document.getElementById("btnGenXhttpLink")?.addEventListener("click", async () => {
+        const { tun } = resolveDetailsTarget();
+        const errBox = document.getElementById("xhttpLinkErr");
+        const outBox = document.getElementById("xhttpLinkOutput");
+        if (!tun || tun.protocol !== "xhttp_split") return;
+        if (errBox) errBox.style.display = "none";
+        const uuidVal = (document.getElementById("xhttpLinkUuid")?.value || "").trim();
+        const remarkVal = (document.getElementById("xhttpLinkRemark")?.value || "XForwarder-XHTTP").trim();
+        try {
+            const res = await fetch(`${API_BASE}/tunnels/xhttp-link`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    uuid: uuidVal,
+                    remark: remarkVal,
+                    upload_domain: tun.upload_domain || tun.iran?.upload_domain || "",
+                    iran_public_ip: tun.iran?.local_real || "",
+                    public_port: tun.public_port || tun.iran?.public_port || 443,
+                    download_domain: tun.download_domain || tun.iran?.download_domain || tun.kharej?.download_domain || "",
+                    download_port: tun.download_port || tun.kharej?.download_port || tun.iran?.download_port || 8445,
+                    kharej_public_ip: tun.kharej?.local_real || tun.iran?.remote_real || "",
+                    download_tls_name: tun.download_tls_name || tun.iran?.download_tls_name || tun.kharej?.download_tls_name || "",
+                    route_path: tun.route_path || tun.iran?.route_path || tun.kharej?.route_path || "/xhttp",
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) throw new Error(data.error || "Failed to generate link");
+            const uriEl = document.getElementById("xhttpLinkUri");
+            const jsonEl = document.getElementById("xhttpLinkJson");
+            if (uriEl) uriEl.value = data.uri || "";
+            if (jsonEl) jsonEl.value = JSON.stringify(data.json_profile || {}, null, 2);
+            if (outBox) outBox.style.display = "block";
+        } catch (err) {
+            if (errBox) {
+                errBox.textContent = err.message || "Failed to generate link";
+                errBox.style.display = "block";
+            }
+        }
+    });
+    document.getElementById("btnCopyXhttpUri")?.addEventListener("click", () => {
+        const val = document.getElementById("xhttpLinkUri")?.value || "";
+        if (val) copyJsonToClipboard(val, t("tunnels.xhttp_uri_copied", {}, "VLESS URI copied!"));
+    });
+    document.getElementById("btnCopyXhttpJson")?.addEventListener("click", () => {
+        const val = document.getElementById("xhttpLinkJson")?.value || "";
+        if (val) copyJsonToClipboard(val, t("tunnels.xhttp_json_copied", {}, "Xray JSON profile copied!"));
     });
 
     onLanguageChanged(() => {
