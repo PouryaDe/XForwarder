@@ -4281,7 +4281,8 @@ class TestXhttpSplitRelay(unittest.TestCase):
             with open(os.path.join(env_dir, "xhttp-1.env"), "w", encoding="utf-8") as ef:
                 ef.write("ROLE=iran\nMODE=upload\nIFNAME=xhttp1\nPORT=9443\nPUBLIC_PORT=2087\nDOWNLOAD_PORT=8445\nSTATUS_PORT=19181\n")
 
-            # Verify peer_download_bytes from Kharej mTLS telemetry merges cleanly on Iran Overview
+            # Verify local XHTTP relay telemetry stays strictly scoped to this server
+            # (never mixing Kharej peer_download_bytes into Iran's local download_bytes or TrafficCollector).
             relays = system_info.discover_local_xhttp_relays(
                 env_dir=env_dir,
                 status_fetcher=lambda _p: {
@@ -4291,11 +4292,16 @@ class TestXhttpSplitRelay(unittest.TestCase):
                 svc_checker=lambda _s: "active",
             )
             self.assertEqual(len(relays), 1)
-            self.assertEqual(relays[0]["upload_bytes"], 51000)
-            self.assertEqual(relays[0]["download_bytes"], 950000)
+            self.assertEqual(relays[0]["upload_bytes"], 50000)
+            self.assertEqual(relays[0]["download_bytes"], 1200)
+            self.assertEqual(relays[0]["local_upload_bytes"], 50000)
             self.assertEqual(relays[0]["local_download_bytes"], 1200)
             self.assertEqual(relays[0]["peer_download_bytes"], 950000)
-            self.assertEqual(relays[0]["active_streams"], 3)
+            self.assertEqual(relays[0]["active_streams"], 1)
+
+            with patch("core.system_info.discover_local_xhttp_relays", return_value=relays):
+                local_xhttp_stats = traffic.read_xhttp_tunnel_stats(env_dir=env_dir)
+            self.assertEqual(local_xhttp_stats, {"xhttp1": {"rx_bytes": 50000, "tx_bytes": 1200}})
 
             db_path = os.path.join(tmpdir, "metrics.db")
             col = traffic.TrafficCollector(db_path=db_path)

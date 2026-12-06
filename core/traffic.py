@@ -208,9 +208,15 @@ def read_xhttp_tunnel_stats(env_dir: str = "/etc/xhttp-split") -> Dict[str, Dict
         ifname = str(rel.get("ifname") or "").strip()
         if not ifname:
             continue
+        rx_val = rel.get("local_upload_bytes")
+        if rx_val is None:
+            rx_val = rel.get("upload_bytes")
+        tx_val = rel.get("local_download_bytes")
+        if tx_val is None:
+            tx_val = rel.get("download_bytes")
         stats[ifname] = {
-            "rx_bytes": max(0, int(rel.get("upload_bytes") or 0)),
-            "tx_bytes": max(0, int(rel.get("download_bytes") or 0)),
+            "rx_bytes": max(0, int(rx_val or 0)),
+            "tx_bytes": max(0, int(tx_val or 0)),
         }
     return stats
 

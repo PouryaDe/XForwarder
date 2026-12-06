@@ -908,13 +908,10 @@ def discover_local_xhttp_relays(
         local_dl_bytes = _safe_int(live.get("download_bytes"), 0)
         peer_up_bytes = _safe_int(live.get("peer_upload_bytes"), 0)
         peer_dl_bytes = _safe_int(live.get("peer_download_bytes"), 0)
-        up_bytes = max(local_up_bytes, peer_up_bytes)
-        dl_bytes = max(local_dl_bytes, peer_dl_bytes)
-        act_streams = max(_safe_int(live.get("active_streams"), 0), _safe_int(live.get("peer_active_streams"), 0))
-        cached_pair = cached_by_id.get(tid) or {}
-        if cached_pair:
-            up_bytes = max(up_bytes, _safe_int(cached_pair.get("upload_bytes"), 0))
-            dl_bytes = max(dl_bytes, _safe_int(cached_pair.get("download_bytes"), 0))
+        # Keep local server telemetry strictly scoped to this host's own traffic.
+        up_bytes = local_up_bytes
+        dl_bytes = local_dl_bytes
+        act_streams = _safe_int(live.get("active_streams"), 0)
 
         rate_key = f"xhttp:{tid}"
         rx_rate = 0.0
