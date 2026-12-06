@@ -362,7 +362,7 @@ html:not(.pre-auth) .modal-backdrop {
 
 .login-card {
     position: relative;
-    background: linear-gradient(to bottom, color-mix(in srgb, var(--raise-2) 60%, var(--raise)), var(--raise) 160px);
+    background: var(--card-surface);
     backdrop-filter: blur(20px);
     -webkit-backdrop-filter: blur(20px);
     border: 1px solid var(--line-strong);

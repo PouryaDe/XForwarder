@@ -314,7 +314,7 @@
 .telemetry-card,
 .tunnel-card {
     position: relative;
-    background: linear-gradient(to bottom, color-mix(in srgb, var(--raise-2) 55%, var(--raise)), var(--raise) 160px);
+    background: var(--card-surface);
     border: 1px solid var(--line);
     border-radius: var(--r-lg);
     box-shadow: var(--card-shadow);
@@ -1014,6 +1014,7 @@
     flex-direction: column;
     gap: 11px;
     min-width: 0;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--raise-2) 94%, var(--raise)), color-mix(in srgb, var(--raise-2) 68%, var(--raise)) 180px);
     border-radius: 15px;
     padding: 13px 15px;
 }
@@ -1105,7 +1106,7 @@
     font-weight: 700;
     padding: 2px 7px;
     border-radius: 6px;
-    background: var(--raise-2);
+    background: var(--raise-3);
     color: var(--text-secondary);
     border: 1px solid var(--line);
     line-height: 1.2;
@@ -1234,7 +1235,7 @@
     gap: 10px;
     padding: 8px 12px 11px;
     border-radius: 12px;
-    background: color-mix(in srgb, var(--raise-2) 72%, transparent);
+    background: color-mix(in srgb, var(--raise-3) 56%, var(--raise-2));
     border: 1px solid var(--line);
     min-width: 0;
 }
@@ -1630,7 +1631,7 @@
     font-size: 0.68rem;
     color: var(--text-muted);
     font-family: var(--font-mono);
-    background: var(--raise-2);
+    background: var(--raise-3);
     border: 1px solid var(--line);
     padding: 2px 6px;
     border-radius: 6px;
@@ -5409,7 +5410,7 @@
 }
 
 .metrics-kpi-card {
-    background: rgba(255, 255, 255, 0.03);
+    background: color-mix(in srgb, var(--raise-2) 82%, transparent);
     border: 1px solid var(--border-color);
     border-radius: var(--radius-md);
     padding: 12px 14px;
@@ -8126,7 +8127,7 @@
 }
 
 .node-card {
-    background: linear-gradient(to bottom, color-mix(in srgb, var(--raise-2) 55%, var(--raise)), var(--raise) 160px);
+    background: var(--card-surface);
     border: 1px solid var(--line);
     border-radius: var(--r-lg);
     padding: 22px;
@@ -8339,7 +8340,7 @@
 }
 
 .tunnel-pair-card {
-    background: linear-gradient(to bottom, color-mix(in srgb, var(--raise-2) 55%, var(--raise)), var(--raise) 160px);
+    background: var(--card-surface);
     border: 1px solid var(--line);
     border-radius: var(--r-lg);
     padding: 22px;

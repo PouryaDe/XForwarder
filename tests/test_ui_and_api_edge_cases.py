@@ -877,6 +877,7 @@ class TestUIAndAPIEdgeCases(unittest.TestCase):
         # 1. Dark theme tokens in :root, [data-theme="dark"] (Purple-Indigo Theme)
         self.assertIn("--ground: #07070b;", css)
         self.assertIn("--raise: #0b0b14;", css)
+        self.assertIn("--card-surface:", css)
         self.assertIn("--accent: #8b74ff;", css)
         self.assertIn("--bad: #ff6b57;", css)
 
@@ -2288,10 +2289,10 @@ stream {
             sh_code = f.read()
 
         # 1. Version alignment across stack
-        self.assertIn('APP_VERSION = "1.20.10"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.20.10"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.20.10</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.20.10</span>', html)
+        self.assertIn('APP_VERSION = "1.20.11"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.20.11"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.20.11</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.20.11</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
 

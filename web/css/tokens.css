@@ -16,16 +16,16 @@
     /* Core Surface Hierarchy */
     --ground: #07070b;
     --raise: #0b0b14;
-    --raise-2: #14141d;
-    --raise-3: #1b1b28;
-    --glass: rgba(11, 11, 20, 0.78);
+    --raise-2: #181828;
+    --raise-3: #222238;
+    --glass: rgba(18, 18, 32, 0.88);
     --scrim: rgba(4, 4, 9, 0.76);
-    --edge: rgba(255, 255, 255, 0.07);
+    --edge: rgba(215, 205, 255, 0.08);
     --unlit: #19182b;
 
     /* Borders & Hairlines */
-    --line: rgba(185, 168, 255, 0.11);
-    --line-strong: rgba(185, 168, 255, 0.22);
+    --line: rgba(185, 168, 255, 0.14);
+    --line-strong: rgba(185, 168, 255, 0.26);
     --border-color: var(--line);
     --border-strong: var(--line-strong);
     --border-active: rgba(139, 116, 255, 0.55);
@@ -34,8 +34,9 @@
     --bg-base: var(--ground);
     --bg-surface: var(--raise);
     --bg-surface-2: var(--raise-2);
-    --bg-card: rgba(11, 11, 20, 0.80);
-    --bg-card-hover: rgba(20, 20, 29, 0.94);
+    --bg-card: rgba(19, 19, 34, 0.90);
+    --bg-card-hover: rgba(27, 27, 46, 0.96);
+    --card-surface: linear-gradient(180deg, #161626 0%, #10101c 100%);
 
     /* Ink & Typography */
     --ink: #e6e6f2;
@@ -139,6 +140,7 @@
     --bg-surface-2: var(--raise-2);
     --bg-card: rgba(251, 251, 253, 0.90);
     --bg-card-hover: rgba(255, 255, 255, 0.97);
+    --card-surface: linear-gradient(to bottom, color-mix(in srgb, var(--raise-2) 55%, var(--raise)), var(--raise) 160px);
 
     --ink: #110f24;
     --ink-2: #4a4766;
