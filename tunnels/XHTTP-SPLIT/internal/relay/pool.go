@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -43,6 +44,12 @@ type BackhaulPool struct {
 	prewarms     *uint64
 	rotations    *uint64
 	dialer       *net.Dialer
+	onPeerStats  func(active int64, upBytes, dlBytes uint64, ok bool)
+}
+
+// SetPeerStatsCallback registers a handler updated periodically from the exit mTLS /_xfwd_stats endpoint.
+func (p *BackhaulPool) SetPeerStatsCallback(cb func(active int64, upBytes, dlBytes uint64, ok bool)) {
+	p.onPeerStats = cb
 }
 
 // NewBackhaulPool builds a pool of independent mTLS HTTP/2 lanes targeting backhaulAddr.
@@ -260,61 +267,42 @@ func (p *BackhaulPool) bestHealthyEwma() float64 {
 	return best
 }
 
+func (p *BackhaulPool) pollPeerStats(ctx context.Context) {
+	if p.onPeerStats == nil {
+		return
+	}
+	entry := p.selectLane()
+	entry.mu.RLock()
+	tr := entry.transport
+	entry.mu.RUnlock()
+	if tr == nil {
+		return
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://"+p.backhaulAddr+"/_xfwd_stats", nil)
+	if err != nil {
+		return
+	}
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return
+	}
+	var snap StatusSnapshot
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16*1024)).Decode(&snap); err != nil {
+		return
+	}
+	p.onPeerStats(snap.ActiveStreams, snap.UploadBytes, snap.DownloadBytes, true)
+}
+
 // StartWarmers warms lanes sequentially (if prewarm enabled) and runs staggered 30s health maintenance.
 func (p *BackhaulPool) StartWarmers(ctx context.Context) {
 	if p.prewarm {
-		// 5s kernel TCP_INFO watchdog: rotates lanes showing DPI-induced egress packet loss.
-	go func() {
-		tcpiTicker := time.NewTicker(5 * time.Second)
-		defer tcpiTicker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tcpiTicker.C:
-				for _, lane := range p.lanes {
-					lane.mu.RLock()
-					c := lane.conn
-					prevRetrans := lane.lastRetrans
-					prevSegs := lane.lastSegsOut
-					alreadyThrottled := lane.throttled
-					lane.mu.RUnlock()
-
-					if c == nil || alreadyThrottled {
-						continue
-					}
-					_, _, totRetrans, segsOut, ok := readTCPInfo(c)
-					if !ok {
-						continue
-					}
-					lane.mu.Lock()
-					if lane.conn == c {
-						var retransDelta, segsDelta uint32
-						if totRetrans >= prevRetrans {
-							retransDelta = totRetrans - prevRetrans
-						}
-						if segsOut >= prevSegs {
-							segsDelta = segsOut - prevSegs
-						}
-						lane.lastRetrans = totRetrans
-						lane.lastSegsOut = segsOut
-						throttledNow := (retransDelta >= 4 && segsDelta >= 10 && float64(retransDelta)/float64(segsDelta) >= 0.03) || retransDelta >= 10
-						if throttledNow {
-							lane.throttled = true
-						}
-						lane.mu.Unlock()
-						if throttledNow {
-							go p.rotateLane(ctx, lane)
-						}
-					} else {
-						lane.mu.Unlock()
-					}
-				}
-			}
-		}
-	}()
-
-	go func() {
+		go func() {
 			for i, lane := range p.lanes {
 				if ctx.Err() != nil {
 					return
@@ -329,6 +317,23 @@ func (p *BackhaulPool) StartWarmers(ctx context.Context) {
 						return
 					case <-time.After(150 * time.Millisecond):
 					}
+				}
+			}
+			p.pollPeerStats(ctx)
+		}()
+	}
+
+	if p.onPeerStats != nil {
+		// Sync Kharej direct download_bytes every 10s over the already-open warm H2 lane.
+		go func() {
+			stTicker := time.NewTicker(10 * time.Second)
+			defer stTicker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-stTicker.C:
+					p.pollPeerStats(ctx)
 				}
 			}
 		}()

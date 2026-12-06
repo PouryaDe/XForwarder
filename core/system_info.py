@@ -904,8 +904,9 @@ def discover_local_xhttp_relays(
         st_state = svc_fn(svc_name)
         live = fetcher(status_p) if status_p > 0 else {}
 
-        up_bytes = _safe_int(live.get("upload_bytes"), 0)
-        dl_bytes = _safe_int(live.get("download_bytes"), 0)
+        up_bytes = max(_safe_int(live.get("upload_bytes"), 0), _safe_int(live.get("peer_upload_bytes"), 0))
+        dl_bytes = max(_safe_int(live.get("download_bytes"), 0), _safe_int(live.get("peer_download_bytes"), 0))
+        act_streams = max(_safe_int(live.get("active_streams"), 0), _safe_int(live.get("peer_active_streams"), 0))
         cached_pair = cached_by_id.get(tid) or {}
         if cached_pair:
             up_bytes = max(up_bytes, _safe_int(cached_pair.get("upload_bytes"), 0))
@@ -940,7 +941,7 @@ def discover_local_xhttp_relays(
             "remote_real": v.get("REMOTE_REAL", ""),
             "upload_domain": v.get("UPLOAD_DOMAIN", ""),
             "download_domain": v.get("DOWNLOAD_DOMAIN", ""),
-            "active_streams": _safe_int(live.get("active_streams"), 0),
+            "active_streams": act_streams,
             "accepted_streams": _safe_int(live.get("accepted_streams"), 0),
             "upstream_errors": _safe_int(live.get("upstream_errors"), 0),
             "backhaul_rotations": _safe_int(live.get("backhaul_rotations"), 0),

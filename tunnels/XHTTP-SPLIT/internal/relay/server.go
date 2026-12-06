@@ -29,6 +29,10 @@ type Stats struct {
 	UpstreamErrors    uint64
 	UploadBytes       uint64
 	DownloadBytes     uint64
+	PeerActiveStreams int64
+	PeerUploadBytes   uint64
+	PeerDownloadBytes uint64
+	PeerOK            uint32
 	BackhaulRotations uint64
 	BackhaulPrewarms  uint64
 	StartUnix         int64
@@ -44,6 +48,10 @@ type StatusSnapshot struct {
 	UpstreamErrors    uint64 `json:"upstream_errors"`
 	UploadBytes       uint64 `json:"upload_bytes"`
 	DownloadBytes     uint64 `json:"download_bytes"`
+	PeerActiveStreams int64  `json:"peer_active_streams,omitempty"`
+	PeerUploadBytes   uint64 `json:"peer_upload_bytes,omitempty"`
+	PeerDownloadBytes uint64 `json:"peer_download_bytes,omitempty"`
+	PeerOK            bool   `json:"peer_ok,omitempty"`
 	BackhaulRotations uint64 `json:"backhaul_rotations"`
 	BackhaulPrewarms  uint64 `json:"backhaul_prewarms"`
 	UptimeSeconds     int64  `json:"uptime_seconds"`
@@ -127,6 +135,27 @@ func newStreamingProxy(target *url.URL, tr http.RoundTripper, stats *Stats) *htt
 	}
 }
 
+func buildSnapshot(stats *Stats, role string, maxStreams int) StatusSnapshot {
+	return StatusSnapshot{
+		OK:                true,
+		Role:              role,
+		ActiveStreams:     atomic.LoadInt64(&stats.ActiveStreams),
+		AcceptedStreams:   atomic.LoadUint64(&stats.AcceptedStreams),
+		BusyRejections:    atomic.LoadUint64(&stats.BusyRejections),
+		UpstreamErrors:    atomic.LoadUint64(&stats.UpstreamErrors),
+		UploadBytes:       atomic.LoadUint64(&stats.UploadBytes),
+		DownloadBytes:     atomic.LoadUint64(&stats.DownloadBytes),
+		PeerActiveStreams: atomic.LoadInt64(&stats.PeerActiveStreams),
+		PeerUploadBytes:   atomic.LoadUint64(&stats.PeerUploadBytes),
+		PeerDownloadBytes: atomic.LoadUint64(&stats.PeerDownloadBytes),
+		PeerOK:            atomic.LoadUint32(&stats.PeerOK) != 0,
+		BackhaulRotations: atomic.LoadUint64(&stats.BackhaulRotations),
+		BackhaulPrewarms:  atomic.LoadUint64(&stats.BackhaulPrewarms),
+		UptimeSeconds:     time.Now().Unix() - stats.StartUnix,
+		MaxStreams:        maxStreams,
+	}
+}
+
 func startStatusServer(ctx context.Context, addr string, role string, maxStreams int, stats *Stats) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -134,20 +163,7 @@ func startStatusServer(ctx context.Context, addr string, role string, maxStreams
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/status", func(w http.ResponseWriter, _ *http.Request) {
-		snap := StatusSnapshot{
-			OK:                true,
-			Role:              role,
-			ActiveStreams:     atomic.LoadInt64(&stats.ActiveStreams),
-			AcceptedStreams:   atomic.LoadUint64(&stats.AcceptedStreams),
-			BusyRejections:    atomic.LoadUint64(&stats.BusyRejections),
-			UpstreamErrors:    atomic.LoadUint64(&stats.UpstreamErrors),
-			UploadBytes:       atomic.LoadUint64(&stats.UploadBytes),
-			DownloadBytes:     atomic.LoadUint64(&stats.DownloadBytes),
-			BackhaulRotations: atomic.LoadUint64(&stats.BackhaulRotations),
-			BackhaulPrewarms:  atomic.LoadUint64(&stats.BackhaulPrewarms),
-			UptimeSeconds:     time.Now().Unix() - stats.StartUnix,
-			MaxStreams:        maxStreams,
-		}
+		snap := buildSnapshot(stats, role, maxStreams)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(snap)
@@ -220,6 +236,14 @@ func Run(ctx context.Context, cfg config.Config) error {
 			return fmt.Errorf("init backhaul pool: %w", err)
 		}
 		defer pool.Close()
+		pool.SetPeerStatsCallback(func(active int64, upBytes, dlBytes uint64, ok bool) {
+			atomic.StoreInt64(&stats.PeerActiveStreams, active)
+			atomic.StoreUint64(&stats.PeerUploadBytes, upBytes)
+			atomic.StoreUint64(&stats.PeerDownloadBytes, dlBytes)
+			if ok {
+				atomic.StoreUint32(&stats.PeerOK, 1)
+			}
+		})
 		pool.StartWarmers(ctx)
 
 		backhaulURL := &url.URL{Scheme: "https", Host: cfg.BackhaulAddr}
@@ -314,6 +338,14 @@ func Run(ctx context.Context, cfg config.Config) error {
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/_xfwd_health" {
 				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			// Internal mTLS-only telemetry endpoint (never exposed on public DownloadListenAddr).
+			if r.URL.Path == "/_xfwd_stats" {
+				snap := buildSnapshot(stats, cfg.Role, cfg.MaxStreams)
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				_ = json.NewEncoder(w).Encode(snap)
 				return
 			}
 			routeHandler.ServeHTTP(w, r)

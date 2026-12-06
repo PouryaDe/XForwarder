@@ -173,6 +173,8 @@ def classify_tunnel_type(iface_name: str) -> str:
         return "vxlan"
     elif name.startswith("esp") or name.startswith("xfrm"):
         return "ipsec_esp"
+    elif name.startswith("xhttp"):
+        return "xhttp_split"
     return "tunnel_other"
 
 
@@ -184,10 +186,33 @@ TUNNEL_TYPE_LABELS: Dict[str, str] = {
     "wireguard": "WireGuard / AWG (awg*)",
     "faketcp": "FakeTCP Tunnel (ftcp*)",
     "ipsec_esp": "IPsec ESP / XFRM Tunnel",
+    "xhttp_split": "XHTTP Split-Upload (xhttp*)",
     "6to4": "6to4 IPv6 Tunnel (sit*)",
     "vxlan": "VXLAN Overlay (vxlan*)",
     "tunnel_other": "Other Tunnel Interfaces"
 }
+
+
+def read_xhttp_tunnel_stats(env_dir: str = "/etc/xhttp-split") -> Dict[str, Dict[str, int]]:
+    """
+    Samples cumulative upload/download byte counters for L7 XHTTP-SPLIT relays.
+    Maps client upload to rx_bytes (Inbound) and client download to tx_bytes (Outbound).
+    """
+    try:
+        from core.system_info import discover_local_xhttp_relays
+        relays = discover_local_xhttp_relays(env_dir=env_dir)
+    except Exception:
+        return {}
+    stats: Dict[str, Dict[str, int]] = {}
+    for rel in relays:
+        ifname = str(rel.get("ifname") or "").strip()
+        if not ifname:
+            continue
+        stats[ifname] = {
+            "rx_bytes": max(0, int(rel.get("upload_bytes") or 0)),
+            "tx_bytes": max(0, int(rel.get("download_bytes") or 0)),
+        }
+    return stats
 
 
 def parse_haproxy_backend_csv(csv_text: str) -> Dict[int, Dict[str, Any]]:
@@ -428,11 +453,12 @@ class TrafficCollector:
         tunnel_ifaces: Optional[List[str]] = None,
         haproxy_sock: str = "/run/haproxy/admin.sock",
         port_range_map: Optional[Dict[int, int]] = None,
-        port_method_map: Optional[Dict[int, str]] = None
+        port_method_map: Optional[Dict[int, str]] = None,
+        xhttp_stats: Optional[Dict[str, Dict[str, int]]] = None
     ) -> Dict[str, Any]:
         """
         Executes one collection cycle:
-        1. Reads current raw counters from HAProxy, NFTables, and /proc/net/dev.
+        1. Reads current raw counters from HAProxy, NFTables, /proc/net/dev, and L7 XHTTP relays.
         2. Calculates delta bytes for each entity source since the previous cycle.
         3. Upserts deltas into SQLite traffic_hourly table.
         Returns a summary dictionary of recorded deltas.
@@ -444,6 +470,7 @@ class TrafficCollector:
         raw_haproxy = read_haproxy_port_stats(haproxy_sock)
         raw_nft = read_nftables_port_stats()
         raw_net_dev = read_proc_net_dev()
+        raw_xhttp = xhttp_stats if xhttp_stats is not None else read_xhttp_tunnel_stats()
 
         deltas: Dict[Tuple[str, str], Dict[str, int]] = {}
 
@@ -529,6 +556,25 @@ class TrafficCollector:
                 _record_delta("tunnel", iface, rx_delta, tx_delta)
                 ttype = classify_tunnel_type(iface)
                 _record_delta("tunnel_type", ttype, rx_delta, tx_delta)
+
+            # 4. Process L7 XHTTP-SPLIT relays (upload -> rx_bytes, download -> tx_bytes)
+            for iface, stats in (raw_xhttp or {}).items():
+                if tunnel_ifaces is not None and iface not in tunnel_ifaces:
+                    continue
+                key = f"tunnel:{iface}"
+                prev = self._last_counters.get(key)
+                rx_val = int(stats.get("rx_bytes") or 0)
+                tx_val = int(stats.get("tx_bytes") or 0)
+                rx_delta = rx_val - prev["rx_bytes"] if prev and rx_val >= prev["rx_bytes"] else rx_val
+                tx_delta = tx_val - prev["tx_bytes"] if prev and tx_val >= prev["tx_bytes"] else tx_val
+
+                if prev is None:
+                    rx_delta = 0
+                    tx_delta = 0
+
+                self._last_counters[key] = {"rx_bytes": rx_val, "tx_bytes": tx_val}
+                _record_delta("tunnel", iface, rx_delta, tx_delta)
+                _record_delta("tunnel_type", "xhttp_split", rx_delta, tx_delta)
 
             self._last_collect_time = now
             self._collect_seq += 1

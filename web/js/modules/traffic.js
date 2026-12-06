@@ -75,16 +75,23 @@ export function populateTrafficEntitySelect(selectedType, selectedId) {
             <option value="tunnel_type:ipip">IPIP Tunnels (ipip*)</option>
             <option value="tunnel_type:wireguard">WireGuard / AWG (awg*)</option>
             <option value="tunnel_type:ipsec_esp">IPsec ESP / XFRM (esp*)</option>
+            <option value="tunnel_type:xhttp_split">XHTTP Split-Upload (xhttp*)</option>
         `;
     }
 
     if (tunnelOptgroup) {
-        const tunnels = (lastRuntime && lastRuntime.tunnel_interfaces) || (lastTrafficData && lastTrafficData.tunnels ? Object.keys(lastTrafficData.tunnels).map(name => ({ name })) : []);
-        const tunnelNames = Array.from(new Set(tunnels.map(t => (typeof t === 'string' ? t : t.name)).filter(Boolean)));
+        const netTunnels = (lastRuntime && lastRuntime.tunnel_interfaces) || [];
+        const xhttpRelays = (lastRuntime && lastRuntime.xhttp_relays) || [];
+        const dbTunnels = (lastTrafficData && lastTrafficData.tunnels) ? Object.keys(lastTrafficData.tunnels) : [];
+        const tunnelNames = Array.from(new Set([
+            ...netTunnels.map(t => (typeof t === 'string' ? t : t.name)),
+            ...xhttpRelays.map(r => r && r.ifname),
+            ...dbTunnels,
+        ].filter(Boolean)));
         if (tunnelNames.length > 0) {
             tunnelOptgroup.innerHTML = tunnelNames
                 .sort(compareNatural)
-                .map(name => `<option value="tunnel:${escapeHtml(name)}">Tunnel Interface: ${escapeHtml(name)}</option>`)
+                .map(name => `<option value="tunnel:${escapeHtml(name)}">${String(name).startsWith("xhttp") ? "XHTTP Split Relay" : "Tunnel Interface"}: ${escapeHtml(name)}</option>`)
                 .join("");
         } else {
             tunnelOptgroup.innerHTML = `<option disabled>No active tunnel devices</option>`;

@@ -1222,6 +1222,9 @@ export function renderNetworkTopology(network) {
                                 </span>
                             </div>
                             <div class="tunnel-footer-actions">
+                                <button type="button" class="btn-tunnel-traffic" onclick="openTrafficModal('tunnel', decodeURIComponent('${encodeURIComponent(rel.ifname || `xhttp${tid}`).replace(/'/g, "%27")}'))" title="${escapeHtml(t("overview.tunnel_stats", {}, "Stats"))}">
+                                    <span>${escapeHtml(t("overview.tunnel_stats", {}, "Stats"))}</span>
+                                </button>
                                 <button type="button" class="btn-tunnel-traffic" onclick="window.openXhttpDetailsById && window.openXhttpDetailsById(${tid})" title="${escapeHtml(t("overview.xhttp_specs", {}, "Specs / Link"))}">
                                     <span>${escapeHtml(t("overview.xhttp_specs", {}, "Specs / Link"))}</span>
                                 </button>

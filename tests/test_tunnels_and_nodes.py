@@ -4270,6 +4270,58 @@ class TestXhttpSplitRelay(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_xhttp_traffic_sqlite_rollup_and_summary(self):
+        from core import system_info, traffic
+        self.assertEqual(traffic.classify_tunnel_type("xhttp1"), "xhttp_split")
+        self.assertIn("xhttp_split", traffic.TUNNEL_TYPE_LABELS)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env_dir = os.path.join(tmpdir, "xhttp")
+            os.makedirs(env_dir, exist_ok=True)
+            with open(os.path.join(env_dir, "xhttp-1.env"), "w", encoding="utf-8") as ef:
+                ef.write("ROLE=iran\nMODE=upload\nIFNAME=xhttp1\nPORT=9443\nPUBLIC_PORT=2087\nDOWNLOAD_PORT=8445\nSTATUS_PORT=19181\n")
+
+            # Verify peer_download_bytes from Kharej mTLS telemetry merges cleanly on Iran Overview
+            relays = system_info.discover_local_xhttp_relays(
+                env_dir=env_dir,
+                status_fetcher=lambda _p: {
+                    "ok": True, "active_streams": 1, "upload_bytes": 50000, "download_bytes": 1200,
+                    "peer_active_streams": 3, "peer_upload_bytes": 51000, "peer_download_bytes": 950000, "peer_ok": True,
+                },
+                svc_checker=lambda _s: "active",
+            )
+            self.assertEqual(len(relays), 1)
+            self.assertEqual(relays[0]["upload_bytes"], 51000)
+            self.assertEqual(relays[0]["download_bytes"], 950000)
+            self.assertEqual(relays[0]["active_streams"], 3)
+
+            db_path = os.path.join(tmpdir, "metrics.db")
+            col = traffic.TrafficCollector(db_path=db_path)
+            with patch("core.traffic.read_haproxy_port_stats", return_value={}), \
+                 patch("core.traffic.read_nftables_port_stats", return_value={}), \
+                 patch("core.traffic.read_proc_net_dev", return_value={}):
+                # Cycle 1: baseline
+                c1 = col.collect_cycle(ports=[], xhttp_stats={"xhttp1": {"rx_bytes": 1000, "tx_bytes": 2000}})
+                self.assertEqual(c1["entities_updated"], 0)
+                # Cycle 2: real upload + download deltas persisted to SQLite
+                c2 = col.collect_cycle(ports=[], xhttp_stats={"xhttp1": {"rx_bytes": 16000, "tx_bytes": 502000}})
+                self.assertEqual(c2["deltas"]["tunnel:xhttp1"], {"rx": 15000, "tx": 500000})
+
+            summary = traffic.get_traffic_summary(period="24h", db_path=db_path)
+            self.assertIn("xhttp1", summary["tunnels"])
+            self.assertEqual(summary["tunnels"]["xhttp1"]["rx_bytes"], 15000)
+            self.assertEqual(summary["tunnels"]["xhttp1"]["tx_bytes"], 500000)
+            self.assertTrue(any(it["key"] == "tunnel_type:xhttp_split" for it in summary.get("type_breakdown", [])))
+
+            # Verify entity-specific query and reset counter work cleanly
+            t_sum = traffic.get_traffic_summary(period="24h", entity_type="tunnel", entity_id="xhttp1", db_path=db_path)
+            self.assertEqual(t_sum["total_rx"], 15000)
+            self.assertEqual(t_sum["total_tx"], 500000)
+            res_rst = traffic.reset_traffic_counter("tunnel", "xhttp1", db_path=db_path)
+            self.assertTrue(res_rst.get("success", True))
+            t_sum_after = traffic.get_traffic_summary(period="24h", entity_type="tunnel", entity_id="xhttp1", db_path=db_path)
+            self.assertEqual(t_sum_after["cycle_bytes"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
