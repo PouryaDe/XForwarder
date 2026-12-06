@@ -101,13 +101,15 @@ export function renderSystemStats(sys) {
     if (sys.ram_total_mb > 0) {
         const used = Number(sys.ram_used_mb) || 0;
         const total = Number(sys.ram_total_mb) || 0;
+        const usedGb = used < 1024 ? (used / 1024).toFixed(2) : (used / 1024).toFixed(1);
+        const totalGb = (total / 1024).toFixed(1);
         const pct = Number(sys.ram_percent) || 0;
         if (ramText) ramText.innerHTML = `<span class="ram-full">RAM: ${pct}%</span><span class="ram-short">${pct}%</span>`;
-        if (ramPill) ramPill.title = `Memory Usage: ${used} MB / ${total} MB (${pct}%)`;
+        if (ramPill) ramPill.title = `Memory Usage: ${usedGb} GB / ${totalGb} GB (${pct}%)`;
 
         const ovRamText = document.getElementById("ovRamText");
         const ovRamBar = document.getElementById("ovRamBar");
-        if (ovRamText) ovRamText.innerText = `${used} / ${total} MB (${pct}%)`;
+        if (ovRamText) ovRamText.innerText = `${usedGb} / ${totalGb} GB (${pct}%)`;
         if (ovRamBar) {
             ovRamBar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
             if (pct > 85) {

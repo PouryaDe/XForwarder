@@ -6189,6 +6189,33 @@ input:-webkit-autofill:active {
     padding: 22px;
     isolation: isolate;
     contain: layout style;
+    overflow: hidden;
+}
+
+.overview-card > * {
+    position: relative;
+    z-index: 1;
+}
+
+.overview-card::before {
+    display: none;
+}
+
+.overview-card::after {
+    inset: auto;
+    top: 0;
+    left: 0;
+    width: 440px;
+    height: 440px;
+    border-radius: 50%;
+    background: radial-gradient(circle, var(--accent-wash), transparent 70%);
+    transform: translate3d(calc(var(--mx, -500px) - 220px), calc(var(--my, -500px) - 220px), 0);
+    will-change: transform, opacity;
+    z-index: 0;
+}
+
+.overview-card:hover {
+    border-color: var(--line-strong);
 }
 
 .overview-card-header {
@@ -7365,7 +7392,7 @@ input:-webkit-autofill:active {
 }
 
 .metrics-kpi-card {
-    background: color-mix(in srgb, var(--raise-2) 82%, transparent);
+    background: var(--raise-2);
     border: 1px solid var(--border-color);
     border-radius: var(--radius-md);
     padding: 12px 14px;
