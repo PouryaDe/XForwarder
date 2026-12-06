@@ -14,6 +14,7 @@ const SPOTLIGHT_SELECTOR = [
     ".main-panel",
     ".login-card",
     ".tunnel-card",
+    ".metrics-kpi-card",
     ".switch-log-card"
 ].join(", ");
 

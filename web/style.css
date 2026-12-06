@@ -2252,7 +2252,8 @@ input:-webkit-autofill:active {
 .rule-card,
 .overview-card,
 .telemetry-card,
-.tunnel-card {
+.tunnel-card,
+.metrics-kpi-card {
     position: relative;
     background: var(--card-surface);
     border: 1px solid var(--line);
@@ -2261,8 +2262,8 @@ input:-webkit-autofill:active {
     transition: border-color var(--fast) var(--ease), box-shadow var(--med) var(--ease), transform var(--med) var(--ease);
 }
 
-:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card)::before,
-:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card)::after {
+:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card, .metrics-kpi-card)::before,
+:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card, .metrics-kpi-card)::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -2274,7 +2275,7 @@ input:-webkit-autofill:active {
     transition: opacity 0.38s var(--ease);
 }
 
-:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card)::before {
+:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card, .metrics-kpi-card)::before {
     padding: 1px;
     inset: -1px;
     background: radial-gradient(
@@ -2288,12 +2289,12 @@ input:-webkit-autofill:active {
     mask-composite: exclude;
 }
 
-:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card)::after {
+:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card, .metrics-kpi-card)::after {
     background: radial-gradient(400px circle at var(--mx, 50%) var(--my, 0%), var(--accent-wash), transparent 70%);
 }
 
-:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card):hover::before,
-:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card):hover::after {
+:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card, .metrics-kpi-card):hover::before,
+:is(.stat-card, .network-card, .engines-card, .main-panel, .rule-card, .overview-card, .telemetry-card, .tunnel-card, .metrics-kpi-card):hover::after {
     opacity: 1;
 }
 
