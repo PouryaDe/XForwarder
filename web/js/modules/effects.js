@@ -53,14 +53,17 @@ export function initAmbientEffects() {
     if (reducedMotion || !finePointer) return;
 
     const root = document.documentElement;
+    const dotsLit = document.querySelector(".ambient .dots.lit");
     let rafId = 0;
     let lastEvent = null;
 
     const flush = () => {
         rafId = 0;
         if (!lastEvent) return;
-        root.style.setProperty("--cx", `${lastEvent.clientX}px`);
-        root.style.setProperty("--cy", `${lastEvent.clientY}px`);
+        if (dotsLit) {
+            dotsLit.style.setProperty("--cx", `${lastEvent.clientX}px`);
+            dotsLit.style.setProperty("--cy", `${lastEvent.clientY}px`);
+        }
 
         const target = lastEvent.target;
         const card = target && typeof target.closest === "function" ? target.closest(SPOTLIGHT_SELECTOR) : null;
@@ -77,7 +80,7 @@ export function initAmbientEffects() {
             cancelAnimationFrame(rafId);
             rafId = 0;
         }
-        delete root.dataset.pointer;
+        if (root.dataset.pointer) delete root.dataset.pointer;
     };
 
     window.addEventListener(
@@ -86,10 +89,10 @@ export function initAmbientEffects() {
             lastEvent = e;
             const inWorkflowCanvas = e.target && typeof e.target.closest === "function" && e.target.closest(".n8n-canvas-shell");
             if (inWorkflowCanvas) {
-                delete root.dataset.pointer;
+                if (root.dataset.pointer) delete root.dataset.pointer;
                 return;
             }
-            root.dataset.pointer = "on";
+            if (!root.dataset.pointer) root.dataset.pointer = "on";
             if (!rafId) {
                 rafId = requestAnimationFrame(flush);
             }
