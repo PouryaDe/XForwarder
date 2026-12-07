@@ -5,6 +5,8 @@ Validates tunnel specifications, executes two-sided atomic deployments with
 automatic rollback, manages lifecycle actions, and runs ICMP/PMTU diagnostics.
 """
 
+import base64
+import io
 import ipaddress
 import json
 import math
@@ -12,8 +14,11 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import socket
 import struct
+import tarfile
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -1017,6 +1022,127 @@ def check_xhttp_local_port_conflicts(
     return None
 
 
+_GO_TUNNEL_BINARIES = {
+    "backhaul": ("backhaul", ".backhaul.sha256"),
+    "xhttp_split": ("xhttp-split", ".xhttp-split.sha256"),
+}
+
+
+def _sync_compiled_go_binary(
+    proto: str,
+    kharej_id: str,
+    iran_id: str,
+    *,
+    nodes_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    log_fn: Optional[Callable[[str, str], None]] = None,
+) -> bool:
+    """Best-effort reuse of static CGO=0 Go binary compiled on Kharej onto matching-arch Iran."""
+    spec = _GO_TUNNEL_BINARIES.get(proto)
+    if not spec or kharej_id == iran_id:
+        return False
+    bin_name, hash_name = spec
+    try:
+        probe_cmd = (
+            f"uname -m; "
+            f"cat /usr/local/bin/{shlex.quote(hash_name)} 2>/dev/null || echo ''; "
+            f"test -x /usr/local/bin/{shlex.quote(bin_name)} && echo HAS_BIN=1 || echo HAS_BIN=0"
+        )
+        kh_chk = run_node_command(
+            kharej_id, probe_cmd, timeout=15.0,
+            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+        )
+        ir_chk = run_node_command(
+            iran_id, probe_cmd, timeout=15.0,
+            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+        )
+        if not kh_chk.get("ok") or not ir_chk.get("ok"):
+            return False
+
+        def _parse_probe(txt: str) -> Tuple[str, str, bool]:
+            lines = [ln.strip() for ln in (txt or "").splitlines()]
+            arch = lines[0] if len(lines) >= 1 else ""
+            hval = lines[1] if len(lines) >= 2 else ""
+            has_bin = any(ln == "HAS_BIN=1" for ln in lines[2:])
+            return arch, hval, has_bin
+
+        kh_arch, kh_hash, kh_has = _parse_probe(kh_chk.get("stdout", ""))
+        ir_arch, ir_hash, ir_has = _parse_probe(ir_chk.get("stdout", ""))
+        if not kh_has or not kh_arch or kh_arch != ir_arch:
+            return False
+        if not kh_hash or kh_hash == "none":
+            return False
+        if kh_arch not in ("x86_64", "amd64", "aarch64", "arm64"):
+            return False
+        if ir_has and ir_hash == kh_hash:
+            return True
+
+        if log_fn:
+            log_fn("stage", f"Reusing precompiled {bin_name} ({kh_arch}) binary on Iran endpoint...")
+
+        pull_cmd = (
+            f"tar -czf - -C /usr/local/bin {shlex.quote(bin_name)} {shlex.quote(hash_name)} 2>/dev/null "
+            f"| base64 | tr -d '\\n'"
+        )
+        pull_res = run_node_command(
+            kharej_id, pull_cmd, timeout=60.0,
+            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+        )
+        if not pull_res.get("ok"):
+            return False
+        raw_b64 = "".join((pull_res.get("stdout") or "").split())
+        if not raw_b64:
+            return False
+        tgz_bytes = base64.b64decode(raw_b64, validate=True)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with tarfile.open(fileobj=io.BytesIO(tgz_bytes), mode="r:gz") as tf:
+                allowed = {bin_name, hash_name}
+                max_member_bytes = 64 * 1024 * 1024
+                members = [
+                    m for m in tf.getmembers()
+                    if m.isfile() and 0 <= m.size <= max_member_bytes
+                    and m.name.lstrip("./") in allowed and ".." not in m.name
+                ]
+                if not any(m.name.lstrip("./") == bin_name for m in members):
+                    return False
+                for m in members:
+                    dst = os.path.join(tmpdir, m.name.lstrip("./"))
+                    src_f = tf.extractfile(m)
+                    if src_f is None:
+                        continue
+                    with src_f, open(dst, "wb") as out_f:
+                        shutil.copyfileobj(src_f, out_f)
+            bin_tmp = os.path.join(tmpdir, bin_name)
+            if not os.path.isfile(bin_tmp) or os.path.getsize(bin_tmp) < 1024:
+                return False
+            os.chmod(bin_tmp, 0o755)
+            if iran_id == PRIMARY_NODE_ID:
+                os.makedirs("/usr/local/bin", exist_ok=True)
+                for fn in os.listdir(tmpdir):
+                    src_p = os.path.join(tmpdir, fn)
+                    dst_p = os.path.join("/usr/local/bin", fn)
+                    stage_p = f"{dst_p}.tmp.{os.getpid()}"
+                    shutil.copy2(src_p, stage_p)
+                    if fn == bin_name:
+                        os.chmod(stage_p, 0o755)
+                    os.replace(stage_p, dst_p)
+                return True
+            sync_res = sync_directory_to_node(
+                iran_id, tmpdir, "/usr/local/bin", timeout=60.0,
+                nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+            )
+            if sync_res.get("ok"):
+                run_node_command(
+                    iran_id, f"chmod 755 /usr/local/bin/{shlex.quote(bin_name)}", timeout=15.0,
+                    nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+                )
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def deploy_tunnel_pair_sync(
     cfg: Dict[str, Any],
     *,
@@ -1096,17 +1222,24 @@ def deploy_tunnel_pair_sync(
         if not ok_certs:
             return False, f"Failed to provision mTLS backhaul certificates: {err_certs}", {}
 
+    install_timeout = 240.0 if proto in ("backhaul", "xhttp_split") else 120.0
     _log("deploy_kharej", f"Installing {meta['name']} (Kharej/Exit) on {kharej_id}...")
     kh_res = run_node_command(
-        kharej_id, build_install_command(kh_script, "kharej", deploy_cfg), timeout=120.0,
+        kharej_id, build_install_command(kh_script, "kharej", deploy_cfg), timeout=install_timeout,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
     if not kh_res.get("ok"):
         return False, f"Kharej setup failed: {_format_node_command_error(kh_res, 'Kharej installation failed')}", {}
 
+    if runner is None and proto in _GO_TUNNEL_BINARIES:
+        _sync_compiled_go_binary(
+            proto, kharej_id, iran_id,
+            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, log_fn=_log,
+        )
+
     _log("deploy_iran", f"Installing {meta['name']} (Iran/Relay) on {iran_id}...")
     ir_res = run_node_command(
-        iran_id, build_install_command(ir_script, "iran", deploy_cfg), timeout=120.0,
+        iran_id, build_install_command(ir_script, "iran", deploy_cfg), timeout=install_timeout,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
     if not ir_res.get("ok"):
@@ -2023,13 +2156,14 @@ def _execute_single_tunnel_endpoint(
             )
             if not sync_res.get("ok"):
                 return sync_res
+    action_timeout = 180.0 if (cli_action == "reconfigure" and proto in ("backhaul", "xhttp_split")) else 45.0
     return run_node_command(
         nid,
         build_lifecycle_command(
             script_path, cli_action, tid,
             encap=encap, ike_port=ike_port, local_port=local_port, remote_port=remote_port,
         ),
-        timeout=45.0,
+        timeout=action_timeout,
         nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
     )
 

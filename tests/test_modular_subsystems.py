@@ -494,7 +494,7 @@ class TestModularSubsystems(unittest.TestCase):
         """Verifies tcptun*, esp*, gre*, etc. are classified as virtual tunnels and not double-counted."""
         from core.system_info import is_virtual_tunnel_interface
 
-        for iface in ("tcptun20", "tcptun28", "esp10", "gre1", "ipip2", "awg0", "wg0", "tun0"):
+        for iface in ("bh1", "bh12", "tcptun20", "tcptun28", "esp10", "gre1", "ipip2", "awg0", "wg0", "tun0"):
             self.assertTrue(is_virtual_tunnel_interface(iface), f"Expected virtual tunnel: {iface}")
         for phys in ("eth0", "ens3", "enp1s0f0", "eno1"):
             self.assertFalse(is_virtual_tunnel_interface(phys), f"Expected physical NIC: {phys}")

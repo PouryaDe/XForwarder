@@ -192,23 +192,151 @@ compute_source_hash() {
     (cd "$SCRIPT_DIR" && find cmd internal -type f -name '*.go' -o -name 'go.mod' -o -name 'go.sum' | sort | xargs sha256sum 2>/dev/null | sha256sum | awk '{print $1}') || echo "none"
 }
 
+parse_required_go_version() {
+    local gomod="$SCRIPT_DIR/go.mod"
+    local req=""
+    if [ -f "$gomod" ]; then
+        req="$(awk '/^go[[:space:]]+[0-9]+\.[0-9]+/ {print $2; exit}' "$gomod" | tr -d '\r')"
+    fi
+    printf '%s' "${req:-1.26.0}"
+}
+
+go_version_ge() {
+    python3 - "$1" "$2" <<'PY'
+import re, sys
+def parse(v):
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", v or "")
+    if not m:
+        return (0, 0, 0)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+sys.exit(0 if parse(sys.argv[1]) >= parse(sys.argv[2]) else 1)
+PY
+}
+
+download_go_file() {
+    local url="$1" dest="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 8 --speed-time 15 --speed-limit 20480 --max-time 90 -o "$dest" "$url"
+        return $?
+    fi
+    if command -v wget >/dev/null 2>&1; then
+        if command -v timeout >/dev/null 2>&1; then
+            timeout 90 wget -q --timeout=15 --tries=1 -O "$dest" "$url"
+        else
+            wget -q --timeout=15 --tries=1 -O "$dest" "$url"
+        fi
+        return $?
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$url" "$dest" <<'PY'
+import sys, urllib.request
+req = urllib.request.Request(sys.argv[1], headers={"User-Agent": "xforwarder-go-installer"})
+with urllib.request.urlopen(req, timeout=45) as r, open(sys.argv[2], "wb") as f:
+    while True:
+        chunk = r.read(65536)
+        if not chunk:
+            break
+        f.write(chunk)
+PY
+        return $?
+    fi
+    return 1
+}
+
+install_official_go_tarball() {
+    local req_ver="$1" arch_go="$2"
+    local dl_ver="$req_ver"
+    if [[ "$dl_ver" =~ ^[0-9]+\.[0-9]+$ ]]; then
+        dl_ver="${dl_ver}.0"
+    fi
+    local tmp_tgz stage_dir
+    tmp_tgz="$(mktemp /tmp/xfwd-go.XXXXXX.tar.gz)"
+    stage_dir="$(mktemp -d /usr/local/go.stage.XXXXXX)"
+    local base_url ok_dl=0
+    for base_url in "https://dl.google.com/go" "https://go.dev/dl" "https://golang.google.cn/dl" "https://mirrors.aliyun.com/golang"; do
+        : > "$tmp_tgz"
+        if download_go_file "${base_url}/go${dl_ver}.linux-${arch_go}.tar.gz" "$tmp_tgz" && tar -tzf "$tmp_tgz" >/dev/null 2>&1; then
+            ok_dl=1
+            break
+        fi
+    done
+    if [ "$ok_dl" -ne 1 ]; then
+        local latest_ver="" ver_tmp
+        ver_tmp="$(mktemp /tmp/xfwd-go-ver.XXXXXX)"
+        if download_go_file "https://go.dev/VERSION?m=text" "$ver_tmp" 2>/dev/null; then
+            latest_ver="$(head -n1 "$ver_tmp" | sed 's/^go//' | tr -d '[:space:]' || true)"
+        fi
+        rm -f "$ver_tmp"
+        if [ -n "$latest_ver" ] && go_version_ge "$latest_ver" "$req_ver"; then
+            for base_url in "https://dl.google.com/go" "https://go.dev/dl" "https://golang.google.cn/dl" "https://mirrors.aliyun.com/golang"; do
+                : > "$tmp_tgz"
+                if download_go_file "${base_url}/go${latest_ver}.linux-${arch_go}.tar.gz" "$tmp_tgz" && tar -tzf "$tmp_tgz" >/dev/null 2>&1; then
+                    ok_dl=1
+                    break
+                fi
+            done
+        fi
+    fi
+    if [ "$ok_dl" -ne 1 ]; then
+        rm -rf "$stage_dir" "$tmp_tgz"
+        return 1
+    fi
+    if ! tar -C "$stage_dir" -xzf "$tmp_tgz" || [ ! -x "$stage_dir/go/bin/go" ]; then
+        rm -rf "$stage_dir" "$tmp_tgz"
+        return 1
+    fi
+    rm -rf /usr/local/go
+    mv "$stage_dir/go" /usr/local/go
+    rm -rf "$stage_dir" "$tmp_tgz"
+    ln -sf /usr/local/go/bin/go /usr/local/bin/go 2>/dev/null || true
+    ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt 2>/dev/null || true
+    export PATH="/usr/local/go/bin:$PATH"
+    return 0
+}
+
 ensure_go_toolchain() {
+    local arch_go="${1:-}"
+    if [ -z "$arch_go" ]; then
+        case "$(uname -m)" in
+            x86_64|amd64) arch_go="amd64" ;;
+            aarch64|arm64) arch_go="arm64" ;;
+            *) arch_go="amd64" ;;
+        esac
+    fi
+    export PATH="/usr/local/go/bin:$PATH"
+    local req_ver cur_ver=""
+    req_ver="$(parse_required_go_version)"
     if command -v go >/dev/null 2>&1; then
+        cur_ver="$(go version 2>/dev/null || true)"
+        if go_version_ge "$cur_ver" "$req_ver"; then
+            return 0
+        fi
+        log_info "Installed Go ($cur_ver) is older than required go${req_ver}; installing official Go ${req_ver}..."
+    else
+        log_info "Go compiler not found; installing official Go ${req_ver}..."
+    fi
+    if ! install_official_go_tarball "$req_ver" "$arch_go"; then
+        if ! command -v go >/dev/null 2>&1; then
+            if command -v apt-get >/dev/null 2>&1; then
+                DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+                DEBIAN_FRONTEND=noninteractive apt-get install -y -qq golang-go >/dev/null 2>&1 || true
+            elif command -v dnf >/dev/null 2>&1; then
+                dnf install -y -q golang >/dev/null 2>&1 || true
+            elif command -v yum >/dev/null 2>&1; then
+                yum install -y -q golang >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
+    cur_ver="$(go version 2>/dev/null || true)"
+    if command -v go >/dev/null 2>&1 && go_version_ge "$cur_ver" "$req_ver"; then
         return 0
     fi
-    log_info "Go compiler not found; attempting to install golang-go..."
-    if command -v apt-get >/dev/null 2>&1; then
-        DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq golang-go >/dev/null 2>&1 || true
-    elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y -q golang >/dev/null 2>&1 || true
-    elif command -v yum >/dev/null 2>&1; then
-        yum install -y -q golang >/dev/null 2>&1 || true
+    if command -v go >/dev/null 2>&1 && go_version_ge "$cur_ver" "1.21.0"; then
+        log_warn "Using $cur_ver with GOTOOLCHAIN=auto fallback after tarball download failed."
+        return 0
     fi
-    if ! command -v go >/dev/null 2>&1; then
-        log_err "Go compiler is required to build Backhaul from source on $(uname -m)."
-        exit 1
-    fi
+    log_err "Go >= ${req_ver} is required to build Backhaul on $(uname -m) (found: ${cur_ver:-none})."
+    exit 1
 }
 
 build_backhaul_from_source() {
@@ -225,7 +353,7 @@ build_backhaul_from_source() {
         log_err "Backhaul Go source files not found in $SCRIPT_DIR"
         exit 1
     fi
-    ensure_go_toolchain
+    ensure_go_toolchain "$arch_go"
 
     local mod_flag=""
     if [ -f "$SCRIPT_DIR/vendor/modules.txt" ]; then

@@ -1029,7 +1029,7 @@ export function renderNetworkTopology(network) {
                 const portsSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>`;
                 const portsBadgeHtml = `<button type="button" class="tunnel-ports-tag ${portCls} is-clickable" onclick="openTunnelPorts(decodeURIComponent('${encodedTName}'))" title="${escapeHtml(portTitle)}">${portsSvg}<span>${escapeHtml(portText)}</span></button>`;
 
-                const cleanType = String(effTun.type || "").replace(/\s+Tunnel\b/gi, "").trim();
+                const cleanType = String(effTun.type || "").replace(/\s+Tunnel\b/gi, "").replace(/\/\s*$/, "").trim();
                 const isReverse = effTun.direction === "reverse";
                 const dirSvg = isReverse
                     ? `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`

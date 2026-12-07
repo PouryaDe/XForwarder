@@ -75,6 +75,7 @@ export function populateTrafficEntitySelect(selectedType, selectedId) {
             <option value="tunnel_type:ipip">IPIP Tunnels (ipip*)</option>
             <option value="tunnel_type:wireguard">WireGuard / AWG (awg*)</option>
             <option value="tunnel_type:ipsec_esp">IPsec ESP / XFRM (esp*)</option>
+            <option value="tunnel_type:backhaul">Backhaul Tunnels (bh*)</option>
             <option value="tunnel_type:xhttp_split">XHTTP Split-Upload (xhttp*)</option>
         `;
     }

@@ -59,12 +59,15 @@ VIRTUAL_TUNNEL_PREFIXES = (
 )
 
 
+_BH_IFACE_RE = re.compile(r"^bh\d+$")
+
+
 def is_virtual_tunnel_interface(ifname: str) -> bool:
     """Returns True for virtual overlay/tunnel interfaces that traverse a physical NIC."""
     if not ifname:
         return False
     lower = ifname.lower().strip()
-    return lower.startswith(VIRTUAL_TUNNEL_PREFIXES)
+    return bool(_BH_IFACE_RE.match(lower)) or lower.startswith(VIRTUAL_TUNNEL_PREFIXES)
 
 
 def is_ignored_interface(ifname: str) -> bool:
@@ -555,6 +558,22 @@ def _read_text_quiet(path: str) -> str:
         return ""
 
 
+def _discover_backhaul_env_map(backhaul_dir: str = "/etc/backhaul") -> Dict[str, Dict[str, str]]:
+    """Parses /etc/backhaul/bh-*.env metadata keyed by interface name (e.g. bh1)."""
+    out: Dict[str, Dict[str, str]] = {}
+    if not backhaul_dir or not os.path.isdir(backhaul_dir):
+        return out
+    for env_path in glob.glob(os.path.join(backhaul_dir, "bh-*.env")):
+        m_id = re.match(r"^bh-(\d+)\.env$", os.path.basename(env_path))
+        if not m_id:
+            continue
+        vals = _parse_xhttp_env_file(env_path)
+        ifname = (vals.get("IFNAME") or f"bh{m_id.group(1)}").strip()
+        if ifname:
+            out[ifname] = vals
+    return out
+
+
 def _discover_tunnel_remote_endpoints(
     tunnel_names: List[str],
     local_wan_ips: Set[str],
@@ -562,6 +581,7 @@ def _discover_tunnel_remote_endpoints(
     tcptun_dir: str = "/etc/tcptun",
     swan_dir: str = "/etc/swanctl/conf.d",
     systemd_dir: str = "/etc/systemd/system",
+    backhaul_dir: str = "/etc/backhaul",
 ) -> Tuple[Dict[str, str], Dict[str, str]]:
     """
     Discovers the remote underlay server IP for each local tunnel interface using
@@ -623,6 +643,12 @@ def _discover_tunnel_remote_endpoints(
             ifname = f"tcptun{m_id.group(1)}" if m_id else ""
         if ifname and ifname in wanted and ifname not in remote_by_if:
             remote_by_if[ifname] = m_rem.group(1).strip()
+
+    for ifname, bh_vals in _discover_backhaul_env_map(backhaul_dir).items():
+        if ifname in wanted and ifname not in remote_by_if:
+            rem = (bh_vals.get("REMOTE_REAL") or "").strip()
+            if rem:
+                remote_by_if[ifname] = rem
 
     # 2. Kernel fallback via ip -j -d link show & ip -j xfrm state show
     missing = [n for n in tunnel_names if n not in remote_by_if]
@@ -703,6 +729,7 @@ def _discover_tunnel_remote_endpoints(
 def _discover_tunnel_directions(
     tunnel_names: List[str],
     local_ips_by_name: Dict[str, str],
+    backhaul_dir: str = "/etc/backhaul",
 ) -> Dict[str, str]:
     """Detects 'direct' or 'reverse' mode for ESP, TCP-TUN, and UDP-ROTATE interfaces."""
     wanted = {n for n in tunnel_names if n}
@@ -753,6 +780,12 @@ def _discover_tunnel_directions(
                 mode = m_mode.group(1).lower()
                 is_iran = local_ip.endswith(".1")
                 directions[ifname] = "reverse" if ((is_iran and mode == "server") or (not is_iran and mode == "client")) else "direct"
+
+    for ifname, bh_vals in _discover_backhaul_env_map(backhaul_dir).items():
+        if ifname in wanted and ifname not in directions:
+            d_val = (bh_vals.get("DIRECTION") or "").strip().lower()
+            if d_val in ("direct", "reverse"):
+                directions[ifname] = d_val
     return directions
 
 
@@ -979,6 +1012,7 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
 
     server_ips: List[Dict[str, Any]] = []
     tunnel_interfaces: List[Dict[str, Any]] = []
+    bh_env_map: Optional[Dict[str, Dict[str, str]]] = None
     primary_iface = "eth0"
 
     # 1. Detect primary WAN interface
@@ -1115,8 +1149,20 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
                 friendly_type = "VXLAN Tunnel"
             elif "esp" in lower_name or "xfrm" in lower_name or link_type == "xfrm":
                 friendly_type = "IPsec ESP / XFRM Tunnel"
+            elif _BH_IFACE_RE.match(lower_name) or "backhaul" in lower_name:
+                if bh_env_map is None:
+                    bh_env_map = _discover_backhaul_env_map()
+                bh_meta = bh_env_map.get(ifname) or {}
+                bh_encap = (bh_meta.get("ENCAPSULATION") or "").strip().lower()
+                bh_prof = (bh_meta.get("IPX_PROFILE") or "").strip().upper()
+                if bh_encap == "ipx":
+                    friendly_type = f"Backhaul / IPX-{bh_prof or 'RAW'} Tunnel"
+                elif bh_encap == "tcp":
+                    friendly_type = "Backhaul / TCP Tunnel"
+                else:
+                    friendly_type = "Backhaul Tunnel"
             else:
-                friendly_type = "Virtual / Tunnel"
+                friendly_type = "Virtual Tunnel"
 
             # Determine best ping target and peer endpoint
             target_to_ping = peer_ip

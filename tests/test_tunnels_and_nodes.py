@@ -4430,6 +4430,187 @@ class TestXhttpSplitRelay(unittest.TestCase):
             t_sum_after = traffic.get_traffic_summary(period="24h", entity_type="tunnel", entity_id="xhttp1", db_path=db_path)
             self.assertEqual(t_sum_after["cycle_bytes"], 0)
 
+    def test_go_toolchain_version_upgrade_guards_and_timeouts(self):
+        from core import tunnel_manager
+
+        for rel in ("tunnels/BACKHAUL/backhaul.sh", "tunnels/XHTTP-SPLIT/xhttp-split.sh"):
+            fpath = os.path.join(REPO_ROOT, rel)
+            with open(fpath, "rb") as fh:
+                raw = fh.read()
+            self.assertNotIn(b"\r\n", raw, f"{rel} must use LF line endings")
+            txt = raw.decode("utf-8")
+            self.assertIn("parse_required_go_version()", txt)
+            self.assertIn("go_version_ge()", txt)
+            self.assertIn("install_official_go_tarball()", txt)
+            self.assertIn('export PATH="/usr/local/go/bin:$PATH"', txt)
+            self.assertIn("https://dl.google.com/go", txt)
+
+        # Verify deploy_tunnel_pair_sync grants >=240s install timeout for Go-compiled Backhaul
+        seen_timeouts = []
+
+        def fake_node_cmd(nid, cmd, timeout=30.0, **kwargs):
+            seen_timeouts.append((nid, cmd, timeout))
+            if "SVC=" in cmd or "BH_UP=" in cmd:
+                return {"ok": True, "returncode": 0, "stdout": "SVC=active\nLINK=1\nBH_UP=1\nPMTU_OK=1\n---PING---\n6 packets transmitted, 6 received, 0% packet loss\n", "stderr": ""}
+            return {"ok": True, "returncode": 0, "stdout": "[OK] ok\n", "stderr": ""}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_json = os.path.join(tmpdir, "nodes.json")
+            tunnels_json = os.path.join(tmpdir, "tunnels.json")
+            with open(nodes_json, "w", encoding="utf-8") as nf:
+                json.dump({"schema_version": 1, "nodes": [
+                    {"id": "kh-1", "label": "DE", "host": "203.0.113.20", "port": 22, "username": "root", "auth_mode": "password", "password": "pw"},
+                ]}, nf)
+            with open(tunnels_json, "w", encoding="utf-8") as tf:
+                json.dump({"schema_version": 1, "tunnels": []}, tf)
+
+            with patch("core.tunnel_manager.run_node_command", side_effect=fake_node_cmd), \
+                 patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": True}):
+                ok, err, _ = tunnel_manager.deploy_tunnel_pair_sync(
+                    {
+                        "protocol": "backhaul",
+                        "iran_node_id": "primary",
+                        "kharej_node_id": "kh-1",
+                        "iran_public_ip": "198.51.100.10",
+                        "kharej_public_ip": "203.0.113.20",
+                        "tunnel_id": 1,
+                        "subnet_prefix": "10.90.1",
+                        "mtu": 1320,
+                        "port": 1006,
+                        "direction": "reverse",
+                        "encapsulation": "ipx",
+                        "ipx_profile": "tcp",
+                        "psk": "xfwd-test-key",
+                    },
+                    nodes_path_override=nodes_json,
+                    tunnels_path_override=tunnels_json,
+                    ssh_dir_override=tmpdir,
+                )
+            self.assertTrue(ok, err)
+            install_timeouts = [t for _, cmd, t in seen_timeouts if "--action install" in cmd]
+            self.assertEqual(install_timeouts, [240.0, 240.0])
+
+        # Verify _sync_compiled_go_binary skips mismatching arch and reuses matching static binary
+        import base64 as _b64
+        import io as _io
+        import tarfile as _tarfile
+        buf = _io.BytesIO()
+        with _tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for name, data in (("backhaul", b"\x7fELF" + b"0" * 2048), (".backhaul.sha256", b"abc123\n")):
+                ti = _tarfile.TarInfo(name)
+                ti.size = len(data)
+                tf.addfile(ti, _io.BytesIO(data))
+        b64_tgz = _b64.b64encode(buf.getvalue()).decode("ascii")
+
+        def fake_sync_cmd(nid, cmd, **kwargs):
+            if "tar -czf" in cmd:
+                return {"ok": True, "stdout": b64_tgz}
+            if "HAS_BIN=" in cmd:
+                if nid == "kh-1":
+                    return {"ok": True, "stdout": "x86_64\nabc123\nHAS_BIN=1\n"}
+                return {"ok": True, "stdout": "x86_64\noldhash\nHAS_BIN=0\n"}
+            return {"ok": True, "stdout": ""}
+
+        with patch("core.tunnel_manager.run_node_command", side_effect=fake_sync_cmd), \
+             patch("core.tunnel_manager.sync_directory_to_node", return_value={"ok": True}) as mock_sync:
+            reused = tunnel_manager._sync_compiled_go_binary("backhaul", "kh-1", "ir-1")
+            self.assertTrue(reused)
+            mock_sync.assert_called_once()
+
+        # Edge cases: empty kh_hash, arch mismatch, and tar path-traversal must return False safely
+        def fake_missing_hash(nid, cmd, **kwargs):
+            return {"ok": True, "stdout": "x86_64\n\nHAS_BIN=1\n"}
+
+        with patch("core.tunnel_manager.run_node_command", side_effect=fake_missing_hash):
+            self.assertFalse(tunnel_manager._sync_compiled_go_binary("backhaul", "kh-1", "ir-1"))
+
+        def fake_arch_mismatch(nid, cmd, **kwargs):
+            arch = "x86_64" if nid == "kh-1" else "aarch64"
+            return {"ok": True, "stdout": f"{arch}\nabc123\nHAS_BIN=1\n"}
+
+        with patch("core.tunnel_manager.run_node_command", side_effect=fake_arch_mismatch):
+            self.assertFalse(tunnel_manager._sync_compiled_go_binary("backhaul", "kh-1", "ir-1"))
+
+        evil_buf = _io.BytesIO()
+        with _tarfile.open(fileobj=evil_buf, mode="w:gz") as tf:
+            ti = _tarfile.TarInfo("../evil")
+            ti.size = 4
+            tf.addfile(ti, _io.BytesIO(b"evil"))
+        evil_b64 = _b64.b64encode(evil_buf.getvalue()).decode("ascii")
+
+        def fake_evil_tar(nid, cmd, **kwargs):
+            if "tar -czf" in cmd:
+                return {"ok": True, "stdout": evil_b64}
+            return {"ok": True, "stdout": "x86_64\nabc123\nHAS_BIN=1\n" if nid == "kh-1" else "x86_64\nold\nHAS_BIN=0\n"}
+
+        with patch("core.tunnel_manager.run_node_command", side_effect=fake_evil_tar), \
+             patch("core.tunnel_manager.sync_directory_to_node") as mock_evil_sync:
+            self.assertFalse(tunnel_manager._sync_compiled_go_binary("backhaul", "kh-1", "ir-1"))
+            mock_evil_sync.assert_not_called()
+
+    def test_backhaul_interface_discovery_direction_and_type(self):
+        from core import system_info, traffic
+
+        self.assertEqual(traffic.classify_tunnel_type("bh1"), "backhaul")
+        self.assertIn("backhaul", traffic.TUNNEL_TYPE_LABELS)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bh_dir = os.path.join(tmpdir, "backhaul")
+            os.makedirs(bh_dir, exist_ok=True)
+            with open(os.path.join(bh_dir, "bh-1.env"), "w", encoding="utf-8") as f:
+                f.write(
+                    "IFNAME=bh1\n"
+                    "DIRECTION=reverse\n"
+                    "ENCAPSULATION=ipx\n"
+                    "IPX_PROFILE=tcp\n"
+                    "REMOTE_REAL=203.0.113.55\n"
+                )
+
+            env_map = system_info._discover_backhaul_env_map(bh_dir)
+            self.assertIn("bh1", env_map)
+            rem, _ = system_info._discover_tunnel_remote_endpoints(["bh1"], {"198.51.100.1"}, backhaul_dir=bh_dir)
+            self.assertEqual(rem.get("bh1"), "203.0.113.55")
+            dirs = system_info._discover_tunnel_directions(["bh1"], {"bh1": "10.90.1.1"}, backhaul_dir=bh_dir)
+            self.assertEqual(dirs.get("bh1"), "reverse")
+
+            fake_ip_addr = json.dumps([
+                {
+                    "ifname": "eth0",
+                    "flags": ["UP", "LOWER_UP"],
+                    "operstate": "UP",
+                    "mtu": 1500,
+                    "addr_info": [{"family": "inet", "local": "198.51.100.1", "scope": "global"}],
+                },
+                {
+                    "ifname": "bh1",
+                    "flags": ["POINTOPOINT", "UP", "LOWER_UP"],
+                    "operstate": "UNKNOWN",
+                    "link_type": "none",
+                    "mtu": 1320,
+                    "addr_info": [{"family": "inet", "local": "10.90.1.1", "scope": "global"}],
+                },
+            ])
+            def fake_check_output(cmd, **_kw):
+                if "route" in cmd:
+                    return "default via 198.51.100.254 dev eth0\n"
+                return fake_ip_addr
+
+            with patch.object(system_info, "_NET_CACHE", {"data": None, "expires": 0}), \
+                 patch("core.system_info.sys.platform", "linux"), \
+                 patch("core.system_info.subprocess.check_output", side_effect=fake_check_output), \
+                 patch("core.system_info._discover_backhaul_env_map", return_value=env_map), \
+                 patch("core.system_info._discover_tunnel_remote_endpoints", return_value=({"bh1": "203.0.113.55"}, {"203.0.113.55": "DE-Exit"})), \
+                 patch("core.system_info._discover_tunnel_directions", return_value={"bh1": "reverse"}), \
+                 patch("core.system_info.ping_target", return_value=(True, 90.4)):
+                net = system_info.get_network_interfaces_info(config_loader_fn=lambda: {})
+
+            bh_rows = [t for t in net["tunnel_interfaces"] if t["name"] == "bh1"]
+            self.assertEqual(len(bh_rows), 1)
+            self.assertEqual(bh_rows[0]["type"], "Backhaul / IPX-TCP Tunnel")
+            self.assertEqual(bh_rows[0]["direction"], "reverse")
+            self.assertEqual(bh_rows[0]["remote_ip"], "203.0.113.55")
+            self.assertEqual(bh_rows[0]["remote_label"], "DE-Exit")
+
 
 if __name__ == "__main__":
     unittest.main()

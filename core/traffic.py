@@ -13,6 +13,7 @@ Features:
 """
 
 import os
+import re
 import sys
 import time
 import json
@@ -173,6 +174,8 @@ def classify_tunnel_type(iface_name: str) -> str:
         return "vxlan"
     elif name.startswith("esp") or name.startswith("xfrm"):
         return "ipsec_esp"
+    elif re.match(r"^bh\d+$", name) or name.startswith("backhaul"):
+        return "backhaul"
     elif name.startswith("xhttp"):
         return "xhttp_split"
     return "tunnel_other"
@@ -186,6 +189,7 @@ TUNNEL_TYPE_LABELS: Dict[str, str] = {
     "wireguard": "WireGuard / AWG (awg*)",
     "faketcp": "FakeTCP Tunnel (ftcp*)",
     "ipsec_esp": "IPsec ESP / XFRM Tunnel",
+    "backhaul": "Backhaul Tunnel (bh*)",
     "xhttp_split": "XHTTP Split-Upload (xhttp*)",
     "6to4": "6to4 IPv6 Tunnel (sit*)",
     "vxlan": "VXLAN Overlay (vxlan*)",

@@ -41,3 +41,4 @@ Records of architectural decisions, critical invariants, and lessons learned dur
 | `035` | [ESP Pmap IP Scoping and TCP-TUN RX Watchdog](035-esp-pmap-ip-scoping-and-tcp-tun-rx-watchdog.md) | `Networking` | 2026-12-04 |
 | `036` | [Backhaul TUN IPX Zero-Alloc Optimization and DPI Kernel RST Guard](036-backhaul-tun-ipx-zero-alloc-optimization-and-dpi-kernel-rst-guard.md) | `networking` | 2026-12-05 |
 | `037` | [Kernel TCP Memory Pressure Tuning and ESP Reverse Rebuild](037-kernel-tcp-memory-pressure-tuning-and-esp-reverse-rebuild.md) | `Networking` | 2026-12-05 |
+| `038` | [Go Toolchain Auto-Upgrade and Backhaul Topology Metadata](038-go-toolchain-auto-upgrade-and-backhaul-topology-metadata.md) | `Networking & Tunnel Automation` | 2026-12-07 |
