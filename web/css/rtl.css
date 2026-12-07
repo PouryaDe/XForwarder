@@ -1040,6 +1040,8 @@
 
 [dir="rtl"] .bulk-field-row,
 [dir="rtl"] .bulk-quick-field,
+[dir="rtl"] .bulk-scope-hint,
+[dir="rtl"] .bulk-preview-conflict-hint,
 [dir="rtl"] .bulk-preview-header,
 [dir="rtl"] .bulk-preview-item {
     text-align: right !important;

@@ -3,17 +3,17 @@
 // ============================================================================
 
 import { API_BASE } from "./api.js";
-import { escapeHtml, getRuleId, showToast, compareNatural, compareCategoryKeys } from "./utils.js";
-import { currentRules, lastNetwork, setLastNetwork } from "./state.js";
+import { escapeHtml, getRuleId, showToast, askConfirm, compareNatural, compareCategoryKeys } from "./utils.js";
+import { currentRules, lastNetwork, setLastNetwork, lastRuntime } from "./state.js";
 import {
     isBulkModeActive,
     setBulkModeActive,
     getSelectedRuleIds,
     setSelectedRuleIds,
     clearSelectedRuleIds,
+    getVisibleRuleIdsInDom,
     renderRules
 } from "./rules.js";
-import { lastRuntime } from "./state.js";
 import { t } from "./i18n.js";
 import {
     populatePolicySelect,
@@ -24,9 +24,19 @@ import {
 
 let _fetchStatusCb = null;
 let _previewDebounceTimer = null;
+let _previewAbortController = null;
+let _previewRequestSeq = 0;
 let _lastPreviewResponse = null;
 let _openedFromShortcut = false;
 let _wasBulkActiveBeforeShortcut = false;
+let _backdropMouseDown = false;
+
+const DSR_FIELD_MAP = {
+    nftables_dsr: ["spoof_ip"],
+    nftables_dsr_synack: ["spoof_ip"],
+    nftables_dsr_relay: ["snat_ip", "ingress_iface"],
+    nftables_dsr_direct: ["spoof_ip", "exit_target", "ingress_iface"]
+};
 
 function cleanIp(val) {
     return String(val || "").trim().replace(/^\[|\]$/g, "").toLowerCase();
@@ -41,9 +51,55 @@ function getRulesMap() {
     return map;
 }
 
+function getCategoryRuleIds(catKey) {
+    const targetCat = String(catKey || "");
+    return (Array.isArray(currentRules) ? currentRules : [])
+        .filter(r => {
+            const rc = String(r.category || "").trim();
+            return targetCat === "__uncategorized__" ? !rc : rc === targetCat;
+        })
+        .map(r => getRuleId(r))
+        .filter(Boolean);
+}
+
+/**
+ * Returns true when arrays `a` and `b` contain the exact same unique rule IDs.
+ * Used to avoid keeping stale dropdown filters when individual cards are toggled.
+ */
+function arraysHaveSameMembers(a, b) {
+    if (a.length !== b.length) return false;
+    const setB = new Set(b);
+    return a.every(x => setB.has(x));
+}
+
+function getNormalizedMatchPriority() {
+    const raw = parseInt(document.getElementById("bulkMatchPriority")?.value || "1", 10);
+    if (!Number.isFinite(raw) || raw < 1) return 1;
+    return Math.min(20, raw);
+}
+
+/**
+ * Populates `#bulkMatchIpSelect` from the currently selected rules,
+ * preserving `preferredIp` when still present.
+ */
+function syncMatchIpSelectOptions(selectedRules, preferredIp = "") {
+    const ipIndex = collectTargetIpIndex(selectedRules);
+    const matchIpSelect = document.getElementById("bulkMatchIpSelect");
+    if (matchIpSelect) {
+        const currentSel = preferredIp || cleanIp(matchIpSelect.value);
+        matchIpSelect.innerHTML = ipIndex.map(item =>
+            `<option value="${escapeHtml(item.ip)}">${escapeHtml(item.display)} (${item.count})</option>`
+        ).join("");
+        if (currentSel && ipIndex.some(x => x.ip === currentSel)) {
+            matchIpSelect.value = currentSel;
+        }
+    }
+    return ipIndex;
+}
+
 /**
  * Aggregates all destination IPs (including LB pool members) across rules,
- * returning sorted [{ ip, count, ruleIds, types }] descending by rule count.
+ * returning sorted [{ ip, display, count, ruleIds, types }] descending by rule count.
  */
 export function collectTargetIpIndex(rulesList = currentRules) {
     const byIp = new Map();
@@ -78,6 +134,29 @@ export function collectTargetIpIndex(rulesList = currentRules) {
         .sort((a, b) => b.count - a.count || compareNatural(a.ip, b.ip));
 }
 
+function populateTargetIpDatalist() {
+    const dl = document.getElementById("bulkTargetIpDatalist");
+    if (!dl) return;
+    const seen = new Set();
+    const items = [];
+    collectTargetIpIndex(currentRules).forEach(entry => {
+        if (!seen.has(entry.ip)) {
+            seen.add(entry.ip);
+            items.push({ value: entry.display, label: `${entry.display} (${entry.count})` });
+        }
+    });
+    const net = lastNetwork || {};
+    (Array.isArray(net.tunnel_interfaces) ? net.tunnel_interfaces : []).forEach(tObj => {
+        const peer = String((tObj && (tObj.peer_ip || tObj.remote_ip)) || "").trim().replace(/^\[|\]$/g, "");
+        const key = cleanIp(peer);
+        if (key && !seen.has(key)) {
+            seen.add(key);
+            items.push({ value: peer, label: `${peer} (${tObj.name || tObj.type || "Tunnel"})` });
+        }
+    });
+    dl.innerHTML = items.map(it => `<option value="${escapeHtml(it.value)}" label="${escapeHtml(it.label)}"></option>`).join("");
+}
+
 export function refreshBulkSelectionBar() {
     const bar = document.getElementById("bulkSelectionBar");
     const toggleBtn = document.getElementById("btnBulkModeToggle");
@@ -100,23 +179,62 @@ export function refreshBulkSelectionBar() {
     }
 
     const editBtn = document.getElementById("btnOpenBulkEditModal");
-    if (editBtn) {
-        editBtn.disabled = validSelected.length === 0;
+    if (editBtn) editBtn.disabled = validSelected.length === 0;
+    const delBtn = document.getElementById("btnBulkDeleteSelected");
+    if (delBtn) delBtn.disabled = validSelected.length === 0;
+
+    // Update Select All toggle label based on visible uncollapsed cards
+    const selectAllBtn = document.getElementById("btnBulkSelectAll");
+    if (selectAllBtn) {
+        const visibleIds = getVisibleRuleIdsInDom();
+        const selSet = new Set(validSelected);
+        const allVisibleSelected = visibleIds.length > 0 && visibleIds.every(id => selSet.has(id));
+        selectAllBtn.textContent = allVisibleSelected
+            ? t("bulk.deselect_all", {}, "Deselect All")
+            : t("bulk.select_all", {}, "Select All");
     }
 
-    // Populate Quick-Select Target IP dropdown and quick chips
+    // Populate Quick-Select Target IP dropdown and only preserve value if selection still matches that IP
     const ipIndex = collectTargetIpIndex(currentRules);
     const ipSelect = document.getElementById("bulkQuickIpSelect");
     if (ipSelect) {
         const curVal = ipSelect.value;
         ipSelect.innerHTML = `<option value="">${escapeHtml(t("bulk.select_by_ip", {}, "Select by Target IP..."))}</option>` +
             ipIndex.map(item => `<option value="${escapeHtml(item.ip)}">${escapeHtml(item.display)} (${item.count})</option>`).join("");
-        if (curVal && ipIndex.some(x => x.ip === curVal)) ipSelect.value = curVal;
+        const matchedEntry = curVal ? ipIndex.find(x => x.ip === curVal) : null;
+        if (matchedEntry && arraysHaveSameMembers(validSelected, matchedEntry.ruleIds)) {
+            ipSelect.value = curVal;
+        } else {
+            ipSelect.value = "";
+        }
+    }
+
+    // Populate Quick-Select Category dropdown and preserve value when selection matches that category
+    const catSelect = document.getElementById("bulkQuickCatSelect");
+    if (catSelect) {
+        const curCat = catSelect.value;
+        const cats = new Map();
+        (Array.isArray(currentRules) ? currentRules : []).forEach(r => {
+            const c = String(r.category || "").trim();
+            const key = c || "__uncategorized__";
+            cats.set(key, (cats.get(key) || 0) + 1);
+        });
+        const sortedCats = Array.from(cats.keys()).sort(compareCategoryKeys);
+        catSelect.innerHTML = `<option value="">${escapeHtml(t("bulk.select_by_cat", {}, "Select by Category..."))}</option>` +
+            sortedCats.map(k => {
+                const lbl = k === "__uncategorized__" ? t("rules.uncategorized", {}, "Uncategorized") : k;
+                return `<option value="${escapeHtml(k)}">${escapeHtml(lbl)} (${cats.get(k)})</option>`;
+            }).join("");
+        if (curCat && cats.has(curCat) && arraysHaveSameMembers(validSelected, getCategoryRuleIds(curCat))) {
+            catSelect.value = curCat;
+        } else {
+            catSelect.value = "";
+        }
     }
 
     const chipsEl = document.getElementById("bulkIpChips");
     if (chipsEl) {
-        const sharedIps = ipIndex.filter(item => item.count >= 2).slice(0, 8);
+        const sharedIps = ipIndex.filter(item => item.count >= 2).slice(0, 10);
         if (sharedIps.length === 0) {
             chipsEl.style.display = "none";
             chipsEl.innerHTML = "";
@@ -132,23 +250,6 @@ export function refreshBulkSelectionBar() {
                     </button>`;
                 }).join("");
         }
-    }
-
-    // Populate Quick-Select Category dropdown
-    const catSelect = document.getElementById("bulkQuickCatSelect");
-    if (catSelect) {
-        const cats = new Map();
-        (Array.isArray(currentRules) ? currentRules : []).forEach(r => {
-            const c = String(r.category || "").trim();
-            const key = c || "__uncategorized__";
-            cats.set(key, (cats.get(key) || 0) + 1);
-        });
-        const sortedCats = Array.from(cats.keys()).sort(compareCategoryKeys);
-        catSelect.innerHTML = `<option value="">${escapeHtml(t("bulk.select_by_cat", {}, "Select by Category..."))}</option>` +
-            sortedCats.map(k => {
-                const lbl = k === "__uncategorized__" ? t("rules.uncategorized", {}, "Uncategorized") : k;
-                return `<option value="${escapeHtml(k)}">${escapeHtml(lbl)} (${cats.get(k)})</option>`;
-            }).join("");
     }
 }
 
@@ -171,14 +272,7 @@ export function enterBulkModeForIp(targetIp) {
 }
 
 export function enterBulkModeForCategory(catKey) {
-    const targetCat = String(catKey || "");
-    const ids = (Array.isArray(currentRules) ? currentRules : [])
-        .filter(r => {
-            const rc = String(r.category || "").trim();
-            return targetCat === "__uncategorized__" ? !rc : rc === targetCat;
-        })
-        .map(r => getRuleId(r))
-        .filter(Boolean);
+    const ids = getCategoryRuleIds(catKey);
     if (ids.length === 0) {
         showToast(t("bulk.select_first", {}, "Select at least one port rule first"), "warn");
         return;
@@ -226,11 +320,7 @@ function populateNetworkInterfaceSelects() {
         outSel.innerHTML = `<option value="__keep__">${keepLabel}</option>` +
             `<option value="__auto__">${escapeHtml(t("modal.tunnel_iface_auto", {}, "Auto (Kernel Route)"))}</option>` +
             options.map(o => `<option value="${escapeHtml(o.name)}">${escapeHtml(o.label)}</option>`).join("");
-        if (prev && Array.from(outSel.options).some(o => o.value === prev)) {
-            outSel.value = prev;
-        } else {
-            outSel.value = "__keep__";
-        }
+        outSel.value = (prev && Array.from(outSel.options).some(o => o.value === prev)) ? prev : "__keep__";
     }
 
     const inSel = document.getElementById("bulkFieldIngressIface");
@@ -239,11 +329,90 @@ function populateNetworkInterfaceSelects() {
         inSel.innerHTML = `<option value="__keep__">${keepLabel}</option>` +
             `<option value="__auto__">${escapeHtml(t("modal.ingress_iface_auto", {}, "Auto (All Non-WAN)"))}</option>` +
             options.map(o => `<option value="${escapeHtml(o.name)}">${escapeHtml(o.label)}</option>`).join("");
-        if (prev && Array.from(inSel.options).some(o => o.value === prev)) {
-            inSel.value = prev;
-        } else {
-            inSel.value = "__keep__";
-        }
+        inSel.value = (prev && Array.from(inSel.options).some(o => o.value === prev)) ? prev : "__keep__";
+    }
+}
+
+function setBulkActionMode(actionVal) {
+    const val = ["update", "add_priority", "remove_matching"].includes(actionVal) ? actionVal : "update";
+    const actionSel = document.getElementById("bulkDestAction");
+    if (actionSel && actionSel.value !== val) {
+        actionSel.value = val;
+    }
+    document.querySelectorAll("#bulkActionSwitcher .bulk-action-pill").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.bulkAction === val);
+    });
+}
+
+function updateDsrFieldHighlights(typeVal) {
+    const relevant = new Set(DSR_FIELD_MAP[typeVal] || []);
+    document.querySelectorAll("#bulkDestFieldsGrid [data-field]").forEach(el => {
+        el.classList.toggle("is-dsr-relevant", relevant.has(el.dataset.field));
+    });
+    if (relevant.size > 0) {
+        const adv = document.getElementById("bulkAdvancedDetails");
+        if (adv && !adv.open) adv.open = true;
+    }
+}
+
+function updateBulkScopeHint() {
+    const hintEl = document.getElementById("bulkScopeHint");
+    if (!hintEl) return;
+
+    const selected = getSelectedRuleObjects();
+    const total = selected.length;
+    if (total === 0) {
+        hintEl.style.display = "none";
+        return;
+    }
+
+    const action = document.getElementById("bulkDestAction")?.value || "update";
+    const mode = document.getElementById("bulkMatchMode")?.value || "by_ip";
+    hintEl.classList.remove("is-warn");
+
+    if (action === "add_priority") {
+        hintEl.textContent = t("bulk.scope_hint_add", { count: total }, `Adds a new priority path to all ${total} selected port(s).`);
+        hintEl.style.display = "block";
+        return;
+    }
+
+    if (action === "remove_matching") {
+        hintEl.classList.add("is-warn");
+        hintEl.textContent = t("bulk.scope_hint_remove", { count: total }, `Removes matching paths across ${total} port(s). At least 1 path must remain on each port.`);
+        hintEl.style.display = "block";
+        return;
+    }
+
+    if (mode === "by_ip") {
+        const selIp = cleanIp(document.getElementById("bulkMatchIpSelect")?.value || "");
+        const ipIndex = collectTargetIpIndex(selected);
+        const matched = ipIndex.find(x => x.ip === selIp);
+        const hitCount = matched ? matched.count : 0;
+        if (hitCount < total) hintEl.classList.add("is-warn");
+        hintEl.textContent = t("bulk.scope_hint_ip", { matched: hitCount, total }, `Matches ${hitCount} of ${total} selected port(s).`);
+        hintEl.style.display = "block";
+    } else if (mode === "by_priority") {
+        const prio = getNormalizedMatchPriority();
+        const prioCounts = new Map();
+        let hitCount = 0;
+        selected.forEach(r => {
+            const dests = Array.isArray(r.destinations) ? r.destinations : [];
+            if (dests.some(d => (parseInt(d.priority, 10) || 1) === prio)) hitCount += 1;
+            dests.forEach(d => {
+                const p = parseInt(d.priority, 10) || 1;
+                prioCounts.set(p, (prioCounts.get(p) || 0) + 1);
+            });
+        });
+        const breakdown = Array.from(prioCounts.entries())
+            .sort((a, b) => a[0] - b[0])
+            .map(([p, c]) => `P#${p} (${c})`)
+            .join(" · ");
+        if (hitCount < total) hintEl.classList.add("is-warn");
+        hintEl.textContent = t("bulk.scope_hint_prio", { prio, matched: hitCount, total, breakdown }, `P#${prio} matches ${hitCount}/${total} port(s)${breakdown ? ` · Available: ${breakdown}` : ""}`);
+        hintEl.style.display = "block";
+    } else {
+        hintEl.textContent = t("bulk.scope_hint_all", { count: total }, `Updates every path on all ${total} selected port(s).`);
+        hintEl.style.display = "block";
     }
 }
 
@@ -293,41 +462,38 @@ function resetBulkModalForm(preselectedIp = "") {
             });
         }
     });
+    updateDsrFieldHighlights("__keep__");
     const advDetails = document.getElementById("bulkAdvancedDetails");
     if (advDetails) advDetails.open = false;
 
     const skipChk = document.getElementById("bulkSkipIncompatible");
     if (skipChk) skipChk.checked = false;
 
-    const actionSel = document.getElementById("bulkDestAction");
-    if (actionSel) actionSel.value = "update";
+    setBulkActionMode("update");
 
     const selectedRules = getSelectedRuleObjects();
-    const ipIndex = collectTargetIpIndex(selectedRules);
+    const ipIndex = syncMatchIpSelectOptions(selectedRules, preselectedIp);
 
-    const matchIpSelect = document.getElementById("bulkMatchIpSelect");
-    if (matchIpSelect) {
-        matchIpSelect.innerHTML = ipIndex.map(item =>
-            `<option value="${escapeHtml(item.ip)}">${escapeHtml(item.display)} (${item.count})</option>`
-        ).join("");
-        if (preselectedIp && ipIndex.some(x => x.ip === preselectedIp)) {
-            matchIpSelect.value = preselectedIp;
-        }
-    }
-
+    // Smart default scope: by_ip only when preselected or all selected rules share one IP; otherwise P#1
     const matchModeSel = document.getElementById("bulkMatchMode");
+    const matchPrioInp = document.getElementById("bulkMatchPriority");
+    if (matchPrioInp) matchPrioInp.value = "1";
     if (matchModeSel) {
         if (preselectedIp && ipIndex.some(x => x.ip === preselectedIp)) {
             matchModeSel.value = "by_ip";
-        } else if (ipIndex.length > 0 && ipIndex[0].count >= 1) {
+        } else if (ipIndex.length === 1) {
             matchModeSel.value = "by_ip";
-        } else {
+        } else if (selectedRules.length > 0) {
             matchModeSel.value = "by_priority";
+        } else {
+            matchModeSel.value = "all_paths";
         }
     }
 
     syncBulkActionScopeVisibility();
     populateNetworkInterfaceSelects();
+    populateTargetIpDatalist();
+    updateBulkScopeHint();
     updateAdvancedActiveBadge();
 
     if (!lastNetwork) {
@@ -337,6 +503,7 @@ function resetBulkModalForm(preselectedIp = "") {
                 if (net && typeof net === "object") {
                     setLastNetwork(net);
                     populateNetworkInterfaceSelects();
+                    populateTargetIpDatalist();
                 }
             })
             .catch(() => {});
@@ -390,6 +557,7 @@ function syncBulkActionScopeVisibility() {
     const matchPrioGrp = document.getElementById("bulkMatchPrioGroup");
     const insertPosGrp = document.getElementById("bulkInsertPosGroup");
     const quickGrid = document.getElementById("bulkQuickGrid");
+    const advDetails = document.getElementById("bulkAdvancedDetails");
     const fieldsGrid = document.getElementById("bulkDestFieldsGrid");
 
     const isAdd = action === "add_priority";
@@ -400,6 +568,7 @@ function syncBulkActionScopeVisibility() {
     if (matchIpGrp) matchIpGrp.style.display = (!isAdd && matchMode === "by_ip") ? "block" : "none";
     if (matchPrioGrp) matchPrioGrp.style.display = (!isAdd && matchMode === "by_priority") ? "block" : "none";
     if (quickGrid) quickGrid.style.display = isRemove ? "none" : "grid";
+    if (advDetails) advDetails.style.display = isRemove ? "none" : "block";
     if (fieldsGrid) {
         fieldsGrid.querySelectorAll(".bulk-quick-field, .bulk-field-row").forEach(el => {
             if (el.dataset.field !== "action") {
@@ -410,20 +579,50 @@ function syncBulkActionScopeVisibility() {
 }
 
 function updateAdvancedActiveBadge() {
-    const badge = document.getElementById("bulkAdvActiveBadge");
-    if (!badge) return;
-    let cnt = 0;
+    let advCnt = 0;
     const action = document.getElementById("bulkDestAction")?.value || "update";
-    if (action !== "update") cnt += 1;
     ["bulkFieldPortMode", "bulkFieldIngressIface", "bulkFieldProxyProto", "bulkFieldIsRelay"].forEach(id => {
         const val = document.getElementById(id)?.value;
-        if (val && val !== "__keep__") cnt += 1;
+        if (val && val !== "__keep__") advCnt += 1;
     });
     document.querySelectorAll("#bulkAdvancedDetails .bulk-opt-toggle").forEach(chk => {
-        if (chk.checked) cnt += 1;
+        if (chk.checked) advCnt += 1;
     });
-    badge.textContent = String(cnt);
-    badge.style.display = cnt > 0 ? "inline-flex" : "none";
+
+    const badge = document.getElementById("bulkAdvActiveBadge");
+    if (badge) {
+        badge.textContent = String(advCnt);
+        badge.style.display = advCnt > 0 ? "inline-flex" : "none";
+    }
+
+    // Also update tab-level change counters so users never miss edits in the inactive tab
+    let pathsCnt = advCnt + (action !== "update" ? 1 : 0);
+    if (action !== "remove_matching") {
+        if ((document.getElementById("bulkFieldTarget")?.value || "").trim()) pathsCnt += 1;
+        ["bulkFieldType", "bulkFieldTunnelIface", "bulkFieldEnabled"].forEach(id => {
+            const val = document.getElementById(id)?.value;
+            if (val && val !== "__keep__") pathsCnt += 1;
+        });
+    }
+    const pathsBadge = document.getElementById("bulkTabPathsBadge");
+    if (pathsBadge) {
+        pathsBadge.textContent = String(pathsCnt);
+        pathsBadge.style.display = pathsCnt > 0 ? "inline-flex" : "none";
+    }
+
+    let ruleCnt = 0;
+    ["bulkRuleProto", "bulkRuleOverride", "bulkRulePolicy"].forEach(id => {
+        const val = document.getElementById(id)?.value;
+        if (val && val !== "__keep__") ruleCnt += 1;
+    });
+    document.querySelectorAll("#bulkTabRule .bulk-opt-toggle").forEach(chk => {
+        if (chk.checked) ruleCnt += 1;
+    });
+    const ruleBadge = document.getElementById("bulkTabRuleBadge");
+    if (ruleBadge) {
+        ruleBadge.textContent = String(ruleCnt);
+        ruleBadge.style.display = ruleCnt > 0 ? "inline-flex" : "none";
+    }
 }
 
 function buildBulkPayloadFromModal() {
@@ -438,7 +637,7 @@ function buildBulkPayloadFromModal() {
     } else if (matchMode === "by_ip") {
         match.target_ip = document.getElementById("bulkMatchIpSelect")?.value || "";
     } else if (matchMode === "by_priority") {
-        match.priority = parseInt(document.getElementById("bulkMatchPriority")?.value || "1", 10) || 1;
+        match.priority = getNormalizedMatchPriority();
     }
 
     const destPatch = {};
@@ -548,10 +747,15 @@ function buildBulkPayloadFromModal() {
 function renderBulkPreviewEmpty() {
     const statsEl = document.getElementById("bulkPreviewStats");
     const listEl = document.getElementById("bulkPreviewList");
+    const hintEl = document.getElementById("bulkPreviewConflictHint");
     const applyBtn = document.getElementById("btnApplyBulkEdit");
     if (statsEl) statsEl.innerHTML = "";
+    if (hintEl) {
+        hintEl.style.display = "none";
+        hintEl.innerHTML = "";
+    }
     if (listEl) {
-        listEl.innerHTML = `<div class="bulk-preview-empty">${escapeHtml(t("bulk.preview_empty", {}, "Check one or more fields above to preview exact per-port changes."))}</div>`;
+        listEl.innerHTML = `<div class="bulk-preview-empty">${escapeHtml(t("bulk.preview_empty", {}, "Enter a new Target IP or choose a change above to preview per-port updates."))}</div>`;
     }
     if (applyBtn) applyBtn.disabled = true;
 }
@@ -560,6 +764,7 @@ function renderBulkPreviewResult(data) {
     _lastPreviewResponse = data;
     const statsEl = document.getElementById("bulkPreviewStats");
     const listEl = document.getElementById("bulkPreviewList");
+    const hintEl = document.getElementById("bulkPreviewConflictHint");
     const applyBtn = document.getElementById("btnApplyBulkEdit");
     const summary = (data && data.summary) || {};
     const results = (data && Array.isArray(data.results)) ? data.results : [];
@@ -567,6 +772,7 @@ function renderBulkPreviewResult(data) {
     const readyCount = summary.ready_count || 0;
     const unchangedCount = summary.unchanged_count || 0;
     const errCount = (summary.error_count || 0) + (summary.skipped_count || 0);
+    const canExclude = getSelectedRuleIds().length > 1;
 
     if (statsEl) {
         statsEl.innerHTML = `
@@ -574,6 +780,20 @@ function renderBulkPreviewResult(data) {
             <span class="bulk-stat-pill is-unchanged">${escapeHtml(t("bulk.stat_unchanged", { count: unchangedCount }, `Unchanged: ${unchangedCount}`))}</span>
             ${errCount > 0 ? `<span class="bulk-stat-pill is-error">${escapeHtml(t("bulk.stat_conflicts", { count: errCount }, `Conflicts: ${errCount}`))}</span>` : ""}
         `;
+    }
+
+    if (hintEl) {
+        const strictErrs = summary.error_count || 0;
+        if (strictErrs > 0 && !data.can_apply) {
+            hintEl.style.display = "flex";
+            hintEl.innerHTML = `
+                <span>${escapeHtml(t("bulk.conflict_hint_msg", { count: strictErrs }, `${strictErrs} port(s) have conflicts blocking apply.`))}</span>
+                <button type="button" class="btn-bulk-enable-skip" id="btnBulkQuickEnableSkip">${escapeHtml(t("bulk.enable_skip_btn", {}, "Skip Incompatible"))}</button>
+            `;
+        } else {
+            hintEl.style.display = "none";
+            hintEl.innerHTML = "";
+        }
     }
 
     if (listEl) {
@@ -588,11 +808,17 @@ function renderBulkPreviewResult(data) {
             const detail = r.error
                 ? `<span class="bulk-preview-err">${escapeHtml(r.error)}</span>`
                 : `<span class="bulk-preview-notes">${escapeHtml((r.notes || []).join(" · "))}</span>`;
+            const excludeBtn = canExclude && r.rule_id && r.rule_id !== "batch"
+                ? `<button type="button" class="bulk-preview-exclude" data-exclude-rule-id="${escapeHtml(r.rule_id)}" title="${escapeHtml(t("bulk.exclude_port_tip", {}, "Exclude this port from batch"))}" aria-label="Exclude">&times;</button>`
+                : "";
             return `
                 <div class="bulk-preview-item ${cls}">
                     <span class="bulk-preview-port font-mono">:${escapeHtml(String(r.port || r.rule_id))}</span>
                     <span class="bulk-preview-detail">${detail}</span>
-                    <span class="bulk-preview-badge ${cls}">${escapeHtml(badgeTxt)}</span>
+                    <span class="bulk-preview-right">
+                        <span class="bulk-preview-badge ${cls}">${escapeHtml(badgeTxt)}</span>
+                        ${excludeBtn}
+                    </span>
                 </div>
             `;
         }).join("");
@@ -606,6 +832,12 @@ function renderBulkPreviewResult(data) {
 
 export function scheduleBulkPreview() {
     clearTimeout(_previewDebounceTimer);
+    if (_previewAbortController) {
+        _previewAbortController.abort();
+        _previewAbortController = null;
+    }
+    const seq = ++_previewRequestSeq;
+
     const { hasMutation, payload } = buildBulkPayloadFromModal();
     if (!hasMutation || !payload.rule_ids || payload.rule_ids.length === 0) {
         renderBulkPreviewEmpty();
@@ -615,13 +847,18 @@ export function scheduleBulkPreview() {
     if (applyBtn) applyBtn.disabled = true;
 
     _previewDebounceTimer = setTimeout(async () => {
+        const controller = typeof AbortController === "function" ? new AbortController() : null;
+        _previewAbortController = controller;
         try {
-            const res = await fetch(`${API_BASE}/rules/bulk-edit/preview`, {
+            const fetchOpts = {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(payload)
-            });
+            };
+            if (controller) fetchOpts.signal = controller.signal;
+            const res = await fetch(`${API_BASE}/rules/bulk-edit/preview`, fetchOpts);
             const data = await res.json().catch(() => ({}));
+            if (seq !== _previewRequestSeq) return; // Discard out-of-order response
             if (res.ok && data.ok) {
                 renderBulkPreviewResult(data);
             } else {
@@ -633,7 +870,13 @@ export function scheduleBulkPreview() {
                 });
             }
         } catch (err) {
+            if (err && err.name === "AbortError") return;
+            if (seq !== _previewRequestSeq) return;
             renderBulkPreviewEmpty();
+        } finally {
+            if (_previewAbortController === controller) {
+                _previewAbortController = null;
+            }
         }
     }, 220);
 }
@@ -656,6 +899,12 @@ export function openBulkEditModal(preselectedIp = "") {
 
 export function closeBulkEditModal() {
     clearTimeout(_previewDebounceTimer);
+    if (_previewAbortController) {
+        _previewAbortController.abort();
+        _previewAbortController = null;
+    }
+    _previewRequestSeq += 1;
+    _backdropMouseDown = false;
     const modal = document.getElementById("bulkEditModal");
     if (modal) modal.classList.remove("show");
     if (_openedFromShortcut) {
@@ -682,6 +931,8 @@ async function applyBulkEditChanges() {
         applyBtn.textContent = t("bulk.applying", {}, "Applying...");
     }
 
+    const keepSelection = Boolean(document.getElementById("bulkKeepSelection")?.checked);
+
     try {
         const res = await fetch(`${API_BASE}/rules/bulk-edit`, {
             method: "POST",
@@ -692,9 +943,14 @@ async function applyBulkEditChanges() {
         if (res.ok && data.ok) {
             const upd = data.updated_count || 0;
             const skp = data.skipped_count || 0;
+            if (keepSelection) {
+                _openedFromShortcut = false;
+            }
             closeBulkEditModal();
-            clearSelectedRuleIds();
-            setBulkModeActive(false);
+            if (!keepSelection) {
+                clearSelectedRuleIds();
+                setBulkModeActive(false);
+            }
             refreshBulkSelectionBar();
             if (skp > 0) {
                 showToast(t("bulk.applied_partial", { updated: upd, skipped: skp }, `Updated ${upd} port(s), skipped ${skp} incompatible`), "warn");
@@ -726,6 +982,47 @@ async function applyBulkEditChanges() {
     }
 }
 
+async function deleteSelectedBulkRules() {
+    const selectedIds = getSelectedRuleIds();
+    if (selectedIds.length === 0) {
+        showToast(t("bulk.select_first", {}, "Select at least one port rule first"), "warn");
+        return;
+    }
+    const confirmed = await askConfirm(
+        t("bulk.delete_confirm_title", {}, "Delete Selected Ports?"),
+        t("bulk.delete_confirm_msg", { count: selectedIds.length }, `Delete ${selectedIds.length} selected port rule(s)? Forwarding on these ports will stop immediately.`),
+        { confirmText: t("bulk.delete_confirm_btn", {}, "Delete Selected"), variant: "danger" }
+    );
+    if (!confirmed) return;
+
+    const delBtn = document.getElementById("btnBulkDeleteSelected");
+    if (delBtn) delBtn.disabled = true;
+
+    try {
+        const res = await fetch(`${API_BASE}/rules/bulk-delete`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ rule_ids: selectedIds })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+            clearSelectedRuleIds();
+            renderRules(currentRules, lastRuntime);
+            refreshBulkSelectionBar();
+            showToast(t("bulk.deleted_ok", { count: data.deleted_count || selectedIds.length }, `Deleted ${data.deleted_count || selectedIds.length} port(s)`), "success");
+            if (typeof _fetchStatusCb === "function") {
+                await _fetchStatusCb();
+            }
+        } else {
+            showToast(data.error || t("bulk.delete_failed", {}, "Failed to delete selected ports"), "error");
+        }
+    } catch (err) {
+        showToast(t("bulk.network_error", {}, "Network error deleting selected ports"), "error");
+    } finally {
+        refreshBulkSelectionBar();
+    }
+}
+
 export function initBulkEdit(fetchStatusCallback) {
     _fetchStatusCb = fetchStatusCallback;
 
@@ -733,6 +1030,7 @@ export function initBulkEdit(fetchStatusCallback) {
     const btnExit = document.getElementById("btnExitBulkMode");
     const btnSelectAll = document.getElementById("btnBulkSelectAll");
     const btnClear = document.getElementById("btnBulkClearSelection");
+    const btnDeleteSel = document.getElementById("btnBulkDeleteSelected");
     const btnOpenModal = document.getElementById("btnOpenBulkEditModal");
     const ipSelect = document.getElementById("bulkQuickIpSelect");
     const catSelect = document.getElementById("bulkQuickCatSelect");
@@ -773,15 +1071,19 @@ export function initBulkEdit(fetchStatusCallback) {
 
     if (btnSelectAll) {
         btnSelectAll.addEventListener("click", () => {
-            // Select visible rendered rules so active search/filters are respected.
-            const visibleCards = Array.from(document.querySelectorAll('#rulesContainer [id^="rule-card-"]'));
-            const visibleIds = visibleCards
-                .map(el => decodeURIComponent(el.id.slice("rule-card-".length)))
-                .filter(Boolean);
+            const visibleIds = getVisibleRuleIdsInDom();
             const targetIds = visibleIds.length > 0
                 ? visibleIds
                 : (Array.isArray(currentRules) ? currentRules : []).map(r => getRuleId(r)).filter(Boolean);
-            setSelectedRuleIds(targetIds);
+            const currentSet = new Set(getSelectedRuleIds());
+            const allSelected = targetIds.length > 0 && targetIds.every(id => currentSet.has(id));
+            if (allSelected) {
+                targetIds.forEach(id => currentSet.delete(id));
+                setSelectedRuleIds(Array.from(currentSet));
+            } else {
+                targetIds.forEach(id => currentSet.add(id));
+                setSelectedRuleIds(Array.from(currentSet));
+            }
             renderRules(currentRules, lastRuntime);
             refreshBulkSelectionBar();
         });
@@ -795,9 +1097,14 @@ export function initBulkEdit(fetchStatusCallback) {
         });
     }
 
+    if (btnDeleteSel) {
+        btnDeleteSel.addEventListener("click", deleteSelectedBulkRules);
+    }
+
     if (ipSelect) {
         ipSelect.addEventListener("change", () => {
             const ip = ipSelect.value;
+            if (catSelect) catSelect.value = "";
             if (!ip) return;
             const match = collectTargetIpIndex(currentRules).find(x => x.ip === ip);
             if (match) {
@@ -811,15 +1118,9 @@ export function initBulkEdit(fetchStatusCallback) {
     if (catSelect) {
         catSelect.addEventListener("change", () => {
             const cat = catSelect.value;
+            if (ipSelect) ipSelect.value = "";
             if (!cat) return;
-            const ids = (Array.isArray(currentRules) ? currentRules : [])
-                .filter(r => {
-                    const rc = String(r.category || "").trim();
-                    return cat === "__uncategorized__" ? !rc : rc === cat;
-                })
-                .map(r => getRuleId(r))
-                .filter(Boolean);
-            setSelectedRuleIds(ids);
+            setSelectedRuleIds(getCategoryRuleIds(cat));
             renderRules(currentRules, lastRuntime);
             refreshBulkSelectionBar();
         });
@@ -831,17 +1132,22 @@ export function initBulkEdit(fetchStatusCallback) {
             if (!chip) return;
             const ip = chip.dataset.bulkIp || "";
             const match = collectTargetIpIndex(currentRules).find(x => x.ip === ip);
-            if (match) {
+            if (!match) return;
+            const curSet = new Set(getSelectedRuleIds());
+            const allAlready = match.ruleIds.every(id => curSet.has(id));
+            if (allAlready && curSet.size === match.ruleIds.length) {
+                clearSelectedRuleIds();
+            } else {
                 setSelectedRuleIds(match.ruleIds);
-                renderRules(currentRules, lastRuntime);
-                refreshBulkSelectionBar();
             }
+            renderRules(currentRules, lastRuntime);
+            refreshBulkSelectionBar();
         });
     }
 
     if (btnOpenModal) {
         btnOpenModal.addEventListener("click", () => {
-            const selectedIp = ipSelect ? ipSelect.value : "";
+            const selectedIp = (ipSelect && ipSelect.value) ? ipSelect.value : "";
             openBulkEditModal(selectedIp);
         });
     }
@@ -867,8 +1173,58 @@ export function initBulkEdit(fetchStatusCallback) {
         });
     }
 
+    const actionSwitcher = document.getElementById("bulkActionSwitcher");
+    if (actionSwitcher) {
+        actionSwitcher.addEventListener("click", (ev) => {
+            const pill = ev.target.closest(".bulk-action-pill");
+            if (!pill) return;
+            setBulkActionMode(pill.dataset.bulkAction || "update");
+            syncBulkActionScopeVisibility();
+            updateBulkScopeHint();
+            updateAdvancedActiveBadge();
+            scheduleBulkPreview();
+        });
+    }
+
     const modal = document.getElementById("bulkEditModal");
     if (modal) {
+        // Track mousedown on backdrop so text-selection drags released outside don't accidentally close modal
+        modal.addEventListener("mousedown", (ev) => {
+            _backdropMouseDown = (ev.target === modal);
+        });
+        modal.addEventListener("click", (ev) => {
+            if (_backdropMouseDown && ev.target === modal) closeBulkEditModal();
+            _backdropMouseDown = false;
+        });
+
+        // Exclude single port directly from preview or 1-click enable Skip Incompatible
+        modal.addEventListener("click", (ev) => {
+            const skipQuickBtn = ev.target.closest("#btnBulkQuickEnableSkip");
+            if (skipQuickBtn) {
+                const skipChk = document.getElementById("bulkSkipIncompatible");
+                if (skipChk) {
+                    skipChk.checked = true;
+                    scheduleBulkPreview();
+                }
+                return;
+            }
+            const exclBtn = ev.target.closest(".bulk-preview-exclude");
+            if (exclBtn) {
+                const rid = exclBtn.dataset.excludeRuleId;
+                if (!rid) return;
+                const remaining = getSelectedRuleIds().filter(id => id !== rid);
+                if (remaining.length === 0) return;
+                setSelectedRuleIds(remaining);
+                renderRules(currentRules, lastRuntime);
+                refreshBulkSelectionBar();
+                const remainingRules = getSelectedRuleObjects();
+                renderBulkSummaryHeader(remainingRules);
+                syncMatchIpSelectOptions(remainingRules);
+                updateBulkScopeHint();
+                scheduleBulkPreview();
+            }
+        });
+
         modal.addEventListener("change", (ev) => {
             const target = ev.target;
             if (target.classList?.contains("bulk-opt-toggle")) {
@@ -878,6 +1234,7 @@ export function initBulkEdit(fetchStatusCallback) {
                     row.classList.toggle("is-enabled", on);
                     row.querySelectorAll(".bulk-opt-input").forEach(el => {
                         el.disabled = !on;
+                        if (!on) el.value = "";
                     });
                     if (on) {
                         const firstInp = row.querySelector(".bulk-opt-input");
@@ -894,8 +1251,16 @@ export function initBulkEdit(fetchStatusCallback) {
                     if (isExplicit) portInp.focus();
                 }
             }
-            if (target.id === "bulkDestAction" || target.id === "bulkMatchMode") {
+            if (target.id === "bulkFieldType") {
+                updateDsrFieldHighlights(target.value);
+            }
+            if (target.id === "bulkDestAction") {
+                setBulkActionMode(target.value);
                 syncBulkActionScopeVisibility();
+            }
+            if (target.id === "bulkMatchMode" || target.id === "bulkMatchIpSelect" || target.id === "bulkMatchPriority") {
+                syncBulkActionScopeVisibility();
+                updateBulkScopeHint();
             }
             if (target.id === "bulkRulePolicy") {
                 const bVal = target.value || "__keep__";
@@ -907,23 +1272,36 @@ export function initBulkEdit(fetchStatusCallback) {
         });
 
         modal.addEventListener("input", (ev) => {
+            if (ev.target.id === "bulkMatchPriority") {
+                updateBulkScopeHint();
+            }
             if (ev.target.closest(".bulk-quick-field, .bulk-field-row, .bulk-scope-box, .rule-policy-card")) {
                 updateAdvancedActiveBadge();
                 scheduleBulkPreview();
             }
         });
 
-        const targetIpInp = document.getElementById("bulkFieldTarget");
-        if (targetIpInp) {
-            targetIpInp.addEventListener("keydown", (ev) => {
-                if (ev.key === "Enter") {
-                    ev.preventDefault();
-                    const { hasMutation } = buildBulkPayloadFromModal();
-                    if (hasMutation) {
-                        applyBulkEditChanges();
-                    }
+        modal.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter" && ev.target.tagName === "INPUT" && ev.target.type !== "checkbox") {
+                ev.preventDefault();
+                const { hasMutation } = buildBulkPayloadFromModal();
+                const applyNow = document.getElementById("btnApplyBulkEdit");
+                if (hasMutation && applyNow && !applyNow.disabled) {
+                    applyBulkEditChanges();
+                } else if (hasMutation) {
+                    scheduleBulkPreview();
                 }
-            });
-        }
+            }
+        });
     }
+
+    document.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Escape") return;
+        const confirmModal = document.getElementById("confirmModal");
+        if (confirmModal && confirmModal.classList.contains("show")) return;
+        const bulkModal = document.getElementById("bulkEditModal");
+        if (bulkModal && bulkModal.classList.contains("show")) {
+            closeBulkEditModal();
+        }
+    });
 }

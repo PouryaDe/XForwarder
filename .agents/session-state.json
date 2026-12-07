@@ -1,14 +1,14 @@
 {
-  "last_updated": "2026-12-06T00:30:00+03:30",
-  "active_task": "ESP-Reverse Rebuild Fix & Kernel TCP Memory Pressure Tuning (v1.20.2)",
+  "last_updated": "2026-12-07T08:52:00+03:30",
+  "active_task": "Quick Bulk Edit UX Overhaul & Safety Guards (v1.24.1)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Fixed ESP-Direct reverse rebuild overrides, endpoint metadata fallback, watchdog DIRECTION embedding, Kharej reverse initiation, and discovery cache invalidation",
-    "Added RAM-scaled net.ipv4.tcp_mem (25%/37.5%/50% of 4KB RAM pages with <256MB guard) and net.ipv4.tcp_orphan_retries = 2 in core/kernel_tuner.py",
-    "Synchronized SemVer v1.20.2, updated AGENTS.md, .agents/AGENTS.md, .agents/rules/03-networking-and-kernel.md, and Experience 037",
-    "Added edge-case unit tests in tests/test_kernel_tuner.py and tests/test_tunnels_and_nodes.py"
+    "Made #bulkSelectionBar sticky outside .rules-controls-bar with Shift+Click visible-range selection, Select/Deselect All toggle, and #btnBulkDeleteSelected",
+    "Redesigned #bulkEditModal with fixed header/footer, 2-column desktop split with sticky live preview, 3-mode #bulkActionSwitcher, smart scope defaults, DSR auto-reveal, and #bulkTargetIpDatalist",
+    "Added AbortController + _previewRequestSeq race guard, _backdropMouseDown drag guard, syncMatchIpSelectOptions on preview exclusion, and double-click guard on bulk delete",
+    "Synchronized SemVer v1.24.1 across core/service_manager.py, xforwarder.sh, web/index.html, README.md, and tests; added i18n & Node ES-module unit tests"
   ],
   "next_steps": [],
-  "notes": "Verified live on 79.175.189.52, 206.71.158.29, and 206.71.158.26; verified locally via verify-all.py."
+  "notes": "Verified with python .agents/scripts/verify-all.py and graphify update ."
 }

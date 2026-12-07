@@ -9,6 +9,9 @@ Standard Library unittest only.
 
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -462,7 +465,12 @@ class TestBulkEdit(unittest.TestCase):
         with open(os.path.join(REPO_ROOT, "web", "js", "modules", "i18n.js"), "r", encoding="utf-8") as f:
             i18n_js = f.read()
 
-        for dom_id in ("btnBulkModeToggle", "bulkSelectionBar", "bulkEditModal", "bulkPreviewList", "btnApplyBulkEdit", "bulkQuickGrid", "bulkAdvancedDetails", "bulkFieldTarget"):
+        for dom_id in (
+            "btnBulkModeToggle", "bulkSelectionBar", "bulkEditModal", "bulkPreviewList",
+            "btnApplyBulkEdit", "bulkQuickGrid", "bulkAdvancedDetails", "bulkFieldTarget",
+            "btnBulkDeleteSelected", "bulkActionSwitcher", "bulkScopeHint", "bulkTargetIpDatalist",
+            "bulkKeepSelection", "bulkPreviewConflictHint", "bulkTabPathsBadge", "bulkTabRuleBadge",
+        ):
             self.assertIn(f'id="{dom_id}"', html)
         self.assertIn("./js/modules/bulk_edit.js", app_js)
         self.assertIn("initBulkEdit(fetchStatus)", app_js)
@@ -471,6 +479,10 @@ class TestBulkEdit(unittest.TestCase):
         self.assertIn('"bulk.mode_btn": "ویرایش گروهی"', i18n_js)
         self.assertIn('"bulk.keep_current": "— Keep Current —"', i18n_js)
         self.assertIn('"bulk.keep_current": "— بدون تغییر —"', i18n_js)
+        self.assertIn('"bulk.action_update_short": "Update Paths"', i18n_js)
+        self.assertIn('"bulk.action_update_short": "ویرایش مسیرها"', i18n_js)
+        self.assertIn('"bulk.keep_selection": "Keep selected ports after apply"', i18n_js)
+        self.assertIn('"bulk.keep_selection": "نگه داشتن انتخاب‌ها بعد از اعمال"', i18n_js)
 
     def test_rule_only_patch_with_by_ip_mode_and_missing_id_skip_incompatible(self):
         """Verifies rule_patch works even if match.mode='by_ip' has empty target_ip, and missing IDs skip cleanly."""
@@ -557,6 +569,203 @@ class TestBulkEdit(unittest.TestCase):
                     os.environ.pop("XFWD_CONFIG_PATH", None)
                 else:
                     os.environ["XFWD_CONFIG_PATH"] = old_env
+
+    def test_bulk_edit_all_i18n_keys_sticky_placement_and_safety_guards(self):
+        """Ensures every bulk.* i18n key exists in EN & FA, sticky bar is outside header card, and race/drag guards exist."""
+        with open(os.path.join(REPO_ROOT, "web", "index.html"), "r", encoding="utf-8") as f:
+            html = f.read()
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "bulk_edit.js"), "r", encoding="utf-8") as f:
+            bulk_js = f.read()
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "i18n.js"), "r", encoding="utf-8") as f:
+            i18n_js = f.read()
+
+        # Every bulk.* key referenced in index.html or bulk_edit.js must appear >= 2 times in i18n.js (EN + FA)
+        referenced_keys = set(re.findall(r'data-i18n(?:-placeholder)?="(bulk\.[^"]+)"', html))
+        referenced_keys.update(re.findall(r'\bt\(\s*"(bulk\.[^"]+)"', bulk_js))
+        self.assertGreaterEqual(len(referenced_keys), 30)
+        for key in sorted(referenced_keys):
+            count_in_i18n = i18n_js.count(f'"{key}":')
+            self.assertGreaterEqual(count_in_i18n, 2, f"Missing EN or FA translation for {key}")
+
+        # Sticky bulkSelectionBar must sit AFTER .rules-controls-bar and BEFORE #rulesContainer
+        pos_header = html.find('class="rules-controls-bar"')
+        pos_bar = html.find('id="bulkSelectionBar"')
+        pos_grid = html.find('id="rulesContainer"')
+        self.assertTrue(0 < pos_header < pos_bar < pos_grid)
+
+        # Verify AbortController race guard, backdrop drag guard, priority clamp, and IP dropdown resync
+        self.assertIn("new AbortController()", bulk_js)
+        self.assertIn("_previewRequestSeq", bulk_js)
+        self.assertIn("_backdropMouseDown", bulk_js)
+        self.assertIn("getNormalizedMatchPriority", bulk_js)
+        self.assertIn("syncMatchIpSelectOptions", bulk_js)
+
+    def test_bulk_edit_js_module_unit_behavior(self):
+        """Runs behavioral ES-module tests for bulk_edit.js and rules.js when Node.js is present."""
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js not installed in environment")
+
+        bulk_uri = "file:///" + os.path.join(REPO_ROOT, "web", "js", "modules", "bulk_edit.js").replace("\\", "/")
+        rules_uri = "file:///" + os.path.join(REPO_ROOT, "web", "js", "modules", "rules.js").replace("\\", "/")
+        state_uri = "file:///" + os.path.join(REPO_ROOT, "web", "js", "modules", "state.js").replace("\\", "/")
+
+        js_script = f"""
+import assert from "node:assert/strict";
+
+const store = new Map();
+globalThis.localStorage = {{
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+}};
+
+function makeEl(id, tag = "div", collapsed = false) {{
+    const classes = new Set();
+    const attrs = {{ _collapsed: collapsed }};
+    return {{
+        id,
+        tagName: tag.toUpperCase(),
+        type: tag === "input" ? "text" : "",
+        value: "",
+        checked: false,
+        disabled: false,
+        open: false,
+        innerHTML: "",
+        textContent: "",
+        style: {{}},
+        dataset: {{}},
+        options: [],
+        children: [],
+        _listeners: {{}},
+        _closestCollapsed: false,
+        classList: {{
+            add: (...cs) => cs.forEach(c => classes.add(c)),
+            remove: (...cs) => cs.forEach(c => classes.delete(c)),
+            toggle: (c, f) => {{
+                const on = f === undefined ? !classes.has(c) : Boolean(f);
+                if (on) classes.add(c); else classes.delete(c);
+                return on;
+            }},
+            contains: (c) => classes.has(c),
+        }},
+        addEventListener(ev, fn) {{
+            if (!this._listeners[ev]) this._listeners[ev] = [];
+            this._listeners[ev].push(fn);
+        }},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: (sel) => (sel.includes("is-collapsed") && attrs._collapsed ? {{}} : null),
+        setAttribute: (k, v) => {{ attrs[k] = v; }},
+        focus: () => {{}},
+        _attrs: attrs,
+    }};
+}}
+
+const domIds = [
+    "bulkSelectionBar", "btnBulkModeToggle", "bulkSelectedCount", "btnOpenBulkEditModal",
+    "btnBulkDeleteSelected", "btnBulkSelectAll", "bulkQuickIpSelect", "bulkQuickCatSelect",
+    "bulkIpChips", "bulkEditModal", "bulkModalCountPill", "bulkTypeSummaryBadges",
+    "bulkTabPaths", "bulkTabRule", "bulkFieldTarget", "bulkFieldType", "bulkFieldTunnelIface",
+    "bulkFieldIngressIface", "bulkFieldEnabled", "bulkFieldPortMode", "bulkFieldPort",
+    "bulkFieldProxyProto", "bulkFieldIsRelay", "bulkRuleProto", "bulkRuleOverride",
+    "bulkRulePolicy", "bulkPolicyDescBox", "bulkPolicyParamsBox", "bulkAdvancedDetails",
+    "bulkSkipIncompatible", "bulkDestAction", "bulkMatchMode", "bulkMatchIpSelect",
+    "bulkMatchPriority", "bulkMatchModeGroup", "bulkMatchIpGroup", "bulkMatchPrioGroup",
+    "bulkInsertPosGroup", "bulkQuickGrid", "bulkDestFieldsGrid", "bulkScopeHint",
+    "bulkPreviewStats", "bulkPreviewList", "bulkPreviewConflictHint", "btnApplyBulkEdit",
+    "bulkAdvActiveBadge", "bulkTabPathsBadge", "bulkTabRuleBadge", "bulkTargetIpDatalist",
+    "bulkKeepSelection", "rulesContainer"
+];
+const elements = new Map(domIds.map(id => [id, makeEl(id, id.includes("Select") ? "select" : "div")]));
+const cardEls = [
+    makeEl("rule-card-r1", "div", false),
+    makeEl("rule-card-r2", "div", false),
+    makeEl("rule-card-r3", "div", true),
+    makeEl("rule-card-r4", "div", false),
+];
+cardEls.forEach(c => elements.set(c.id, c));
+
+globalThis.document = {{
+    getElementById: (id) => elements.get(id) || null,
+    querySelectorAll: (sel) => {{
+        if (sel === '#rulesContainer [id^="rule-card-"]') return cardEls;
+        return [];
+    }},
+    addEventListener: () => {{}},
+}};
+globalThis.window = globalThis;
+globalThis.addEventListener = () => {{}};
+globalThis.removeEventListener = () => {{}};
+globalThis.dispatchEvent = () => true;
+globalThis.location = {{ pathname: "/", search: "", origin: "http://127.0.0.1" }};
+globalThis.requestAnimationFrame = (cb) => cb();
+
+const stateMod = await import("{state_uri}");
+const rulesMod = await import("{rules_uri}");
+const bulkMod = await import("{bulk_uri}");
+
+const sampleRules = [
+    {{ id: "r1", port: 443, category: "A", destinations: [{{ priority: 1, type: "haproxy", target: "10.88.1.2" }}] }},
+    {{ id: "r2", port: 8443, category: "A", destinations: [{{ priority: 1, type: "nftables", target: "10.88.1.3", lb_enabled: true, lb_targets: [{{ target: "10.88.1.2" }}, {{ target: "10.88.1.4" }}] }}] }},
+    {{ id: "r4", port: 2053, category: "B", destinations: [{{ priority: 1, type: "haproxy", target: "2001:db8::1" }}] }},
+];
+stateMod.setCurrentRules(sampleRules);
+stateMod.setLastNetwork({{ tunnel_interfaces: [{{ name: "gre1", type: "GRE", ip: "10.88.1.1", peer_ip: "10.88.1.2", state: "UP" }}], server_ips: [], primary_interface: "eth0" }});
+
+// 1. collectTargetIpIndex deduplicates across LB pool and sorts by rule count
+const idx = bulkMod.collectTargetIpIndex(sampleRules);
+assert.equal(idx[0].ip, "10.88.1.2");
+assert.equal(idx[0].count, 2);
+
+// 2. getVisibleRuleIdsInDom skips collapsed card r3
+const visible = rulesMod.getVisibleRuleIdsInDom();
+assert.deepEqual(visible, ["r1", "r2", "r4"]);
+
+// 3. Shift+Click range selection selects visible range [r1..r4] cleanly
+rulesMod.setBulkModeActive(true);
+rulesMod.clearSelectedRuleIds();
+rulesMod.toggleRuleSelection("r1");
+rulesMod.toggleRuleSelection("r4", {{ shiftKey: true, stopPropagation: () => {{}} }});
+assert.deepEqual(rulesMod.getSelectedRuleIds().sort(), ["r1", "r2", "r4"]);
+
+// 4. Smart default scope: mixed IPs -> by_priority (#1); single shared IP -> by_ip
+bulkMod.openBulkEditModal("");
+assert.equal(elements.get("bulkMatchMode").value, "by_priority");
+rulesMod.setSelectedRuleIds(["r4"]);
+bulkMod.openBulkEditModal("");
+assert.equal(elements.get("bulkMatchMode").value, "by_ip");
+
+// 5. Out-of-order preview abort/sequence guard drops stale response
+let resolvers = [];
+let abortCount = 0;
+globalThis.AbortController = class {{
+    constructor() {{ this.signal = {{ aborted: false }}; }}
+    abort() {{ this.signal.aborted = true; abortCount += 1; }}
+}};
+globalThis.fetch = () => new Promise((resolve) => resolvers.push(resolve));
+elements.get("bulkFieldTarget").value = "10.88.9.9";
+bulkMod.scheduleBulkPreview();
+await new Promise(r => setTimeout(r, 240));
+elements.get("bulkFieldTarget").value = "10.88.9.10";
+bulkMod.scheduleBulkPreview();
+await new Promise(r => setTimeout(r, 240));
+assert.equal(abortCount, 1);
+assert.equal(resolvers.length, 2);
+// Resolve stale request #1 with an error AFTER request #2 started, then resolve #2 with ready=1
+resolvers[0]({{ ok: true, json: async () => ({{ ok: true, can_apply: false, summary: {{ ready_count: 0, unchanged_count: 0, error_count: 1 }}, results: [] }}) }});
+resolvers[1]({{ ok: true, json: async () => ({{ ok: true, can_apply: true, summary: {{ ready_count: 1, unchanged_count: 0, error_count: 0 }}, results: [{{ rule_id: "r4", port: 2053, status: "ready", notes: ["ok"] }}] }}) }});
+await new Promise(r => setTimeout(r, 20));
+assert.equal(elements.get("btnApplyBulkEdit").disabled, false);
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module", "-e", js_script],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, f"JS bulk_edit unit tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ const expandedLbPools = new Set();
 let collapsedCategories = new Set();
 let bulkModeActive = false;
 const selectedRuleIds = new Set();
+let lastBulkAnchorRuleId = null;
 
 export function isBulkModeActive() {
     return bulkModeActive;
@@ -29,6 +30,7 @@ export function isBulkModeActive() {
 
 export function setBulkModeActive(val) {
     bulkModeActive = Boolean(val);
+    if (!bulkModeActive) lastBulkAnchorRuleId = null;
 }
 
 export function getSelectedRuleIds() {
@@ -46,19 +48,70 @@ export function setSelectedRuleIds(ids) {
 
 export function clearSelectedRuleIds() {
     selectedRuleIds.clear();
+    lastBulkAnchorRuleId = null;
 }
 
+/**
+ * Returns visible rule IDs in DOM order, skipping cards inside collapsed category sections
+ * so "Select All" and Shift+Click range selection only target visible rules.
+ */
+export function getVisibleRuleIdsInDom() {
+    const cards = Array.from(document.querySelectorAll('#rulesContainer [id^="rule-card-"]'));
+    return cards
+        .filter(el => !el.closest(".rule-category-section.is-collapsed"))
+        .map(el => {
+            try {
+                return decodeURIComponent(el.id.slice("rule-card-".length));
+            } catch (_) {
+                return "";
+            }
+        })
+        .filter(Boolean);
+}
+
+/**
+ * Toggles a rule's bulk selection state, supporting Shift+Click contiguous range selection.
+ */
 export function toggleRuleSelection(ruleId, event = null) {
     if (event) {
         event.stopPropagation();
     }
     const id = String(ruleId || "");
     if (!id) return;
+
+    const isShift = Boolean(event && event.shiftKey && lastBulkAnchorRuleId && lastBulkAnchorRuleId !== id);
+    if (isShift) {
+        const visibleIds = getVisibleRuleIdsInDom();
+        const aIdx = visibleIds.indexOf(lastBulkAnchorRuleId);
+        const bIdx = visibleIds.indexOf(id);
+        if (aIdx !== -1 && bIdx !== -1) {
+            const [lo, hi] = aIdx < bIdx ? [aIdx, bIdx] : [bIdx, aIdx];
+            const targetState = !selectedRuleIds.has(id);
+            for (let i = lo; i <= hi; i += 1) {
+                const rid = visibleIds[i];
+                if (targetState) selectedRuleIds.add(rid);
+                else selectedRuleIds.delete(rid);
+                const cardEl = document.getElementById(`rule-card-${encodeInlineParam(rid)}`);
+                if (cardEl) {
+                    cardEl.classList.toggle("is-bulk-selected", targetState);
+                    const chk = cardEl.querySelector(".rule-select-check input[type='checkbox']");
+                    if (chk) chk.checked = targetState;
+                }
+            }
+            lastBulkAnchorRuleId = id;
+            if (typeof window !== "undefined" && typeof window.refreshBulkSelectionBar === "function") {
+                window.refreshBulkSelectionBar();
+            }
+            return;
+        }
+    }
+
     if (selectedRuleIds.has(id)) {
         selectedRuleIds.delete(id);
     } else {
         selectedRuleIds.add(id);
     }
+    lastBulkAnchorRuleId = id;
     const isSel = selectedRuleIds.has(id);
     const cardEl = document.getElementById(`rule-card-${encodeInlineParam(id)}`);
     if (cardEl) {
