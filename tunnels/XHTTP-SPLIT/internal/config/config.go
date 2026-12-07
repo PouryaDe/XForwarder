@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sort"
 	"strings"
 )
 
 // Config defines the runtime parameters for one xhttp-split relay endpoint.
 type Config struct {
 	Role                  string            `json:"role"`
+	SecurityMode          string            `json:"security_mode,omitempty"`
 	ListenAddr            string            `json:"listen_addr"`
 	DownloadListenAddr    string            `json:"download_listen_addr,omitempty"`
 	BackhaulAddr          string            `json:"backhaul_addr,omitempty"`
@@ -34,22 +36,50 @@ type Config struct {
 // Defaults fills sensible defaults for optional configuration fields.
 func (c *Config) Defaults() {
 	c.Role = strings.ToLower(strings.TrimSpace(c.Role))
+	c.SecurityMode = strings.ToLower(strings.TrimSpace(c.SecurityMode))
+	if c.SecurityMode == "" {
+		c.SecurityMode = "tls"
+	}
 	if c.LinkServerName == "" {
 		c.LinkServerName = "xhttp-exit.internal"
 	}
 	if c.PoolLanes <= 0 {
-		// Default to 4 lanes to balance concurrent XHTTP streams and prevent single-TCP HoL blocking.
-		c.PoolLanes = 4
+		// Default to 8 whitened H2 lanes to spread uploads and isolate ECMP/DPI packet loss.
+		c.PoolLanes = 8
 	}
 	if c.StatusListen == "" {
 		c.StatusListen = "127.0.0.1:19181"
 	}
 }
 
+// DefaultInboundTarget returns the primary local target for raw L4 passthrough modes.
+func (c Config) DefaultInboundTarget() string {
+	if len(c.InboundRoutes) == 0 {
+		return ""
+	}
+	if t := strings.TrimSpace(c.InboundRoutes["/"]); t != "" {
+		return t
+	}
+	keys := make([]string, 0, len(c.InboundRoutes))
+	for k := range c.InboundRoutes {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if t := strings.TrimSpace(c.InboundRoutes[k]); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
 // Validate verifies required fields and bounds for the configured role.
 func (c *Config) Validate() error {
 	if c.Role != "upload" && c.Role != "exit" {
 		return errors.New("role must be 'upload' or 'exit'")
+	}
+	if c.SecurityMode != "tls" && c.SecurityMode != "reality" {
+		return errors.New("security_mode must be 'tls' or 'reality'")
 	}
 	if _, _, err := net.SplitHostPort(c.ListenAddr); err != nil {
 		return fmt.Errorf("invalid listen_addr %q: %w", c.ListenAddr, err)
@@ -101,15 +131,15 @@ func (c *Config) Validate() error {
 		if _, _, err := net.SplitHostPort(c.BackhaulAddr); err != nil {
 			return fmt.Errorf("invalid backhaul_addr %q: %w", c.BackhaulAddr, err)
 		}
-		if c.PublicCertFile == "" || c.PublicKeyFile == "" {
-			return errors.New("public_cert_file and public_key_file are required for upload role")
+		if c.SecurityMode == "tls" && (c.PublicCertFile == "" || c.PublicKeyFile == "") {
+			return errors.New("public_cert_file and public_key_file are required for upload role in tls mode")
 		}
 	} else if c.DownloadListenAddr != "" {
 		if _, _, err := net.SplitHostPort(c.DownloadListenAddr); err != nil {
 			return fmt.Errorf("invalid download_listen_addr %q: %w", c.DownloadListenAddr, err)
 		}
-		if c.PublicCertFile == "" || c.PublicKeyFile == "" {
-			return errors.New("public_cert_file and public_key_file are required when download_listen_addr is set")
+		if c.SecurityMode == "tls" && (c.PublicCertFile == "" || c.PublicKeyFile == "") {
+			return errors.New("public_cert_file and public_key_file are required when download_listen_addr is set in tls mode")
 		}
 	}
 	return nil

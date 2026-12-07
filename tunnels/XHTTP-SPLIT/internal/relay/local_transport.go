@@ -25,16 +25,28 @@ var hopByHopHeaders = map[string]bool{
 }
 
 // localStreamTransport forwards HTTP/1.1 requests to a local loopback upstream with zero
-// request-body buffering so long-lived XHTTP stream-up POST bodies flush immediately.
+// request-body buffering so long-lived XHTTP stream-up POST bodies flush immediately,
+// while pooling non-streaming requests to avoid loopback TIME_WAIT churn.
 type localStreamTransport struct {
 	dialer *net.Dialer
+	pooled *http.Transport
 }
 
 func newLocalStreamTransport() *localStreamTransport {
+	d := &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
 	return &localStreamTransport{
-		dialer: &net.Dialer{
-			Timeout:   5 * time.Second,
-			KeepAlive: 30 * time.Second,
+		dialer: d,
+		pooled: &http.Transport{
+			DialContext:         d.DialContext,
+			DisableCompression:  true,
+			MaxIdleConns:        128,
+			MaxIdleConnsPerHost: 64,
+			IdleConnTimeout:     90 * time.Second,
+			ReadBufferSize:      32 * 1024,
+			WriteBufferSize:     32 * 1024,
 		},
 	}
 }
@@ -138,8 +150,11 @@ func streamRequestBody(ctx context.Context, conn net.Conn, body io.ReadCloser, c
 	}
 }
 
-// RoundTrip dials req.URL.Host, writes headers unbuffered, and streams req.Body chunk-by-chunk.
+// RoundTrip pools non-streaming requests and streams chunked/finite bodies unbuffered.
 func (t *localStreamTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body == nil || req.ContentLength == 0 {
+		return t.pooled.RoundTrip(req)
+	}
 	conn, err := t.dialer.DialContext(req.Context(), "tcp", req.URL.Host)
 	if err != nil {
 		return nil, err

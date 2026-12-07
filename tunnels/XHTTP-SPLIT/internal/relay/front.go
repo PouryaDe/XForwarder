@@ -76,6 +76,7 @@ func (f *FrontListener) Accept() (net.Conn, error) {
 			_ = tc.SetNoDelay(true)
 			_ = tc.SetKeepAlive(true)
 			_ = tc.SetKeepAlivePeriod(30 * time.Second)
+			tuneTCPSocket(tc, 16*1024)
 		}
 		return conn, nil
 	}

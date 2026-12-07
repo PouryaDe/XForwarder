@@ -17,9 +17,52 @@ import (
 	"time"
 )
 
+type transportConnTracker struct {
+	mu     sync.Mutex
+	conns  []net.Conn
+	latest net.Conn
+}
+
+func (t *transportConnTracker) add(c net.Conn) {
+	if t == nil || c == nil {
+		return
+	}
+	t.mu.Lock()
+	t.latest = c
+	t.conns = append(t.conns, c)
+	t.mu.Unlock()
+}
+
+func (t *transportConnTracker) latestConn() net.Conn {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	c := t.latest
+	t.mu.Unlock()
+	return c
+}
+
+func (t *transportConnTracker) closeAll() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	conns := t.conns
+	t.conns = nil
+	t.latest = nil
+	t.mu.Unlock()
+	for _, c := range conns {
+		if c != nil {
+			_ = c.Close()
+		}
+	}
+}
+
 type laneEntry struct {
 	mu          sync.RWMutex
 	transport   *http.Transport
+	conns       *transportConnTracker
 	conn        net.Conn
 	createdAt   time.Time
 	maxAge      time.Duration
@@ -27,6 +70,7 @@ type laneEntry struct {
 	ewmaMs      float64
 	failCount   int
 	slowStreak  int
+	lossStreak  int
 	throttled   bool
 	lastRetrans uint32
 	lastSegsOut uint32
@@ -37,6 +81,7 @@ type laneEntry struct {
 type BackhaulPool struct {
 	backhaulAddr string
 	tlsCfg       *tls.Config
+	obfsKey      [32]byte
 	maxAgeBase   time.Duration
 	prewarm      bool
 	lanes        []*laneEntry
@@ -44,6 +89,8 @@ type BackhaulPool struct {
 	prewarms     *uint64
 	rotations    *uint64
 	dialer       *net.Dialer
+	rngMu        sync.Mutex
+	rng          *rand.Rand
 	onPeerStats  func(active int64, upBytes, dlBytes uint64, ok bool)
 }
 
@@ -83,6 +130,7 @@ func NewBackhaulPool(
 	p := &BackhaulPool{
 		backhaulAddr: backhaulAddr,
 		tlsCfg:       tlsCfg,
+		obfsKey:      deriveObfsKey(caPEM),
 		maxAgeBase:   time.Duration(maxAgeSec) * time.Second,
 		prewarm:      prewarm,
 		lanes:        make([]*laneEntry, poolLanes),
@@ -92,15 +140,20 @@ func NewBackhaulPool(
 			Timeout:   10 * time.Second,
 			KeepAlive: 30 * time.Second,
 		},
+		rng: rand.New(rand.NewSource(time.Now().UnixNano())),
 	}
 
 	now := time.Now()
 	for i := range p.lanes {
+		created := now
+		if p.maxAgeBase > 0 && len(p.lanes) > 1 {
+			created = now.Add(-time.Duration(i) * (p.maxAgeBase / time.Duration(len(p.lanes))))
+		}
 		entry := &laneEntry{
-			createdAt: now,
+			createdAt: created,
 			maxAge:    p.jitteredMaxAge(),
 		}
-		entry.transport = p.newTransport(entry)
+		entry.transport, entry.conns = p.newTransport(entry)
 		p.lanes[i] = entry
 	}
 	return p, nil
@@ -115,27 +168,38 @@ func (p *BackhaulPool) jitteredMaxAge() time.Duration {
 	if jitterSpan <= 0 {
 		return p.maxAgeBase
 	}
-	offset := rand.Int63n(jitterSpan) - jitterSpan/2
+	p.rngMu.Lock()
+	offset := p.rng.Int63n(jitterSpan) - jitterSpan/2
+	p.rngMu.Unlock()
 	return p.maxAgeBase + time.Duration(offset)
 }
 
-func (p *BackhaulPool) newTransport(entry *laneEntry) *http.Transport {
+func (p *BackhaulPool) newTransport(entry *laneEntry) (*http.Transport, *transportConnTracker) {
+	tracker := &transportConnTracker{}
 	dialFn := func(ctx context.Context, network, addr string) (net.Conn, error) {
-		c, err := p.dialer.DialContext(ctx, network, addr)
-		if err == nil && entry != nil {
-			if tc, ok := c.(*net.TCPConn); ok {
-				_ = tc.SetNoDelay(true)
-			}
+		rawConn, err := p.dialer.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		if tc, ok := rawConn.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
+		}
+		tuneTCPSocket(rawConn, 64*1024)
+		tracker.add(rawConn)
+		if entry != nil {
 			entry.mu.Lock()
-			entry.conn = c
-			entry.lastRetrans = 0
-			entry.lastSegsOut = 0
-			entry.throttled = false
+			if entry.conns == tracker {
+				entry.conn = rawConn
+				entry.lastRetrans = 0
+				entry.lastSegsOut = 0
+				entry.lossStreak = 0
+				entry.throttled = false
+			}
 			entry.mu.Unlock()
 		}
-		return c, err
+		return newClientObfsConn(rawConn, p.obfsKey), nil
 	}
-	return &http.Transport{
+	tr := &http.Transport{
 		DialContext:           dialFn,
 		TLSClientConfig:       p.tlsCfg.Clone(),
 		ForceAttemptHTTP2:     true,
@@ -148,6 +212,7 @@ func (p *BackhaulPool) newTransport(entry *laneEntry) *http.Transport {
 		ReadBufferSize:        64 * 1024,
 		WriteBufferSize:       64 * 1024,
 	}
+	return tr, tracker
 }
 
 func (p *BackhaulPool) probeTransport(ctx context.Context, tr *http.Transport) (float64, bool) {
@@ -216,7 +281,7 @@ func (p *BackhaulPool) rotateLane(ctx context.Context, entry *laneEntry) {
 	}
 	defer atomic.StoreUint32(&entry.rotating, 0)
 
-	fresh := p.newTransport(entry)
+	fresh, freshTracker := p.newTransport(entry)
 	var freshEwma float64
 	if p.prewarm {
 		if _, ok := p.probeTransport(ctx, fresh); ok {
@@ -231,12 +296,16 @@ func (p *BackhaulPool) rotateLane(ctx context.Context, entry *laneEntry) {
 
 	entry.mu.Lock()
 	old := entry.transport
+	oldTracker := entry.conns
 	entry.transport = fresh
+	entry.conns = freshTracker
+	entry.conn = freshTracker.latestConn()
 	entry.createdAt = time.Now()
 	entry.maxAge = p.jitteredMaxAge()
 	entry.ewmaMs = freshEwma
 	entry.failCount = 0
 	entry.slowStreak = 0
+	entry.lossStreak = 0
 	entry.throttled = false
 	entry.lastRetrans = 0
 	entry.lastSegsOut = 0
@@ -247,9 +316,17 @@ func (p *BackhaulPool) rotateLane(ctx context.Context, entry *laneEntry) {
 		atomic.AddUint64(p.rotations, 1)
 	}
 	if old != nil {
-		// Make-before-break: close idle connections in stages while active streams finish.
+		// Make-before-break: close idle connections in stages, then force-close remaining after 120s.
 		time.AfterFunc(15*time.Second, old.CloseIdleConnections)
 		time.AfterFunc(60*time.Second, old.CloseIdleConnections)
+		time.AfterFunc(120*time.Second, func() {
+			old.CloseIdleConnections()
+			if oldTracker != nil {
+				oldTracker.closeAll()
+			}
+		})
+	} else if oldTracker != nil {
+		time.AfterFunc(120*time.Second, oldTracker.closeAll)
 	}
 }
 
@@ -359,7 +436,7 @@ func (p *BackhaulPool) StartWarmers(ctx context.Context) {
 					if c == nil || alreadyThrottled {
 						continue
 					}
-					_, _, totRetrans, segsOut, ok := readTCPInfo(c)
+					rttMs, _, totRetrans, segsOut, ok := readTCPInfo(c)
 					if !ok {
 						continue
 					}
@@ -374,9 +451,25 @@ func (p *BackhaulPool) StartWarmers(ctx context.Context) {
 						}
 						lane.lastRetrans = totRetrans
 						lane.lastSegsOut = segsOut
-						throttledNow := (retransDelta >= 4 && segsDelta >= 10 && float64(retransDelta)/float64(segsDelta) >= 0.03) || retransDelta >= 10
-						if throttledNow {
-							lane.throttled = true
+						if rttMs >= 0.5 {
+							if lane.ewmaMs <= 0 {
+								lane.ewmaMs = rttMs
+							} else {
+								lane.ewmaMs = 0.25*rttMs + 0.75*lane.ewmaMs
+							}
+						}
+						throttledNow := false
+						if time.Since(lane.createdAt) < 6*time.Second {
+							lane.lossStreak = 0
+						} else {
+							highLoss := (segsDelta >= 15 && retransDelta >= 3 && float64(retransDelta)/float64(segsDelta) >= 0.05) || retransDelta >= 12
+							if highLoss {
+								lane.lossStreak++
+								lane.throttled = true
+								throttledNow = true
+							} else {
+								lane.lossStreak = 0
+							}
 						}
 						lane.mu.Unlock()
 						if throttledNow {
@@ -391,7 +484,7 @@ func (p *BackhaulPool) StartWarmers(ctx context.Context) {
 	}()
 
 	go func() {
-		ticker := time.NewTicker(30 * time.Second)
+		ticker := time.NewTicker(45 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
@@ -410,7 +503,8 @@ func (p *BackhaulPool) StartWarmers(ctx context.Context) {
 					fails := lane.failCount
 					ewma := lane.ewmaMs
 					tr := lane.transport
-					if bestEwma > 0 && ewma > bestEwma*2.5 && ewma > 300.0 {
+					lastProbe := lane.lastProbe
+					if bestEwma > 0 && ewma > bestEwma*1.35+15.0 {
 						lane.slowStreak++
 					} else {
 						lane.slowStreak = 0
@@ -420,7 +514,7 @@ func (p *BackhaulPool) StartWarmers(ctx context.Context) {
 
 					if fails >= 2 || slowHits >= 2 || (maxAge > 0 && age >= maxAge) {
 						go p.rotateLane(ctx, lane)
-					} else if p.prewarm {
+					} else if p.prewarm && time.Since(lastProbe) >= 40*time.Second {
 						p.warmTransport(ctx, lane, tr)
 					}
 
@@ -515,14 +609,18 @@ func (p *BackhaulPool) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// Close closes idle connections on all transports in the pool.
+// Close closes idle and tracked connections on all transports in the pool.
 func (p *BackhaulPool) Close() {
 	for _, entry := range p.lanes {
 		entry.mu.RLock()
 		tr := entry.transport
+		tracker := entry.conns
 		entry.mu.RUnlock()
 		if tr != nil {
 			tr.CloseIdleConnections()
+		}
+		if tracker != nil {
+			tracker.closeAll()
 		}
 	}
 }

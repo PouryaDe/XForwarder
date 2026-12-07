@@ -75,6 +75,8 @@ _IFACE_REGEX = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$")
 _HOST_DOMAIN_REGEX = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,251}[a-zA-Z0-9]$|^[a-zA-Z0-9]$")
 _ROUTE_PATH_REGEX = re.compile(r"^/[a-zA-Z0-9._/-]{1,64}$")
 _ABS_FILE_PATH_REGEX = re.compile(r"^/[a-zA-Z0-9_./+-]{1,256}$")
+_REALITY_PBK_REGEX = re.compile(r"^[A-Za-z0-9_-]{40,48}={0,2}$")
+_HEX_SID_REGEX = re.compile(r"^[0-9a-fA-F]{0,16}$")
 
 
 def _validate_host_port(val: str) -> bool:
@@ -600,11 +602,11 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
         if not _validate_host_port(inbound_target):
             return False, "XHTTP Split inbound_target must be a valid host:port (e.g. 127.0.0.1:19101)", {}
 
-        raw_ma = raw.get("max_age", 60)
+        raw_ma = raw.get("max_age", 300)
         if isinstance(raw_ma, bool):
             return False, "XHTTP Split max_age must be an integer (0 or 30-86400)", {}
         try:
-            max_age = int(raw_ma if raw_ma not in (None, "") else 60)
+            max_age = int(raw_ma if raw_ma not in (None, "") else 300)
         except (TypeError, ValueError):
             return False, "XHTTP Split max_age must be an integer (0 or 30-86400)", {}
         if max_age != 0 and not (30 <= max_age <= 86400):
@@ -651,6 +653,10 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
         clean["front_cidrs"] = ",".join(norm_cidrs)
         clean["cert_file"] = cert_file
         clean["key_file"] = key_file
+        sec_mode = str(raw.get("security_mode", "tls") or "tls").strip().lower()
+        if sec_mode not in ("tls", "reality"):
+            return False, "XHTTP Split security_mode must be 'tls' or 'reality'", {}
+        clean["security_mode"] = sec_mode
 
     return True, "", clean
 
@@ -738,13 +744,17 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
         if ls and rs and (ls != cfg["iran_public_ip"] or rs != cfg["kharej_public_ip"]):
             args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
     elif proto == "xhttp_split":
+        sec_mode = str(cfg.get("security_mode", "tls") or "tls").strip().lower()
+        if sec_mode not in ("tls", "reality"):
+            sec_mode = "tls"
         args.extend([
+            "--security-mode", sec_mode,
             "--port", str(cfg.get("port", 9443)),
             "--public-port", str(cfg.get("public_port", 443)),
             "--download-port", str(cfg.get("download_port", 8445)),
             "--route-path", str(cfg.get("route_path", "/xhttp")),
             "--inbound-target", str(cfg.get("inbound_target", "127.0.0.1:19101")),
-            "--max-age", str(cfg.get("max_age", 120)),
+            "--max-age", str(cfg.get("max_age", 300)),
             "--prewarm", "1" if cfg.get("prewarm", True) else "0",
             "--max-streams", str(cfg.get("max_streams", 0)),
         ])
@@ -756,7 +766,7 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
             args.extend(["--download-tls-name", str(cfg["download_tls_name"])])
         if cfg.get("front_cidrs"):
             args.extend(["--front-cidrs", str(cfg["front_cidrs"])])
-        if role == "iran" and cfg.get("cert_file") and cfg.get("key_file"):
+        if sec_mode != "reality" and role == "iran" and cfg.get("cert_file") and cfg.get("key_file"):
             args.extend(["--cert-file", str(cfg["cert_file"]), "--key-file", str(cfg["key_file"])])
     return " ".join(shlex.quote(a) for a in args)
 
@@ -1154,7 +1164,7 @@ def deploy_tunnel_pair_sync(
         record["ipx_profile"] = str(deploy_cfg.get("ipx_profile", "udp") or "udp")
     elif proto == "xhttp_split":
         for xk in (
-            "public_port", "download_port", "upload_domain", "download_domain", "download_tls_name",
+            "security_mode", "public_port", "download_port", "upload_domain", "download_domain", "download_tls_name",
             "route_path", "inbound_target", "max_age", "prewarm", "max_streams",
             "front_cidrs", "cert_file", "key_file",
         ):
@@ -1537,6 +1547,7 @@ def _read_endpoint_rebuild_metadata(
         "'port':c.get('PORT',''),'public_port':c.get('PUBLIC_PORT',''),'download_port':c.get('DOWNLOAD_PORT',''),'upload_domain':c.get('UPLOAD_DOMAIN',''),"
         "'download_domain':c.get('DOWNLOAD_DOMAIN',''),'download_tls_name':c.get('DOWNLOAD_TLS_NAME',''),"
         "'route_path':c.get('ROUTE_PATH',''),'inbound_target':c.get('INBOUND_TARGET',''),"
+        "'security_mode':c.get('SECURITY_MODE','tls'),"
         "'max_age':c.get('MAX_AGE',''),'prewarm':c.get('PREWARM',''),'max_streams':c.get('MAX_STREAMS',''),"
         "'front_cidrs':c.get('FRONT_CIDRS',''),'cert_file':c.get('CERT_FILE',''),'key_file':c.get('KEY_FILE','')}\n"
         "else:\n"
@@ -1759,6 +1770,7 @@ def _collect_rebuild_cfg(
             raw_pre = _pick((mrec or {}).get("prewarm"), ir_meta.get("prewarm"), ir_ep.get("prewarm"), True)
             raw_cfg["prewarm"] = raw_pre if isinstance(raw_pre, bool) else str(raw_pre).lower() in ("1", "true", "yes")
         for xsk, default_v in (
+            ("security_mode", "tls"),
             ("upload_domain", ""), ("download_domain", ""), ("download_tls_name", ""),
             ("route_path", "/xhttp"), ("inbound_target", "127.0.0.1:19101"),
             ("front_cidrs", ""), ("cert_file", ""), ("key_file", ""),
@@ -1918,7 +1930,7 @@ def _parse_tunnel_action_spec(payload: Any) -> Tuple[bool, str, Dict[str, Any]]:
                     return False, f"Rebuild {ik} override must be an integer", {}
         if "prewarm" in payload and payload.get("prewarm") is not None:
             overrides["prewarm"] = bool(payload["prewarm"]) if isinstance(payload["prewarm"], bool) else str(payload["prewarm"]).lower() in ("1", "true", "yes")
-        for xsk in ("upload_domain", "download_domain", "download_tls_name", "route_path", "inbound_target", "front_cidrs", "cert_file", "key_file"):
+        for xsk in ("security_mode", "upload_domain", "download_domain", "download_tls_name", "route_path", "inbound_target", "front_cidrs", "cert_file", "key_file"):
             if xsk in payload and payload[xsk] is not None:
                 if not isinstance(payload[xsk], str):
                     return False, f"Rebuild {xsk} override must be a string", {}
@@ -2807,34 +2819,108 @@ def build_xhttp_split_client_profile(
         route_path = "/" + route_path
     clean_remark = str(remark or "XForwarder-XHTTP").strip()[:64] or "XForwarder-XHTTP"
 
-    download_settings = {
-        "address": download_host,
-        "port": download_port,
-        "network": "xhttp",
-        "security": "tls",
-        "tlsSettings": {
-            "serverName": download_tls_name,
-            "alpn": ["h2", "http/1.1"],
+    sec_mode = str(cfg.get("security_mode") or "").strip().lower()
+    pbk = str(cfg.get("reality_public_key") or "").strip()
+    if not sec_mode:
+        sec_mode = "reality" if pbk else "tls"
+    if sec_mode not in ("tls", "reality"):
+        return False, "security_mode must be 'tls' or 'reality'", {}
+
+    if sec_mode == "reality":
+        if not pbk or not _REALITY_PBK_REGEX.fullmatch(pbk):
+            return False, "reality_public_key (pbk) must be a valid base64 X25519 key in reality mode", {}
+        sid = str(cfg.get("reality_short_id") or "").strip()
+        if sid and not _HEX_SID_REGEX.fullmatch(sid):
+            return False, "reality_short_id (sid) must be hex characters (0-16 chars)", {}
+        sni = str(cfg.get("reality_server_name") or cfg.get("download_tls_name") or "www.speedtest.net").strip()
+        if not (_HOST_DOMAIN_REGEX.fullmatch(sni) or _is_valid_ipv4(sni)):
+            return False, f"Invalid reality_server_name '{sni}'", {}
+        reality_settings = {
+            "serverName": sni,
             "fingerprint": "firefox",
-        },
-        "xhttpSettings": {
+            "publicKey": pbk,
+            "shortId": sid,
+        }
+        download_settings = {
+            "address": download_host,
+            "port": download_port,
+            "network": "xhttp",
+            "security": "reality",
+            "realitySettings": dict(reality_settings),
+            "xhttpSettings": {
+                "path": route_path,
+                "mode": "auto",
+            },
+        }
+        extra_obj = {"downloadSettings": download_settings}
+        params_dict = {
+            "encryption": "none",
+            "security": "reality",
+            "type": "xhttp",
+            "mode": "stream-up",
+            "sni": sni,
+            "fp": "firefox",
+            "pbk": pbk,
             "path": route_path,
-            "mode": "auto",
-        },
-    }
-    extra_obj = {"downloadSettings": download_settings}
-    params = urllib.parse.urlencode({
-        "encryption": "none",
-        "security": "tls",
-        "type": "xhttp",
-        "mode": "stream-up",
-        "sni": upload_host,
-        "fp": "firefox",
-        "alpn": "h2,http/1.1",
-        "path": route_path,
-        "extra": json.dumps(extra_obj, separators=(",", ":")),
-    })
-    uri = f"vless://{parsed_uuid}@{upload_host}:{upload_port}?{params}#{urllib.parse.quote(clean_remark)}"
+            "extra": json.dumps(extra_obj, separators=(",", ":")),
+        }
+        if sid:
+            params_dict["sid"] = sid
+        params = urllib.parse.urlencode(params_dict)
+        uri = f"vless://{parsed_uuid}@{upload_host}:{upload_port}?{params}#{urllib.parse.quote(clean_remark)}"
+        upload_stream_settings = {
+            "network": "xhttp",
+            "security": "reality",
+            "realitySettings": reality_settings,
+            "xhttpSettings": {
+                "path": route_path,
+                "mode": "stream-up",
+                "extra": extra_obj,
+            },
+        }
+    else:
+        download_settings = {
+            "address": download_host,
+            "port": download_port,
+            "network": "xhttp",
+            "security": "tls",
+            "tlsSettings": {
+                "serverName": download_tls_name,
+                "alpn": ["h2", "http/1.1"],
+                "fingerprint": "firefox",
+            },
+            "xhttpSettings": {
+                "path": route_path,
+                "mode": "auto",
+            },
+        }
+        extra_obj = {"downloadSettings": download_settings}
+        params = urllib.parse.urlencode({
+            "encryption": "none",
+            "security": "tls",
+            "type": "xhttp",
+            "mode": "stream-up",
+            "sni": upload_host,
+            "fp": "firefox",
+            "alpn": "h2,http/1.1",
+            "path": route_path,
+            "extra": json.dumps(extra_obj, separators=(",", ":")),
+        })
+        uri = f"vless://{parsed_uuid}@{upload_host}:{upload_port}?{params}#{urllib.parse.quote(clean_remark)}"
+        upload_stream_settings = {
+            "network": "xhttp",
+            "security": "tls",
+            "tlsSettings": {
+                "serverName": upload_host,
+                "alpn": ["h2", "http/1.1"],
+                "fingerprint": "firefox",
+            },
+            "xhttpSettings": {
+                "path": route_path,
+                "mode": "stream-up",
+                "extra": extra_obj,
+            },
+        }
 
     json_profile = {
         "log": {"loglevel": "warning"},
@@ -2860,20 +2946,7 @@ def build_xhttp_split_client_profile(
                         }
                     ]
                 },
-                "streamSettings": {
-                    "network": "xhttp",
-                    "security": "tls",
-                    "tlsSettings": {
-                        "serverName": upload_host,
-                        "alpn": ["h2", "http/1.1"],
-                        "fingerprint": "firefox",
-                    },
-                    "xhttpSettings": {
-                        "path": route_path,
-                        "mode": "stream-up",
-                        "extra": extra_obj,
-                    },
-                },
+                "streamSettings": upload_stream_settings,
             }
         ],
     }

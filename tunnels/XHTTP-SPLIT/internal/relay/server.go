@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -58,30 +59,90 @@ type StatusSnapshot struct {
 	MaxStreams        int    `json:"max_streams"`
 }
 
+const (
+	streamIdleTimeout  = 90 * time.Second
+	streamWatchdogTick = 15 * time.Second
+)
+
 type countedReadCloser struct {
 	io.ReadCloser
-	counter *uint64
+	counter    *uint64
+	lastActive *int64
 }
 
 func (c *countedReadCloser) Read(p []byte) (int, error) {
 	n, err := c.ReadCloser.Read(p)
-	if n > 0 && c.counter != nil {
-		atomic.AddUint64(c.counter, uint64(n))
+	if n > 0 {
+		if c.counter != nil {
+			atomic.AddUint64(c.counter, uint64(n))
+		}
+		if c.lastActive != nil {
+			atomic.StoreInt64(c.lastActive, time.Now().UnixNano())
+		}
 	}
 	return n, err
 }
 
 type countedResponseWriter struct {
 	http.ResponseWriter
-	counter *uint64
+	counter    *uint64
+	lastActive *int64
 }
 
 func (c *countedResponseWriter) Write(p []byte) (int, error) {
 	n, err := c.ResponseWriter.Write(p)
-	if n > 0 && c.counter != nil {
-		atomic.AddUint64(c.counter, uint64(n))
+	if n > 0 {
+		if c.counter != nil {
+			atomic.AddUint64(c.counter, uint64(n))
+		}
+		if c.lastActive != nil {
+			atomic.StoreInt64(c.lastActive, time.Now().UnixNano())
+		}
 	}
 	return n, err
+}
+
+func serveTrackedStream(w http.ResponseWriter, r *http.Request, stats *Stats, h http.Handler) {
+	lastActive := time.Now().UnixNano()
+	streamCtx, cancel := context.WithCancel(r.Context())
+	done := make(chan struct{})
+	defer func() {
+		close(done)
+		cancel()
+	}()
+
+	go func() {
+		ticker := time.NewTicker(streamWatchdogTick)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-streamCtx.Done():
+				return
+			case <-ticker.C:
+				if time.Now().UnixNano()-atomic.LoadInt64(&lastActive) > int64(streamIdleTimeout) {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	reqCopy := r.WithContext(streamCtx)
+	if reqCopy.Body != nil {
+		reqCopy.Body = &countedReadCloser{
+			ReadCloser: reqCopy.Body,
+			counter:    &stats.UploadBytes,
+			lastActive: &lastActive,
+		}
+	}
+	cw := &countedResponseWriter{
+		ResponseWriter: w,
+		counter:        &stats.DownloadBytes,
+		lastActive:     &lastActive,
+	}
+	h.ServeHTTP(cw, reqCopy)
 }
 
 // Flush preserves unbuffered streaming when ReverseProxy runs with FlushInterval: -1.
@@ -184,6 +245,110 @@ func startStatusServer(ctx context.Context, addr string, role string, maxStreams
 	return nil
 }
 
+func runRawAcceptLoop(ctx context.Context, ln net.Listener, sem chan struct{}, stats *Stats, handle func(net.Conn)) error {
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
+	}()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+		if sem != nil {
+			select {
+			case sem <- struct{}{}:
+			default:
+				atomic.AddUint64(&stats.BusyRejections, 1)
+				_ = conn.Close()
+				continue
+			}
+		}
+		go func(c net.Conn) {
+			if sem != nil {
+				defer func() { <-sem }()
+			}
+			atomic.AddUint64(&stats.AcceptedStreams, 1)
+			atomic.AddInt64(&stats.ActiveStreams, 1)
+			defer atomic.AddInt64(&stats.ActiveStreams, -1)
+			handle(c)
+		}(conn)
+	}
+}
+
+func serveRawUploadAcceptLoop(ctx context.Context, ln net.Listener, muxPool *MuxPool, sem chan struct{}, stats *Stats) error {
+	return runRawAcceptLoop(ctx, ln, sem, stats, func(c net.Conn) {
+		muxPool.ServeTCP(ctx, c)
+	})
+}
+
+func relayBidirectionalTCP(clientConn net.Conn, targetHostPort string, stats *Stats) {
+	defer clientConn.Close()
+	if tc, ok := clientConn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+	dialer := net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+	upConn, err := dialer.Dial("tcp", targetHostPort)
+	if err != nil {
+		if stats != nil {
+			atomic.AddUint64(&stats.UpstreamErrors, 1)
+		}
+		return
+	}
+	defer upConn.Close()
+	if tc, ok := upConn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+
+	copyHalf := func(dst, src net.Conn, counter *uint64) {
+		buf := make([]byte, 32*1024)
+		for {
+			_ = src.SetReadDeadline(time.Now().Add(streamIdleTimeout))
+			n, rerr := src.Read(buf)
+			if n > 0 {
+				if counter != nil {
+					atomic.AddUint64(counter, uint64(n))
+				}
+				_ = dst.SetWriteDeadline(time.Now().Add(15 * time.Second))
+				if werr := writeAll(dst, buf[:n]); werr != nil {
+					_ = dst.Close()
+					return
+				}
+				_ = dst.SetWriteDeadline(time.Time{})
+			}
+			if rerr != nil {
+				if tc, ok := dst.(*net.TCPConn); ok {
+					_ = tc.CloseWrite()
+				} else {
+					_ = dst.Close()
+				}
+				return
+			}
+		}
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		copyHalf(upConn, clientConn, &stats.UploadBytes)
+	}()
+	go func() {
+		defer wg.Done()
+		copyHalf(clientConn, upConn, &stats.DownloadBytes)
+	}()
+	wg.Wait()
+}
+
+func serveRawDownloadTCPProxy(ctx context.Context, ln net.Listener, targetHostPort string, sem chan struct{}, stats *Stats) error {
+	return runRawAcceptLoop(ctx, ln, sem, stats, func(c net.Conn) {
+		relayBidirectionalTCP(c, targetHostPort, stats)
+	})
+}
+
 // Run starts the configured upload or exit relay and blocks until ctx is canceled.
 func Run(ctx context.Context, cfg config.Config) error {
 	stats := &Stats{StartUnix: time.Now().Unix()}
@@ -208,18 +373,15 @@ func Run(ctx context.Context, cfg config.Config) error {
 
 	var tlsCfg *tls.Config
 	var handler http.Handler
-	var pool *BackhaulPool
+	var muxPool *MuxPool
+	var exitMux *ExitMuxServer
 	var dlSrv *http.Server
 	var dlFrontLn *FrontListener
 	var dlTlsCfg *tls.Config
+	var obfsKey [32]byte
 
 	if cfg.Role == "upload" {
-		reloader, err := NewCertReloader(cfg.PublicCertFile, cfg.PublicKeyFile)
-		if err != nil {
-			_ = frontLn.Close()
-			return fmt.Errorf("load public TLS cert: %w", err)
-		}
-		pool, err = NewBackhaulPool(
+		muxPool, err = NewMuxPool(
 			cfg.BackhaulAddr,
 			cfg.LinkCAFile,
 			cfg.LinkCertFile,
@@ -227,16 +389,16 @@ func Run(ctx context.Context, cfg config.Config) error {
 			cfg.LinkServerName,
 			cfg.PoolLanes,
 			cfg.BackhaulMaxAgeSeconds,
-			cfg.BackhaulPrewarm,
 			&stats.BackhaulPrewarms,
 			&stats.BackhaulRotations,
+			stats,
 		)
 		if err != nil {
 			_ = frontLn.Close()
-			return fmt.Errorf("init backhaul pool: %w", err)
+			return fmt.Errorf("init backhaul mux pool: %w", err)
 		}
-		defer pool.Close()
-		pool.SetPeerStatsCallback(func(active int64, upBytes, dlBytes uint64, ok bool) {
+		defer muxPool.Close()
+		muxPool.SetPeerStatsCallback(func(active int64, upBytes, dlBytes uint64, ok bool) {
 			atomic.StoreInt64(&stats.PeerActiveStreams, active)
 			atomic.StoreUint64(&stats.PeerUploadBytes, upBytes)
 			atomic.StoreUint64(&stats.PeerDownloadBytes, dlBytes)
@@ -244,10 +406,17 @@ func Run(ctx context.Context, cfg config.Config) error {
 				atomic.StoreUint32(&stats.PeerOK, 1)
 			}
 		})
-		pool.StartWarmers(ctx)
+		muxPool.Start(ctx)
 
-		backhaulURL := &url.URL{Scheme: "https", Host: cfg.BackhaulAddr}
-		proxy := newStreamingProxy(backhaulURL, pool, stats)
+		if cfg.SecurityMode == "reality" {
+			return serveRawUploadAcceptLoop(ctx, frontLn, muxPool, sem, stats)
+		}
+
+		reloader, err := NewCertReloader(cfg.PublicCertFile, cfg.PublicKeyFile)
+		if err != nil {
+			_ = frontLn.Close()
+			return fmt.Errorf("load public TLS cert: %w", err)
+		}
 
 		tlsCfg = &tls.Config{
 			MinVersion:     tls.VersionTLS12,
@@ -273,11 +442,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 			atomic.AddInt64(&stats.ActiveStreams, 1)
 			defer atomic.AddInt64(&stats.ActiveStreams, -1)
 
-			if r.Body != nil {
-				r.Body = &countedReadCloser{ReadCloser: r.Body, counter: &stats.UploadBytes}
-			}
-			cw := &countedResponseWriter{ResponseWriter: w, counter: &stats.DownloadBytes}
-			proxy.ServeHTTP(cw, r)
+			muxPool.ServeHTTP(w, r)
 		})
 	} else {
 		caPEM, err := os.ReadFile(cfg.LinkCAFile)
@@ -285,6 +450,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 			_ = frontLn.Close()
 			return fmt.Errorf("read link_ca_file: %w", err)
 		}
+		obfsKey = deriveObfsKey(caPEM)
 		caPool := x509.NewCertPool()
 		if !caPool.AppendCertsFromPEM(caPEM) {
 			_ = frontLn.Close()
@@ -296,6 +462,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 			return fmt.Errorf("load exit mTLS cert: %w", err)
 		}
 		localTr := newLocalStreamTransport()
+		exitMux = newExitMuxServer(ctx, cfg.InboundRoutes, cfg.DefaultInboundTarget(), cfg.MaxStreams, sem, localTr, stats)
 
 		proxies := make(map[string]*httputil.ReverseProxy, len(cfg.InboundRoutes))
 		for prefix, targetHostPort := range cfg.InboundRoutes {
@@ -304,7 +471,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 
 		tlsCfg = &tls.Config{
 			MinVersion:     tls.VersionTLS12,
-			NextProtos:     []string{"h2", "http/1.1"},
+			NextProtos:     []string{muxALPN, "h2", "http/1.1"},
 			ClientAuth:     tls.RequireAndVerifyClientCert,
 			ClientCAs:      caPool,
 			GetCertificate: reloader.GetCertificate,
@@ -329,11 +496,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 			atomic.AddInt64(&stats.ActiveStreams, 1)
 			defer atomic.AddInt64(&stats.ActiveStreams, -1)
 
-			if r.Body != nil {
-				r.Body = &countedReadCloser{ReadCloser: r.Body, counter: &stats.UploadBytes}
-			}
-			cw := &countedResponseWriter{ResponseWriter: w, counter: &stats.DownloadBytes}
-			proxies[prefix].ServeHTTP(cw, r)
+			serveTrackedStream(w, r, stats, proxies[prefix])
 		})
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/_xfwd_health" {
@@ -352,11 +515,6 @@ func Run(ctx context.Context, cfg config.Config) error {
 		})
 
 		if cfg.DownloadListenAddr != "" {
-			dlReloader, err := NewCertReloader(cfg.PublicCertFile, cfg.PublicKeyFile)
-			if err != nil {
-				_ = frontLn.Close()
-				return fmt.Errorf("load download public TLS cert: %w", err)
-			}
 			dlRawLn, err := net.Listen("tcp", cfg.DownloadListenAddr)
 			if err != nil {
 				_ = frontLn.Close()
@@ -368,15 +526,24 @@ func Run(ctx context.Context, cfg config.Config) error {
 				_ = frontLn.Close()
 				return fmt.Errorf("download front listener: %w", err)
 			}
-			dlTlsCfg = &tls.Config{
-				MinVersion:     tls.VersionTLS12,
-				NextProtos:     []string{"h2", "http/1.1"},
-				GetCertificate: dlReloader.GetCertificate,
-			}
-			dlSrv = &http.Server{
-				Handler:           routeHandler,
-				TLSConfig:         dlTlsCfg,
-				ReadHeaderTimeout: 15 * time.Second,
+			if cfg.SecurityMode != "reality" {
+				dlReloader, err := NewCertReloader(cfg.PublicCertFile, cfg.PublicKeyFile)
+				if err != nil {
+					_ = dlFrontLn.Close()
+					_ = frontLn.Close()
+					return fmt.Errorf("load download public TLS cert: %w", err)
+				}
+				dlTlsCfg = &tls.Config{
+					MinVersion:     tls.VersionTLS12,
+					NextProtos:     []string{"h2", "http/1.1"},
+					GetCertificate: dlReloader.GetCertificate,
+				}
+				dlSrv = &http.Server{
+					Handler:           routeHandler,
+					TLSConfig:         dlTlsCfg,
+					ReadHeaderTimeout: 15 * time.Second,
+					IdleTimeout:       120 * time.Second,
+				}
 			}
 		}
 	}
@@ -385,11 +552,20 @@ func Run(ctx context.Context, cfg config.Config) error {
 		Handler:           handler,
 		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	errCh := make(chan error, 2)
+	var baseLn net.Listener = frontLn
+	if cfg.Role == "exit" {
+		baseLn = newServerObfsListener(frontLn, obfsKey)
+	}
+	tlsLn := tls.NewListener(baseLn, tlsCfg)
+	if cfg.Role == "exit" && exitMux != nil {
+		tlsLn = newMuxInterceptListener(tlsLn, exitMux)
+	}
 	go func() {
-		err := srv.Serve(tls.NewListener(frontLn, tlsCfg))
+		err := srv.Serve(tlsLn)
 		if errors.Is(err, http.ErrServerClosed) {
 			err = nil
 		}
@@ -402,6 +578,10 @@ func Run(ctx context.Context, cfg config.Config) error {
 				err = nil
 			}
 			errCh <- err
+		}()
+	} else if cfg.Role == "exit" && cfg.SecurityMode == "reality" && dlFrontLn != nil {
+		go func() {
+			errCh <- serveRawDownloadTCPProxy(ctx, dlFrontLn, cfg.DefaultInboundTarget(), sem, stats)
 		}()
 	}
 
@@ -420,6 +600,9 @@ func Run(ctx context.Context, cfg config.Config) error {
 		_ = srv.Shutdown(shutCtx)
 		if dlSrv != nil {
 			_ = dlSrv.Shutdown(shutCtx)
+		}
+		if dlFrontLn != nil {
+			_ = dlFrontLn.Close()
 		}
 		return err
 	}

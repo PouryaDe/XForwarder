@@ -13,6 +13,7 @@ NON_INTERACTIVE=0
 ACTION="menu"
 TUNNEL_ID="1"
 ROLE=""
+SECURITY_MODE="tls"
 LOCAL_REAL=""
 REMOTE_REAL=""
 IF_WAN=""
@@ -28,7 +29,7 @@ ROUTE_PATH="/xhttp"
 INBOUND_TARGET="127.0.0.1:19101"
 CERT_FILE=""
 KEY_FILE=""
-MAX_AGE="60"
+MAX_AGE="300"
 PREWARM="1"
 MAX_STREAMS="0"
 FRONT_CIDRS=""
@@ -155,6 +156,11 @@ validate_inputs() {
         log_err "Role must be 'iran' or 'kharej'."
         exit 1
     fi
+    SECURITY_MODE="$(printf '%s' "$SECURITY_MODE" | tr '[:upper:]' '[:lower:]')"
+    if [ "$SECURITY_MODE" != "tls" ] && [ "$SECURITY_MODE" != "reality" ]; then
+        log_err "Security mode must be 'tls' or 'reality'."
+        exit 1
+    fi
     if ! validate_ipv4 "$LOCAL_REAL" || ! validate_ipv4 "$REMOTE_REAL"; then
         log_err "Both --local-ip and --remote-ip must be valid IPv4 addresses."
         exit 1
@@ -226,7 +232,7 @@ write_configs_and_unit() {
 
     local eff_cert="$CERT_FILE"
     local eff_key="$KEY_FILE"
-    if [ "$ROLE" = "iran" ] || { [ "$ROLE" = "kharej" ] && [ "$DOWNLOAD_PORT" -gt 0 ]; }; then
+    if [ "$SECURITY_MODE" = "tls" ] && { [ "$ROLE" = "iran" ] || { [ "$ROLE" = "kharej" ] && [ "$DOWNLOAD_PORT" -gt 0 ]; }; }; then
         if { [ -z "$eff_cert" ] || [ -z "$eff_key" ]; } && [ -s "/root/cert/ip/fullchain.pem" ] && [ -s "/root/cert/ip/privkey.pem" ]; then
             eff_cert="/root/cert/ip/fullchain.pem"
             eff_key="/root/cert/ip/privkey.pem"
@@ -245,18 +251,19 @@ write_configs_and_unit() {
 
     python3 - "$json_path" "$relay_role" "$listen_addr" "$backhaul_addr" "$status_port" \
         "$eff_cert" "$eff_key" "$certs_dir/link-ca.pem" "$certs_dir/link-cert.pem" "$certs_dir/link-key.pem" \
-        "$ROUTE_PATH" "$INBOUND_TARGET" "$MAX_AGE" "$PREWARM" "$MAX_STREAMS" "$FRONT_CIDRS" "$DOWNLOAD_PORT" <<'PY'
+        "$ROUTE_PATH" "$INBOUND_TARGET" "$MAX_AGE" "$PREWARM" "$MAX_STREAMS" "$FRONT_CIDRS" "$DOWNLOAD_PORT" "$SECURITY_MODE" <<'PY'
 import json, sys
 (
     out_path, role, listen_addr, backhaul_addr, status_port,
     pub_cert, pub_key, ca_file, link_cert, link_key,
-    route_path, inbound_target, max_age, prewarm, max_streams, front_cidrs, dl_port
+    route_path, inbound_target, max_age, prewarm, max_streams, front_cidrs, dl_port, sec_mode
 ) = sys.argv[1:]
 
 cidrs = [c.strip() for c in front_cidrs.split(",") if c.strip()]
 routes = {route_path: (inbound_target if role == "exit" else "")}
 cfg = {
     "role": role,
+    "security_mode": sec_mode,
     "listen_addr": listen_addr,
     "status_listen": f"127.0.0.1:{int(status_port)}",
     "link_ca_file": ca_file,
@@ -272,12 +279,14 @@ if cidrs:
     cfg["allowed_front_cidrs"] = cidrs
 if role == "upload":
     cfg["backhaul_addr"] = backhaul_addr
-    cfg["public_cert_file"] = pub_cert
-    cfg["public_key_file"] = pub_key
+    if sec_mode != "reality":
+        cfg["public_cert_file"] = pub_cert
+        cfg["public_key_file"] = pub_key
 elif int(dl_port) > 0:
     cfg["download_listen_addr"] = f"0.0.0.0:{int(dl_port)}"
-    cfg["public_cert_file"] = pub_cert
-    cfg["public_key_file"] = pub_key
+    if sec_mode != "reality":
+        cfg["public_cert_file"] = pub_cert
+        cfg["public_key_file"] = pub_key
 
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(cfg, f, indent=2)
@@ -288,6 +297,7 @@ PY
 TUNNEL_ID="$tid"
 ROLE="$ROLE"
 MODE="$relay_role"
+SECURITY_MODE="$SECURITY_MODE"
 IFNAME="xhttp$tid"
 LOCAL_REAL="$LOCAL_REAL"
 REMOTE_REAL="$REMOTE_REAL"
@@ -394,6 +404,7 @@ parse_args() {
             --action) ACTION="${2:-}"; shift ;;
             --id) TUNNEL_ID="${2:-}"; shift ;;
             --role) ROLE="${2:-}"; shift ;;
+            --security-mode) SECURITY_MODE="${2:-}"; shift ;;
             --local-ip) LOCAL_REAL="${2:-}"; shift ;;
             --remote-ip) REMOTE_REAL="${2:-}"; shift ;;
             --wan) IF_WAN="${2:-}"; shift ;;

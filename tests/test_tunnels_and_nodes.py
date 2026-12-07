@@ -4037,11 +4037,15 @@ class TestXhttpSplitRelay(unittest.TestCase):
         self.assertTrue(res["uri"].startswith("vless://11111111-2222-3333-4444-555555555555@up.example.org:443?"))
         self.assertIn("type=xhttp", res["uri"])
         self.assertIn("mode=stream-up", res["uri"])
-        dl = res["json_profile"]["outbounds"][0]["streamSettings"]["xhttpSettings"]["extra"]["downloadSettings"]
+        up_extra = res["json_profile"]["outbounds"][0]["streamSettings"]["xhttpSettings"]["extra"]
+        self.assertEqual(set(up_extra.keys()), {"downloadSettings"})
+        dl = up_extra["downloadSettings"]
         self.assertEqual(dl["address"], "down.example.org")
         self.assertEqual(dl["port"], 8446)
         self.assertEqual(dl["tlsSettings"]["serverName"], "tls.example.org")
         self.assertEqual(dl["xhttpSettings"]["path"], "/connect/shop")
+        self.assertEqual(dl["xhttpSettings"]["mode"], "auto")
+        self.assertNotIn("extra", dl["xhttpSettings"])
 
         ok_bad, _, _ = tunnel_manager.build_xhttp_split_client_profile({"upload_domain": "up.example.org"}, "bad-uuid")
         self.assertFalse(ok_bad)
@@ -4050,6 +4054,55 @@ class TestXhttpSplitRelay(unittest.TestCase):
             "11111111-2222-3333-4444-555555555555",
         )
         self.assertFalse(ok_bad_dp)
+
+        # Verify VLESS + XHTTP + REALITY support in payload, install command, and clean client profile
+        ok_r_val, err_r_val, cfg_r = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "xhttp_split", "iran_node_id": "primary", "kharej_node_id": "kh-1",
+            "tunnel_id": 5, "iran_public_ip": "198.51.100.10", "kharej_public_ip": "203.0.113.20",
+            "port": 9443, "public_port": 2087, "download_port": 8445,
+            "route_path": "/connect/reality", "inbound_target": "127.0.0.1:19101",
+            "security_mode": "reality",
+        })
+        self.assertTrue(ok_r_val, err_r_val)
+        self.assertEqual(cfg_r["security_mode"], "reality")
+        ok_bad_sec, _, _ = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "xhttp_split", "iran_node_id": "primary", "kharej_node_id": "kh-1",
+            "tunnel_id": 5, "iran_public_ip": "198.51.100.10", "kharej_public_ip": "203.0.113.20",
+            "security_mode": "invalid",
+        })
+        self.assertFalse(ok_bad_sec)
+        cmd_r_ir = tunnel_manager.build_install_command("/opt/xhttp-split.sh", "iran", cfg_r)
+        self.assertIn("--security-mode reality", cmd_r_ir)
+        self.assertNotIn("--cert-file", cmd_r_ir)
+
+        ok_rp, err_rp, res_rp = tunnel_manager.build_xhttp_split_client_profile(
+            {
+                "security_mode": "reality",
+                "iran_public_ip": "198.51.100.10",
+                "kharej_public_ip": "203.0.113.20",
+                "public_port": 2087,
+                "download_port": 8445,
+                "route_path": "/connect/reality",
+                "reality_public_key": "F1Yw-R_mtJm5rU1xUtqkF_x16V9b3RUrFGNtMM87OQs",
+                "reality_short_id": "a1b2c3d4",
+                "reality_server_name": "www.speedtest.net",
+            },
+            "11111111-2222-3333-4444-555555555555",
+            "RealitySplit",
+        )
+        self.assertTrue(ok_rp, err_rp)
+        self.assertIn("security=reality", res_rp["uri"])
+        self.assertIn("sni=www.speedtest.net", res_rp["uri"])
+        self.assertIn("pbk=F1Yw-R_mtJm5rU1xUtqkF_x16V9b3RUrFGNtMM87OQs", res_rp["uri"])
+        self.assertIn("sid=a1b2c3d4", res_rp["uri"])
+        up_ss = res_rp["json_profile"]["outbounds"][0]["streamSettings"]
+        self.assertEqual(up_ss["security"], "reality")
+        self.assertEqual(up_ss["realitySettings"]["serverName"], "www.speedtest.net")
+        self.assertEqual(set(up_ss["xhttpSettings"]["extra"].keys()), {"downloadSettings"})
+        dl_r = up_ss["xhttpSettings"]["extra"]["downloadSettings"]
+        self.assertEqual(dl_r["security"], "reality")
+        self.assertEqual(dl_r["realitySettings"]["publicKey"], "F1Yw-R_mtJm5rU1xUtqkF_x16V9b3RUrFGNtMM87OQs")
+        self.assertNotIn("xmux", up_ss["xhttpSettings"]["extra"])
 
         with tempfile.TemporaryDirectory() as tmpdir:
             nodes_path = os.path.join(tmpdir, "nodes.json")
@@ -4139,6 +4192,31 @@ class TestXhttpSplitRelay(unittest.TestCase):
         self.assertIn("DownloadBytes", srv_txt)
         self.assertIn("countedResponseWriter", srv_txt)
         self.assertIn("func (c *countedResponseWriter) Flush()", srv_txt)
+        self.assertIn("streamIdleTimeout", srv_txt)
+
+        tcpi_path = os.path.join(REPO_ROOT, "tunnels", "XHTTP-SPLIT", "internal", "relay", "tcpinfo_linux.go")
+        with open(tcpi_path, "r", encoding="utf-8") as tf:
+            tcpi_txt = tf.read()
+        self.assertIn("tuneTCPSocket", tcpi_txt)
+        self.assertIn("linuxTCPNotsentLowat", tcpi_txt)
+
+        pool_path = os.path.join(REPO_ROOT, "tunnels", "XHTTP-SPLIT", "internal", "relay", "pool.go")
+        with open(pool_path, "r", encoding="utf-8") as pf:
+            pool_txt = pf.read()
+        self.assertIn("transportConnTracker", pool_txt)
+
+        obfs_path = os.path.join(REPO_ROOT, "tunnels", "XHTTP-SPLIT", "internal", "relay", "obfs.go")
+        with open(obfs_path, "r", encoding="utf-8") as of:
+            obfs_txt = of.read()
+        self.assertIn("newClientObfsConn", obfs_txt)
+        self.assertIn("newServerObfsListener", obfs_txt)
+
+        mux_path = os.path.join(REPO_ROOT, "tunnels", "XHTTP-SPLIT", "internal", "relay", "mux_backhaul.go")
+        with open(mux_path, "r", encoding="utf-8") as mf:
+            mux_txt = mf.read()
+        self.assertIn("NewMuxPool", mux_txt)
+        self.assertIn("newExitMuxServer", mux_txt)
+        self.assertIn("xfwd-mux1", mux_txt)
 
     def test_xhttp_local_discovery_stats_and_bidirectional_port_collision(self):
         from core import system_info

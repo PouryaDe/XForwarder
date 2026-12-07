@@ -9,6 +9,28 @@ import (
 	"unsafe"
 )
 
+const (
+	linuxTCPNotsentLowat = 25
+)
+
+// tuneTCPSocket bounds kernel unsent TX queues (TCP_NOTSENT_LOWAT) to prevent TCP bufferbloat.
+func tuneTCPSocket(conn net.Conn, lowatBytes int) {
+	if conn == nil || lowatBytes <= 0 {
+		return
+	}
+	sc, ok := conn.(syscall.Conn)
+	if !ok {
+		return
+	}
+	rc, err := sc.SyscallConn()
+	if err != nil {
+		return
+	}
+	_ = rc.Control(func(fd uintptr) {
+		_ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, linuxTCPNotsentLowat, lowatBytes)
+	})
+}
+
 // readTCPInfo inspects Linux kernel TCP_INFO for an active socket without sending network probes.
 func readTCPInfo(conn net.Conn) (rttMs, rttVarMs float64, totalRetrans, segsOut uint32, ok bool) {
 	if conn == nil {
