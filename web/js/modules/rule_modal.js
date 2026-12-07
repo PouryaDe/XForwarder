@@ -263,6 +263,10 @@ function buildLbMemberRowHtml(member, mIdx, destType, isRangeRule, totalCount) {
     const ifaceLbl = escapeHtml(t("modal.tunnel_iface", {}, "Outbound Interface"));
     const commentLbl = escapeHtml(t("modal.comment_label", {}, "Label"));
 
+    const chevronSvg = `<svg class="iface-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>`;
+    const lbMenuHtml = buildTargetIpMenuHtml(destType, mTarget, { mode: "lb" });
+    const hasLbCombo = Boolean(lbMenuHtml);
+
     return `
         <div class="lb-target-row ${mEnabled ? "" : "is-member-disabled"}" data-member-index="${mIdx}">
             <div class="lb-member-top">
@@ -289,7 +293,13 @@ function buildLbMemberRowHtml(member, mIdx, destType, isRangeRule, totalCount) {
             <div class="lb-member-fields">
                 <div class="lb-field lb-col-target">
                     <label class="lb-field-label">${targetLbl}</label>
-                    <input type="text" class="form-control font-mono lb-member-target" placeholder="${escapeHtml(targetPh)}" value="${escapeHtml(mTarget)}">
+                    <div class="ip-combo-wrap ${hasLbCombo ? "has-combo" : ""}" data-combo-kind="lb_target">
+                        <input type="text" class="form-control font-mono lb-member-target" placeholder="${escapeHtml(targetPh)}" value="${escapeHtml(mTarget)}">
+                        <button type="button" class="ip-combo-toggle" title="${escapeHtml(t("modal.suggested", {}, "Suggested"))}" aria-label="Show IP suggestions">
+                            ${chevronSvg}
+                        </button>
+                        <div class="iface-dropdown-menu ip-combo-menu">${lbMenuHtml}</div>
+                    </div>
                 </div>
                 <div class="lb-field lb-col-port">
                     <label class="lb-field-label">${portLbl}</label>
@@ -1168,40 +1178,152 @@ function getDetectedTunnelPresets() {
         if (!name || name === primaryIface || seen.has(name)) return;
         seen.add(name);
         const localIp = (tObj.ip && tObj.ip !== "No IP assigned") ? String(tObj.ip).trim() : "";
-        const peerIp = String((tObj && (tObj.peer_ip || tObj.target_to_ping)) || "").trim();
+        const peerIp = String((tObj && (tObj.peer_ip || tObj.target_to_ping || tObj.remote_ip)) || "").trim();
         list.push({ name, localIp, peerIp, state: String(tObj.state || "UP").toUpperCase() });
     });
     return list;
 }
 
-/** Builds dropdown options for DSR Tunnel IP combobox (mirrors Outbound Interface menu style). */
-function buildDsrTunnelMenuHtml(type, currentVal = "") {
-    const isDsrDirect = (type === "nftables_dsr_direct");
-    const isDsrSynack = (type === "nftables_dsr_synack");
-    if (!isDsrDirect && !isDsrSynack) return "";
-    const presets = getDetectedTunnelPresets().filter(p => isDsrDirect ? Boolean(p.localIp) : Boolean(p.peerIp));
-    if (presets.length === 0) return "";
-    const cur = String(currentVal || "").trim().toLowerCase();
+function normalizeComboIp(val) {
+    return String(val || "").trim().replace(/^\[|\]$/g, "").toLowerCase();
+}
+
+/**
+ * Collects unique destination IPs used across all existing rules, excluding tunnel IPs,
+ * sorted descending by port usage count.
+ */
+function collectUsedNonTunnelIps(tunnelIpSet) {
+    const byIp = new Map();
+    (Array.isArray(currentRules) ? currentRules : []).forEach(r => {
+        if (!r || typeof r !== "object") return;
+        const seenInRule = new Set();
+        (Array.isArray(r.destinations) ? r.destinations : []).forEach(d => {
+            if (!d || typeof d !== "object") return;
+            const candidates = [];
+            if (d.target) candidates.push(d.target);
+            if (d.exit_target) candidates.push(d.exit_target);
+            if (d.lb_enabled && Array.isArray(d.lb_targets)) {
+                d.lb_targets.forEach(m => {
+                    if (m && m.target) candidates.push(m.target);
+                });
+            }
+            candidates.forEach(rawT => {
+                const display = String(rawT || "").trim().replace(/^\[|\]$/g, "");
+                const ip = normalizeComboIp(display);
+                if (!ip || seenInRule.has(ip) || (tunnelIpSet && tunnelIpSet.has(ip))) return;
+                seenInRule.add(ip);
+                if (!byIp.has(ip)) {
+                    byIp.set(ip, { ip, display, count: 0 });
+                }
+                byIp.get(ip).count += 1;
+            });
+        });
+    });
+    return Array.from(byIp.values())
+        .sort((a, b) => b.count - a.count || a.ip.localeCompare(b.ip, undefined, { numeric: true }));
+}
+
+/** Builds dropdown options for Target Host / Tunnel IP combobox (Tunnel IPs + Used Non-Tunnel IPs). */
+export function buildTargetIpMenuHtml(type, currentVal = "", options = {}) {
+    const mode = options.mode || "target";
+    const comboKind = options.comboKind || (mode === "lb" ? "lb_target" : (mode === "exit" ? "exit" : "tunnel"));
+    const isDsrDirectLocal = (type === "nftables_dsr_direct" && mode === "target");
+    const isDsrSynack = (type === "nftables_dsr_synack" && mode === "target");
+    const cur = normalizeComboIp(currentVal);
     const checkSvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>`;
-    const firstUp = presets.find(p => p.state === "UP");
-    return presets.map(p => {
-        const chipIp = isDsrDirect ? p.localIp : p.peerIp;
-        const isSel = Boolean(cur && cur === chipIp.toLowerCase());
-        const isSugg = Boolean(firstUp && firstUp.name === p.name);
-        const isUp = p.state === "UP";
-        return `
-        <button type="button" class="iface-option ip-combo-option ${isSel ? "is-checked" : ""} ${isSugg ? "is-suggested" : ""}" data-combo-kind="tunnel" data-ip="${escapeHtml(chipIp)}" data-iface="${escapeHtml(p.name)}">
-            <span class="iface-checkbox">${isSel ? checkSvg : ""}</span>
-            <span class="iface-dot ${isUp ? "is-up" : "is-down"}"></span>
-            <span class="iface-opt-name font-mono">${escapeHtml(p.name)}</span>
-            <small class="iface-opt-ip font-mono">${escapeHtml(chipIp)}</small>
-            ${isSugg ? `<span class="iface-suggest-badge">${escapeHtml(t("modal.suggested", {}, "Suggested"))}</span>` : ""}
-        </button>`;
-    }).join("");
+
+    const allPresets = getDetectedTunnelPresets();
+    const tunnelIpSet = new Set();
+    allPresets.forEach(p => {
+        if (p.localIp) tunnelIpSet.add(normalizeComboIp(p.localIp));
+        if (p.peerIp) tunnelIpSet.add(normalizeComboIp(p.peerIp));
+    });
+
+    const tunnelPresets = allPresets.filter(p => isDsrDirectLocal ? Boolean(p.localIp) : Boolean(p.peerIp));
+    const firstUp = tunnelPresets.find(p => p.state === "UP");
+    let html = "";
+
+    if (tunnelPresets.length > 0) {
+        html += `<div class="ip-combo-section-hdr">${escapeHtml(t("modal.combo_tunnel_ips", {}, "Tunnel IPs"))}</div>`;
+        html += tunnelPresets.map(p => {
+            const chipIp = isDsrDirectLocal ? p.localIp : p.peerIp;
+            const isSel = Boolean(cur && cur === normalizeComboIp(chipIp));
+            const isSugg = Boolean((isDsrDirectLocal || isDsrSynack) && firstUp && firstUp.name === p.name);
+            const isUp = p.state === "UP";
+            return `
+            <button type="button" class="iface-option ip-combo-option ${isSel ? "is-checked" : ""} ${isSugg ? "is-suggested" : ""}" data-combo-kind="${escapeHtml(comboKind)}" data-ip="${escapeHtml(chipIp)}" data-iface="${escapeHtml(p.name)}">
+                <span class="iface-checkbox">${isSel ? checkSvg : ""}</span>
+                <span class="iface-dot ${isUp ? "is-up" : "is-down"}"></span>
+                <span class="iface-opt-name font-mono">${escapeHtml(p.name)}</span>
+                <small class="iface-opt-ip font-mono">${escapeHtml(chipIp)}</small>
+                ${isSugg ? `<span class="iface-suggest-badge">${escapeHtml(t("modal.suggested", {}, "Suggested"))}</span>` : ""}
+            </button>`;
+        }).join("");
+    }
+
+    if (!isDsrDirectLocal) {
+        const usedIps = collectUsedNonTunnelIps(tunnelIpSet);
+        if (usedIps.length > 0) {
+            html += `<div class="ip-combo-section-hdr is-used-hdr">${escapeHtml(t("modal.combo_used_ips", {}, "Used in Other Ports (Non-Tunnel)"))}</div>`;
+            html += usedIps.map(item => {
+                const isSel = Boolean(cur && cur === item.ip);
+                const countText = item.count === 1
+                    ? t("modal.combo_port_one", {}, "1 port")
+                    : t("modal.combo_ports_count", { count: item.count }, `${item.count} ports`);
+                return `
+                <button type="button" class="iface-option ip-combo-option is-used-ip ${isSel ? "is-checked" : ""}" data-combo-kind="${escapeHtml(comboKind)}" data-ip="${escapeHtml(item.display)}" data-iface="">
+                    <span class="iface-checkbox">${isSel ? checkSvg : ""}</span>
+                    <span class="iface-dot is-used"></span>
+                    <span class="iface-opt-name font-mono">${escapeHtml(item.display)}</span>
+                    <span class="ip-used-count-badge">${escapeHtml(countText)}</span>
+                </button>`;
+            }).join("");
+        }
+    }
+
+    return html;
+}
+
+/** Filters visible `.ip-combo-option` items inside `wrap` and hides empty section headers. */
+export function filterIpComboMenu(wrap, rawQuery = "") {
+    if (!wrap) return;
+    const menu = wrap.querySelector(".ip-combo-menu");
+    if (!menu) return;
+    const q = String(rawQuery || "").trim().toLowerCase();
+    const children = Array.from(menu.children);
+    let currentHeader = null;
+    let visibleInSection = 0;
+
+    const flushHeader = () => {
+        if (currentHeader) {
+            currentHeader.style.display = visibleInSection > 0 ? "" : "none";
+        }
+    };
+
+    children.forEach(el => {
+        if (el.classList.contains("ip-combo-section-hdr")) {
+            flushHeader();
+            currentHeader = el;
+            visibleInSection = 0;
+            return;
+        }
+        if (el.classList.contains("ip-combo-option")) {
+            const ip = (el.dataset.ip || "").toLowerCase();
+            const iface = (el.dataset.iface || "").toLowerCase();
+            const matches = !q || ip.includes(q) || iface.includes(q);
+            el.style.display = matches ? "" : "none";
+            if (matches) visibleInSection += 1;
+        }
+    });
+    flushHeader();
+}
+
+function buildDsrTunnelMenuHtml(type, currentVal = "") {
+    return buildTargetIpMenuHtml(type, currentVal, { mode: "target", comboKind: "tunnel" });
 }
 
 /** Builds dropdown options for Server WAN IP combobox (Iran Public IP / SNAT IP). */
-function buildServerIpMenuHtml(currentVal = "", allowAuto = true, comboKind = "spoof") {
+export function buildServerIpMenuHtml(currentVal = "", allowAuto = true, comboKind = "spoof") {
     const ips = getDetectedServerIps();
     if (ips.length === 0) return "";
     const cur = String(currentVal || "").trim().toLowerCase();
@@ -1845,8 +1967,10 @@ export function renderDestinationRow(dest, index, totalCount) {
     const hasSavedExitPort = (dest.exit_port !== undefined && dest.exit_port !== null && String(dest.exit_port).trim() !== "");
     const exitPortVal = hasSavedExitPort ? String(dest.exit_port) : inboundStart;
     const exitPortAutoSynced = !hasSavedExitPort;
-    const tunnelMenuHtml = buildDsrTunnelMenuHtml(type, target);
+    const tunnelMenuHtml = buildTargetIpMenuHtml(type, target);
     const hasTunnelCombo = Boolean(tunnelMenuHtml);
+    const exitMenuHtml = buildTargetIpMenuHtml(type, dest.exit_target || "", { mode: "exit", comboKind: "exit" });
+    const hasExitCombo = Boolean(exitMenuHtml);
     const spoofMenuHtml = buildServerIpMenuHtml(dest.spoof_ip || "", !spoofRequired, "spoof");
     const hasSpoofCombo = Boolean(spoofMenuHtml);
     const snatMenuHtml = buildServerIpMenuHtml(dest.snat_ip || "", true, "snat");
@@ -2008,7 +2132,13 @@ export function renderDestinationRow(dest, index, totalCount) {
             <div class="dest-meta-row">
                 <div class="form-group flex-1">
                     <label>${escapeHtml(t("modal.exit_target", {}, "Exit Server IP"))}</label>
-                    <input type="text" class="form-control font-mono dest-exit-target" placeholder="203.0.113.50 (e.g. Germany 3x-ui)" value="${escapeHtml(dest.exit_target || "")}">
+                    <div class="ip-combo-wrap ${hasExitCombo ? "has-combo" : ""}" data-combo-kind="exit">
+                        <input type="text" class="form-control font-mono dest-exit-target" placeholder="203.0.113.50 (e.g. Germany 3x-ui)" value="${escapeHtml(dest.exit_target || "")}">
+                        <button type="button" class="ip-combo-toggle" title="${escapeHtml(t("modal.suggested", {}, "Suggested"))}" aria-label="Show IP suggestions">
+                            ${chevronSvg}
+                        </button>
+                        <div class="iface-dropdown-menu ip-combo-menu">${exitMenuHtml}</div>
+                    </div>
                 </div>
                 <div class="form-group dest-exit-port-group">
                     <label>${escapeHtml(t("modal.exit_port", {}, "Exit Port"))}</label>
@@ -2192,11 +2322,28 @@ export function handleDestTypeChange(selectEl) {
             : (isDsrDirect ? t("modal.port_tunnel_listen", {}, "Tunnel Listen Port") : t("modal.dest_port", {}, "Port"));
     }
     if (targetCombo) {
-        const menuHtml = buildDsrTunnelMenuHtml(val, targetInput ? targetInput.value.trim() : "");
+        const menuHtml = buildTargetIpMenuHtml(val, targetInput ? targetInput.value.trim() : "");
         const menuEl = targetCombo.querySelector(".ip-combo-menu");
         if (menuEl) menuEl.innerHTML = menuHtml;
         targetCombo.classList.toggle("has-combo", Boolean(menuHtml));
         targetCombo.classList.remove("open");
+    }
+    row.querySelectorAll('.ip-combo-wrap[data-combo-kind="lb_target"]').forEach(lbCombo => {
+        const lbInp = lbCombo.querySelector("input");
+        const menuHtml = buildTargetIpMenuHtml(val, lbInp ? lbInp.value.trim() : "", { mode: "lb", comboKind: "lb_target" });
+        const menuEl = lbCombo.querySelector(".ip-combo-menu");
+        if (menuEl) menuEl.innerHTML = menuHtml;
+        lbCombo.classList.toggle("has-combo", Boolean(menuHtml));
+        lbCombo.classList.remove("open");
+    });
+    const exitCombo = row.querySelector('.ip-combo-wrap[data-combo-kind="exit"]');
+    if (exitCombo) {
+        const exitInp = exitCombo.querySelector("input");
+        const menuHtml = buildTargetIpMenuHtml(val, exitInp ? exitInp.value.trim() : "", { mode: "exit", comboKind: "exit" });
+        const menuEl = exitCombo.querySelector(".ip-combo-menu");
+        if (menuEl) menuEl.innerHTML = menuHtml;
+        exitCombo.classList.toggle("has-combo", Boolean(menuHtml));
+        exitCombo.classList.remove("open");
     }
     const spoofCombo = row.querySelector('.ip-combo-wrap[data-combo-kind="spoof"]');
     if (spoofCombo) {
@@ -2718,7 +2865,13 @@ export function initRuleModal(fetchStatusCallback) {
                 if (menu) {
                     if (kind === "tunnel") {
                         const dType = box?.querySelector(".dest-type")?.value || "";
-                        menu.innerHTML = buildDsrTunnelMenuHtml(dType, curVal);
+                        menu.innerHTML = buildTargetIpMenuHtml(dType, curVal);
+                    } else if (kind === "lb_target") {
+                        const dType = box?.querySelector(".dest-type")?.value || "nftables";
+                        menu.innerHTML = buildTargetIpMenuHtml(dType, curVal, { mode: "lb", comboKind: "lb_target" });
+                    } else if (kind === "exit") {
+                        const dType = box?.querySelector(".dest-type")?.value || "nftables_dsr_direct";
+                        menu.innerHTML = buildTargetIpMenuHtml(dType, curVal, { mode: "exit", comboKind: "exit" });
                     } else if (kind === "spoof") {
                         const dType = box?.querySelector(".dest-type")?.value || "";
                         const req = (dType === "nftables_dsr_relay" || dType === "nftables_dsr_direct");
@@ -2778,6 +2931,22 @@ export function initRuleModal(fetchStatusCallback) {
                             const triggerText = ms.querySelector(".iface-trigger-text");
                             if (msMenu) msMenu.innerHTML = buildTunnelIfaceMenuHtml(ifaceName, isIngress, ip);
                             if (triggerText) triggerText.innerHTML = buildTunnelIfaceTriggerHtml(ifaceName, isIngress);
+                        }
+                    }
+                } else if (kind === "lb_target" && box && ifaceName) {
+                    const dType = box.querySelector(".dest-type")?.value || "";
+                    const lbRow = wrap.closest(".lb-target-row");
+                    if (dType === "nftables" && lbRow) {
+                        const hidden = lbRow.querySelector(".lb-member-iface");
+                        const ms = hidden ? hidden.parentElement.querySelector(".iface-multiselect") : null;
+                        if (hidden) {
+                            hidden.value = ifaceName;
+                            if (ms) {
+                                const msMenu = ms.querySelector(".iface-dropdown-menu");
+                                const triggerText = ms.querySelector(".iface-trigger-text");
+                                if (msMenu) msMenu.innerHTML = buildTunnelIfaceMenuHtml(ifaceName, false, ip);
+                                if (triggerText) triggerText.innerHTML = buildTunnelIfaceTriggerHtml(ifaceName, false);
+                            }
                         }
                     }
                 }
@@ -2943,6 +3112,10 @@ export function initRuleModal(fetchStatusCallback) {
 
     if (destContainer) {
         destContainer.addEventListener("input", (ev) => {
+            const comboWrap = ev.target && ev.target.closest ? ev.target.closest(".ip-combo-wrap.open") : null;
+            if (comboWrap && ev.target.parentElement === comboWrap) {
+                filterIpComboMenu(comboWrap, ev.target.value);
+            }
             const box = ev.target && ev.target.closest ? ev.target.closest(".priority-box") : null;
             if (box && (ev.target.classList?.contains("dest-target") || ev.target.classList?.contains("dest-port") || ev.target.classList?.contains("dest-spoof-ip") || ev.target.classList?.contains("dest-exit-target") || ev.target.classList?.contains("dest-exit-port"))) {
                 refreshDsrFlowPreview(box);

@@ -21,6 +21,11 @@ import {
     renderPolicyParamsFields,
     readPolicyParamsFromContainer
 } from "./failover_policies.js";
+import {
+    buildTargetIpMenuHtml,
+    buildServerIpMenuHtml,
+    filterIpComboMenu
+} from "./rule_modal.js";
 
 let _fetchStatusCb = null;
 let _previewDebounceTimer = null;
@@ -134,27 +139,39 @@ export function collectTargetIpIndex(rulesList = currentRules) {
         .sort((a, b) => b.count - a.count || compareNatural(a.ip, b.ip));
 }
 
-function populateTargetIpDatalist() {
-    const dl = document.getElementById("bulkTargetIpDatalist");
-    if (!dl) return;
-    const seen = new Set();
-    const items = [];
-    collectTargetIpIndex(currentRules).forEach(entry => {
-        if (!seen.has(entry.ip)) {
-            seen.add(entry.ip);
-            items.push({ value: entry.display, label: `${entry.display} (${entry.count})` });
-        }
+/** Builds the IP suggestion dropdown HTML for a given Bulk Edit combobox kind. */
+function buildBulkIpComboMenuHtml(kind, curVal = "") {
+    const bulkType = document.getElementById("bulkFieldType")?.value || "__keep__";
+    if (kind === "bulk_target") {
+        const effType = bulkType === "__keep__" ? "haproxy" : bulkType;
+        return buildTargetIpMenuHtml(effType, curVal, { mode: effType === "nftables_dsr_direct" ? "target" : "bulk", comboKind: "bulk_target" });
+    }
+    if (kind === "bulk_exit") {
+        return buildTargetIpMenuHtml("nftables_dsr_direct", curVal, { mode: "exit", comboKind: "bulk_exit" });
+    }
+    if (kind === "bulk_spoof") {
+        return buildServerIpMenuHtml(curVal, true, "bulk_spoof");
+    }
+    if (kind === "bulk_snat") {
+        return buildServerIpMenuHtml(curVal, true, "bulk_snat");
+    }
+    return "";
+}
+
+/** Refreshes `has-combo` state and menu contents for all Bulk Edit IP comboboxes. */
+function refreshBulkIpComboStates() {
+    const modal = document.getElementById("bulkEditModal");
+    if (!modal) return;
+    modal.querySelectorAll(".ip-combo-wrap").forEach(wrap => {
+        const kind = wrap.dataset.comboKind || "";
+        const inp = wrap.querySelector("input");
+        const curVal = inp ? inp.value.trim() : "";
+        const html = buildBulkIpComboMenuHtml(kind, curVal);
+        const menu = wrap.querySelector(".ip-combo-menu");
+        if (menu) menu.innerHTML = html;
+        wrap.classList.toggle("has-combo", Boolean(html));
+        wrap.classList.remove("open");
     });
-    const net = lastNetwork || {};
-    (Array.isArray(net.tunnel_interfaces) ? net.tunnel_interfaces : []).forEach(tObj => {
-        const peer = String((tObj && (tObj.peer_ip || tObj.remote_ip)) || "").trim().replace(/^\[|\]$/g, "");
-        const key = cleanIp(peer);
-        if (key && !seen.has(key)) {
-            seen.add(key);
-            items.push({ value: peer, label: `${peer} (${tObj.name || tObj.type || "Tunnel"})` });
-        }
-    });
-    dl.innerHTML = items.map(it => `<option value="${escapeHtml(it.value)}" label="${escapeHtml(it.label)}"></option>`).join("");
 }
 
 export function refreshBulkSelectionBar() {
@@ -492,7 +509,7 @@ function resetBulkModalForm(preselectedIp = "") {
 
     syncBulkActionScopeVisibility();
     populateNetworkInterfaceSelects();
-    populateTargetIpDatalist();
+    refreshBulkIpComboStates();
     updateBulkScopeHint();
     updateAdvancedActiveBadge();
 
@@ -503,7 +520,7 @@ function resetBulkModalForm(preselectedIp = "") {
                 if (net && typeof net === "object") {
                     setLastNetwork(net);
                     populateNetworkInterfaceSelects();
-                    populateTargetIpDatalist();
+                    refreshBulkIpComboStates();
                 }
             })
             .catch(() => {});
@@ -906,7 +923,10 @@ export function closeBulkEditModal() {
     _previewRequestSeq += 1;
     _backdropMouseDown = false;
     const modal = document.getElementById("bulkEditModal");
-    if (modal) modal.classList.remove("show");
+    if (modal) {
+        modal.querySelectorAll(".ip-combo-wrap.open").forEach(w => w.classList.remove("open"));
+        modal.classList.remove("show");
+    }
     if (_openedFromShortcut) {
         _openedFromShortcut = false;
         if (!_wasBulkActiveBeforeShortcut) {
@@ -1199,6 +1219,58 @@ export function initBulkEdit(fetchStatusCallback) {
 
         // Exclude single port directly from preview or 1-click enable Skip Incompatible
         modal.addEventListener("click", (ev) => {
+            const openBulkIpCombo = (wrap) => {
+                if (!wrap || !wrap.classList.contains("has-combo")) return;
+                const inp = wrap.querySelector("input");
+                if (inp && inp.disabled) return;
+                document.querySelectorAll(".iface-multiselect.open, .ip-combo-wrap.open").forEach(el => {
+                    if (el !== wrap) el.classList.remove("open");
+                });
+                const kind = wrap.dataset.comboKind || "";
+                const menu = wrap.querySelector(".ip-combo-menu");
+                if (menu) {
+                    menu.innerHTML = buildBulkIpComboMenuHtml(kind, inp ? inp.value.trim() : "");
+                }
+                wrap.classList.add("open");
+            };
+
+            const comboInput = ev.target.closest(".ip-combo-wrap.has-combo > input");
+            if (comboInput && !comboInput.disabled) {
+                ev.stopPropagation();
+                openBulkIpCombo(comboInput.closest(".ip-combo-wrap"));
+                return;
+            }
+
+            const comboToggle = ev.target.closest(".ip-combo-toggle");
+            if (comboToggle) {
+                ev.stopPropagation();
+                const wrap = comboToggle.closest(".ip-combo-wrap");
+                const inp = wrap ? wrap.querySelector("input") : null;
+                if (!wrap || (inp && inp.disabled)) return;
+                if (wrap.classList.contains("open")) {
+                    wrap.classList.remove("open");
+                } else {
+                    openBulkIpCombo(wrap);
+                }
+                return;
+            }
+
+            const comboOpt = ev.target.closest(".ip-combo-option");
+            if (comboOpt) {
+                ev.stopPropagation();
+                const wrap = comboOpt.closest(".ip-combo-wrap");
+                if (!wrap) return;
+                const ip = comboOpt.dataset.ip || "";
+                const inp = wrap.querySelector("input");
+                if (inp && !inp.disabled) {
+                    inp.value = ip;
+                    inp.dispatchEvent(new Event("input", { bubbles: true }));
+                    inp.dispatchEvent(new Event("change", { bubbles: true }));
+                }
+                wrap.classList.remove("open");
+                return;
+            }
+
             const skipQuickBtn = ev.target.closest("#btnBulkQuickEnableSkip");
             if (skipQuickBtn) {
                 const skipChk = document.getElementById("bulkSkipIncompatible");
@@ -1236,6 +1308,9 @@ export function initBulkEdit(fetchStatusCallback) {
                         el.disabled = !on;
                         if (!on) el.value = "";
                     });
+                    if (!on) {
+                        row.querySelectorAll(".ip-combo-wrap.open").forEach(w => w.classList.remove("open"));
+                    }
                     if (on) {
                         const firstInp = row.querySelector(".bulk-opt-input");
                         if (firstInp) firstInp.focus();
@@ -1253,6 +1328,7 @@ export function initBulkEdit(fetchStatusCallback) {
             }
             if (target.id === "bulkFieldType") {
                 updateDsrFieldHighlights(target.value);
+                refreshBulkIpComboStates();
             }
             if (target.id === "bulkDestAction") {
                 setBulkActionMode(target.value);
@@ -1272,6 +1348,10 @@ export function initBulkEdit(fetchStatusCallback) {
         });
 
         modal.addEventListener("input", (ev) => {
+            const comboWrap = ev.target && ev.target.closest ? ev.target.closest(".ip-combo-wrap.open") : null;
+            if (comboWrap && ev.target.parentElement === comboWrap) {
+                filterIpComboMenu(comboWrap, ev.target.value);
+            }
             if (ev.target.id === "bulkMatchPriority") {
                 updateBulkScopeHint();
             }

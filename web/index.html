@@ -3252,7 +3252,13 @@
                             <div id="bulkQuickGrid" class="bulk-quick-grid">
                                 <div class="bulk-quick-field is-primary-ip" data-field="target">
                                     <label for="bulkFieldTarget" data-i18n="bulk.new_target_ip">New Target IP / Host</label>
-                                    <input type="text" id="bulkFieldTarget" list="bulkTargetIpDatalist" class="form-control font-mono ltr-mono" placeholder="e.g. 10.87.3.2 or 2001:db8::2 (leave empty to keep)" data-i18n-placeholder="bulk.new_target_placeholder" autocomplete="off">
+                                    <div class="ip-combo-wrap" data-combo-kind="bulk_target">
+                                        <input type="text" id="bulkFieldTarget" class="form-control font-mono ltr-mono" placeholder="e.g. 10.87.3.2 or 2001:db8::2 (leave empty to keep)" data-i18n-placeholder="bulk.new_target_placeholder" autocomplete="off">
+                                        <button type="button" class="ip-combo-toggle" title="Suggested" aria-label="Show IP suggestions">
+                                            <svg class="iface-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+                                        </button>
+                                        <div class="iface-dropdown-menu ip-combo-menu"></div>
+                                    </div>
                                 </div>
 
                                 <div class="bulk-quick-field" data-field="tunnel_iface">
@@ -3356,7 +3362,13 @@
                                                 <span data-i18n="modal.spoof_ip">Iran / Spoof IP</span>
                                                 <span class="bulk-clear-hint" data-i18n="bulk.empty_clears">(empty = clear)</span>
                                             </label>
-                                            <input type="text" id="bulkFieldSpoofIp" class="form-control font-mono ltr-mono bulk-opt-input" placeholder="198.51.100.25 (or empty to clear)" disabled>
+                                            <div class="ip-combo-wrap" data-combo-kind="bulk_spoof">
+                                                <input type="text" id="bulkFieldSpoofIp" class="form-control font-mono ltr-mono bulk-opt-input" placeholder="198.51.100.25 (or empty to clear)" disabled autocomplete="off">
+                                                <button type="button" class="ip-combo-toggle" title="Suggested" aria-label="Show server IP suggestions">
+                                                    <svg class="iface-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+                                                </button>
+                                                <div class="iface-dropdown-menu ip-combo-menu"></div>
+                                            </div>
                                         </div>
 
                                         <!-- Relay SNAT IP (clearable) -->
@@ -3366,7 +3378,13 @@
                                                 <span data-i18n="modal.snat_ip">Relay SNAT IP</span>
                                                 <span class="bulk-clear-hint" data-i18n="bulk.empty_clears">(empty = clear)</span>
                                             </label>
-                                            <input type="text" id="bulkFieldSnatIp" class="form-control font-mono ltr-mono bulk-opt-input" placeholder="Auto (or IP)" disabled>
+                                            <div class="ip-combo-wrap" data-combo-kind="bulk_snat">
+                                                <input type="text" id="bulkFieldSnatIp" class="form-control font-mono ltr-mono bulk-opt-input" placeholder="Auto (or IP)" disabled autocomplete="off">
+                                                <button type="button" class="ip-combo-toggle" title="Suggested" aria-label="Show server IP suggestions">
+                                                    <svg class="iface-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+                                                </button>
+                                                <div class="iface-dropdown-menu ip-combo-menu"></div>
+                                            </div>
                                         </div>
 
                                         <!-- 3rd-Hop Exit Server (clearable) -->
@@ -3377,7 +3395,13 @@
                                                 <span class="bulk-clear-hint" data-i18n="bulk.empty_clears">(empty = clear)</span>
                                             </label>
                                             <div class="bulk-port-combo">
-                                                <input type="text" id="bulkFieldExitTarget" list="bulkTargetIpDatalist" class="form-control font-mono ltr-mono bulk-opt-input" placeholder="203.0.113.50 (empty clears)" disabled>
+                                                <div class="ip-combo-wrap" data-combo-kind="bulk_exit" style="flex:1;min-width:0;">
+                                                    <input type="text" id="bulkFieldExitTarget" class="form-control font-mono ltr-mono bulk-opt-input" placeholder="203.0.113.50 (empty clears)" disabled autocomplete="off">
+                                                    <button type="button" class="ip-combo-toggle" title="Suggested" aria-label="Show IP suggestions">
+                                                        <svg class="iface-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+                                                    </button>
+                                                    <div class="iface-dropdown-menu ip-combo-menu"></div>
+                                                </div>
                                                 <input type="text" id="bulkFieldExitPort" class="form-control font-mono ltr-mono bulk-opt-input" placeholder="Port" style="max-width:95px;" disabled>
                                             </div>
                                         </div>

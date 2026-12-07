@@ -14758,6 +14758,98 @@ input#formCategory::-webkit-list-button {
     display: flex;
 }
 
+.lb-target-row:has(.ip-combo-wrap.open),
+.bulk-quick-field:has(.ip-combo-wrap.open),
+.bulk-field-row:has(.ip-combo-wrap.open) {
+    z-index: 80;
+    position: relative;
+}
+
+.ip-combo-wrap > .form-control:disabled ~ .ip-combo-toggle {
+    opacity: 0.35;
+    pointer-events: none;
+}
+
+.ip-combo-section-hdr {
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    padding: 5px 8px 3px;
+    border-top: 1px solid var(--line);
+    margin-top: 3px;
+    user-select: none;
+}
+
+.ip-combo-section-hdr:first-child {
+    border-top: none;
+    margin-top: 0;
+    padding-top: 2px;
+}
+
+.ip-combo-section-hdr.is-used-hdr {
+    color: #ffb648;
+}
+
+.iface-dot.is-used {
+    background: #ffb648;
+    box-shadow: 0 0 6px rgba(255, 182, 72, 0.55);
+}
+
+.ip-combo-option.is-used-ip {
+    background: rgba(255, 182, 72, 0.05);
+}
+
+.ip-combo-option.is-used-ip:hover {
+    background: rgba(255, 182, 72, 0.14);
+}
+
+.ip-combo-option.is-used-ip .iface-opt-name {
+    color: #ffd085;
+}
+
+.ip-used-count-badge {
+    margin-inline-start: auto;
+    font-size: 0.64rem;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(255, 182, 72, 0.14);
+    border: 1px solid rgba(255, 182, 72, 0.32);
+    color: #ffb648;
+    line-height: 1.3;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+[data-theme="light"] .ip-combo-section-hdr.is-used-hdr {
+    color: #a86500;
+}
+
+[data-theme="light"] .iface-dot.is-used {
+    background: #d97706;
+    box-shadow: 0 0 5px rgba(217, 119, 6, 0.35);
+}
+
+[data-theme="light"] .ip-combo-option.is-used-ip {
+    background: rgba(217, 119, 6, 0.05);
+}
+
+[data-theme="light"] .ip-combo-option.is-used-ip:hover {
+    background: rgba(217, 119, 6, 0.12);
+}
+
+[data-theme="light"] .ip-combo-option.is-used-ip .iface-opt-name {
+    color: #92400e;
+}
+
+[data-theme="light"] .ip-used-count-badge {
+    background: rgba(217, 119, 6, 0.10);
+    border-color: rgba(217, 119, 6, 0.30);
+    color: #a86500;
+}
+
 /* ── DSR Direct 3rd-Hop Exit Relay & Live Flow Preview ── */
 .dest-exit-relay-box {
     margin-top: 2px;

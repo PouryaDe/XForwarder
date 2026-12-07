@@ -4892,6 +4892,131 @@ process.exit(0);
         self.assertIn("@media (max-height: 720px)", base_css)
         self.assertIn("@media (max-width: 480px)", base_css)
 
+    def test_target_host_and_bulk_ip_combo_dropdowns(self):
+        """Verifies Target Host, LB, Exit, and Bulk Edit IP comboboxes, non-tunnel used IP distinction, and filtering."""
+        import shutil
+        web_dir = os.path.join(REPO_ROOT, "web")
+        with open(os.path.join(web_dir, "index.html"), "r", encoding="utf-8") as f:
+            html = f.read()
+        with open(os.path.join(web_dir, "js", "modules", "rule_modal.js"), "r", encoding="utf-8") as f:
+            rm_js = f.read()
+        with open(os.path.join(web_dir, "js", "modules", "bulk_edit.js"), "r", encoding="utf-8") as f:
+            bulk_js = f.read()
+        with open(os.path.join(web_dir, "js", "modules", "i18n.js"), "r", encoding="utf-8") as f:
+            i18n_js = f.read()
+        with open(os.path.join(web_dir, "css", "modals.css"), "r", encoding="utf-8") as f:
+            modals_css = f.read()
+
+        # 1. Rule modal covers Target Host, LB member targets, and Exit Server IP
+        self.assertIn("export function buildTargetIpMenuHtml(", rm_js)
+        self.assertIn("export function filterIpComboMenu(", rm_js)
+        self.assertIn('data-combo-kind="lb_target"', rm_js)
+        self.assertIn('data-combo-kind="exit"', rm_js)
+
+        # 2. Bulk Edit modal wraps Target, Exit, Spoof, and SNAT inputs in .ip-combo-wrap
+        for kind in ('data-combo-kind="bulk_target"', 'data-combo-kind="bulk_exit"', 'data-combo-kind="bulk_spoof"', 'data-combo-kind="bulk_snat"'):
+            self.assertIn(kind, html)
+        self.assertIn("refreshBulkIpComboStates", bulk_js)
+        self.assertIn("filterIpComboMenu", bulk_js)
+
+        # 3. Distinct styling for non-tunnel used IPs in both themes
+        for cls in (".ip-combo-section-hdr", ".iface-dot.is-used", ".ip-combo-option.is-used-ip", ".ip-used-count-badge"):
+            self.assertIn(cls, modals_css)
+
+        # 4. EN and FA translations exist
+        en_block = i18n_js.split("fa: {", 1)[0]
+        fa_block = i18n_js.split("fa: {", 1)[1]
+        for key in ('"modal.combo_tunnel_ips"', '"modal.combo_used_ips"', '"modal.combo_port_one"', '"modal.combo_ports_count"'):
+            self.assertIn(key, en_block, f"Missing {key} in EN i18n")
+            self.assertIn(key, fa_block, f"Missing {key} in FA i18n")
+
+        # 5. Runtime JS unit test if Node.js is available
+        import subprocess
+        node_bin = shutil.which("node")
+        if node_bin:
+            js_script = """
+import assert from "node:assert/strict";
+
+const store = new Map();
+globalThis.localStorage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k)
+};
+globalThis.document = {
+    documentElement: { lang: "en", dir: "ltr", setAttribute() {}, dataset: {} },
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {}
+};
+globalThis.window = { location: { pathname: "/" }, addEventListener: () => {} };
+
+const stateMod = await import("./web/js/modules/state.js");
+const rmMod = await import("./web/js/modules/rule_modal.js");
+
+// Empty state -> returns empty string safely
+stateMod.setCurrentRules([]);
+stateMod.setLastNetwork({});
+assert.equal(rmMod.buildTargetIpMenuHtml("haproxy", ""), "");
+
+// Populate tunnel interfaces and rules with both tunnel and non-tunnel targets
+stateMod.setLastNetwork({
+    primary_interface: "eth0",
+    tunnel_interfaces: [
+        { name: "tcptun10", ip: "10.88.10.1", peer_ip: "10.88.10.2", state: "UP" },
+        { name: "bh1", ip: "10.90.1.1", peer_ip: "10.90.1.2", state: "DOWN" }
+    ]
+});
+stateMod.setCurrentRules([
+    { id: "r1", port: 443, destinations: [{ type: "haproxy", target: "10.88.10.2" }, { type: "haproxy", target: "185.10.10.5" }] },
+    { id: "r2", port: 8443, destinations: [{ type: "nginx", target: "[185.10.10.5]" }, { type: "nftables", lb_enabled: true, lb_targets: [{ target: "203.0.113.9" }] }] },
+    { id: "r3", port: 2053, destinations: [{ type: "haproxy", target: "<script>alert(1)</script>" }] }
+]);
+
+const haproxyMenu = rmMod.buildTargetIpMenuHtml("haproxy", "185.10.10.5");
+assert.ok(haproxyMenu.includes("tcptun10"));
+assert.ok(haproxyMenu.includes("10.88.10.2"));
+assert.ok(haproxyMenu.includes("is-used-ip"));
+assert.ok(haproxyMenu.includes("185.10.10.5"));
+assert.ok(haproxyMenu.includes("203.0.113.9"));
+// Tunnel IP 10.88.10.2 must NOT appear in the non-tunnel used section
+assert.equal((haproxyMenu.match(/10\\.88\\.10\\.2/g) || []).length, 2); // data-ip + small label
+// XSS payload must be escaped
+assert.ok(!haproxyMenu.includes("<script>"));
+assert.ok(haproxyMenu.includes("&lt;script&gt;"));
+
+// nftables_dsr_direct target mode uses localIp and omits non-tunnel used IPs
+const dsrDirectMenu = rmMod.buildTargetIpMenuHtml("nftables_dsr_direct", "", { mode: "target" });
+assert.ok(dsrDirectMenu.includes("10.88.10.1"));
+assert.ok(!dsrDirectMenu.includes("is-used-ip"));
+
+// nftables_dsr_direct exit mode includes both tunnel and non-tunnel used IPs
+const dsrExitMenu = rmMod.buildTargetIpMenuHtml("nftables_dsr_direct", "", { mode: "exit", comboKind: "exit" });
+assert.ok(dsrExitMenu.includes("10.88.10.2"));
+assert.ok(dsrExitMenu.includes("is-used-ip"));
+
+// filterIpComboMenu hides non-matching options and empty section headers
+const hdr1 = { classList: { contains: (c) => c === "ip-combo-section-hdr" }, style: {} };
+const opt1 = { classList: { contains: (c) => c === "ip-combo-option" }, dataset: { ip: "10.88.10.2", iface: "tcptun10" }, style: {} };
+const hdr2 = { classList: { contains: (c) => c === "ip-combo-section-hdr" }, style: {} };
+const opt2 = { classList: { contains: (c) => c === "ip-combo-option" }, dataset: { ip: "185.10.10.5", iface: "" }, style: {} };
+const mockWrap = { querySelector: () => ({ children: [hdr1, opt1, hdr2, opt2] }) };
+rmMod.filterIpComboMenu(mockWrap, "185.10");
+assert.equal(hdr1.style.display, "none");
+assert.equal(opt1.style.display, "none");
+assert.equal(hdr2.style.display, "");
+assert.equal(opt2.style.display, "");
+"""
+            proc = subprocess.run(
+                [node_bin, "--input-type=module", "-e", js_script],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, f"JS ip-combo unit tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()
