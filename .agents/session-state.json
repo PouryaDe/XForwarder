@@ -1,14 +1,14 @@
 {
-  "last_updated": "2026-12-07T08:52:00+03:30",
-  "active_task": "Quick Bulk Edit UX Overhaul & Safety Guards (v1.24.1)",
+  "last_updated": "2026-12-08T01:58:00+03:30",
+  "active_task": "Ovira-Style Purple Login Screen Redesign (v1.25.2)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Made #bulkSelectionBar sticky outside .rules-controls-bar with Shift+Click visible-range selection, Select/Deselect All toggle, and #btnBulkDeleteSelected",
-    "Redesigned #bulkEditModal with fixed header/footer, 2-column desktop split with sticky live preview, 3-mode #bulkActionSwitcher, smart scope defaults, DSR auto-reveal, and #bulkTargetIpDatalist",
-    "Added AbortController + _previewRequestSeq race guard, _backdropMouseDown drag guard, syncMatchIpSelectOptions on preview exclusion, and double-click guard on bulk delete",
-    "Synchronized SemVer v1.24.1 across core/service_manager.py, xforwarder.sh, web/index.html, README.md, and tests; added i18n & Node ES-module unit tests"
+    "Redesigned split-screen login showcase with 3D perspective bore-tunnel canvas (#loginTunnelCanvas), .telemetry-pill, staggered word-reveal headline, and 14-chip .telemetry-deck using live Purple-Indigo theme tokens",
+    "Updated right auth pane with unified .login-top-bar control pill, animated conic-rim .login-card.login-vault, .login-vault-badge, focus-within icon highlight, and directional submit arrow",
+    "Added EN/FA translations, fixed RTL letter-spacing on Persian telemetry/vault badges, and added compact laptop/mobile responsive rules plus defensive MutationObserver/escapeHtml guards",
+    "Synchronized SemVer v1.25.2 across core/service_manager.py, xforwarder.sh, web/index.html, README.md, and tests; verified via verify-all.py, browser inspection, and graphify update"
   ],
   "next_steps": [],
-  "notes": "Verified with python .agents/scripts/verify-all.py and graphify update ."
+  "notes": "Verified with python .agents/scripts/verify-all.py (514 tests passing), Chrome visual inspection (Dark EN, Light EN, Dark FA RTL), and graphify update ."
 }

@@ -2289,10 +2289,10 @@ stream {
             sh_code = f.read()
 
         # 1. Version alignment across stack
-        self.assertIn('APP_VERSION = "1.25.1"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.25.1"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.25.1</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.25.1</span>', html)
+        self.assertIn('APP_VERSION = "1.25.2"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.25.2"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.25.2</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.25.2</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
         self.assertIn("#confirmModal {\n    z-index: 1200;\n}", style_css)
@@ -4838,6 +4838,59 @@ process.exit(0);
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_ovira_purple_login_canvas_telemetry_and_rtl_polish(self):
+        """Verifies the redesigned Ovira-style purple login screen, 3D tunnel canvas, telemetry deck, and RTL fixes."""
+        web_dir = os.path.join(REPO_ROOT, "web")
+        with open(os.path.join(web_dir, "index.html"), "r", encoding="utf-8") as f:
+            html = f.read()
+        with open(os.path.join(web_dir, "app.js"), "r", encoding="utf-8") as f:
+            app_js = f.read()
+        with open(os.path.join(web_dir, "js", "modules", "effects.js"), "r", encoding="utf-8") as f:
+            effects_js = f.read()
+        with open(os.path.join(web_dir, "js", "modules", "i18n.js"), "r", encoding="utf-8") as f:
+            i18n_js = f.read()
+        with open(os.path.join(web_dir, "css", "base.css"), "r", encoding="utf-8") as f:
+            base_css = f.read()
+        with open(os.path.join(web_dir, "css", "rtl.css"), "r", encoding="utf-8") as f:
+            rtl_css = f.read()
+
+        # 1. Markup contains 3D tunnel canvas, telemetry pill/deck, vault card, and submit arrow
+        self.assertIn('id="loginTunnelCanvas"', html)
+        self.assertIn('class="telemetry-deck"', html)
+        self.assertIn('class="login-vault-badge"', html)
+        self.assertIn('class="login-card login-vault"', html)
+        self.assertIn('class="login-submit-arrow"', html)
+        self.assertNotIn("login-security-badge", html)
+
+        # 2. Purple theme tokens remain preserved and canvas reads live --accent/--accent-2
+        self.assertIn("initLoginTunnelCanvas", app_js)
+        self.assertIn("export function initLoginTunnelCanvas()", effects_js)
+        self.assertIn('getPropertyValue("--accent")', effects_js)
+        self.assertIn('getPropertyValue("--accent-2")', effects_js)
+        self.assertIn(".login-card.login-vault::before", base_css)
+
+        # 3. RTL letter-spacing reset prevents broken joined Persian glyphs on telemetry/vault badges
+        self.assertIn("[dir=\"rtl\"] .telemetry-pill", rtl_css)
+        self.assertIn("[dir=\"rtl\"] .login-vault-badge", rtl_css)
+        self.assertIn("letter-spacing: 0 !important;", rtl_css)
+
+        # 4. EN and FA translations exist for new login UI keys
+        en_block = i18n_js.split("fa: {", 1)[0]
+        fa_block = i18n_js.split("fa: {", 1)[1]
+        for key in ('"login.art_pill"', '"login.telemetry_label"', '"login.vault_badge"', '"login.card_heading"'):
+            self.assertIn(key, en_block, f"Missing {key} in EN i18n")
+            self.assertIn(key, fa_block, f"Missing {key} in FA i18n")
+
+        # 5. Safe DOM escaping, RTL arrow flip, and compact/mobile responsive guards
+        with open(os.path.join(web_dir, "js", "modules", "auth.js"), "r", encoding="utf-8") as f:
+            auth_js = f.read()
+        self.assertIn("escapeHtml(t(\"login.submit\")", auth_js)
+        self.assertNotIn("innerHTML", effects_js)
+        self.assertIn("attributeFilter: [\"style\"]", effects_js)
+        self.assertIn("translateX(-3px) scaleX(-1)", rtl_css)
+        self.assertIn("@media (max-height: 720px)", base_css)
+        self.assertIn("@media (max-width: 480px)", base_css)
 
 
 if __name__ == "__main__":

@@ -4664,8 +4664,9 @@
     width: 100%;
 }
 
-.input-with-icon input:focus ~ .input-icon {
-    color: var(--accent-primary);
+.input-with-icon input:focus ~ .input-icon,
+.input-with-icon:focus-within .input-icon {
+    color: var(--accent-text);
 }
 
 .btn-toggle-pwd {

@@ -27,7 +27,7 @@ import {
     setLastNetwork
 } from "./js/modules/state.js";
 import { initTheme, toggleTheme } from "./js/modules/theme.js";
-import { initAmbientEffects, updateNavIndicator } from "./js/modules/effects.js";
+import { initAmbientEffects, initLoginTunnelCanvas, updateNavIndicator } from "./js/modules/effects.js";
 import { initI18n, toggleLanguage, setLanguage, t, getCurrentLang } from "./js/modules/i18n.js";
 import { initNavigation, switchSection, getSectionFromLocation, openMobileSidebar, closeMobileSidebar } from "./js/modules/navigation.js";
 import { showLogin, showDashboard, checkSession, handleLogin, handleLogout, initAuth, syncPanelAccessInputs } from "./js/modules/auth.js";
@@ -479,6 +479,7 @@ async function initApp() {
     initI18n(() => {
         fetchStatus();
     });
+    initLoginTunnelCanvas();
     initNavigation();
     initRulesViewControls(fetchStatus);
     initBulkEdit(fetchStatus);

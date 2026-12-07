@@ -27,9 +27,12 @@
     line-height: 1.38;
 }
 
-[dir="rtl"] .login-pitch-kicker {
+[dir="rtl"] .login-pitch-kicker,
+[dir="rtl"] .telemetry-pill,
+[dir="rtl"] .telemetry-label,
+[dir="rtl"] .login-vault-badge {
     font-family: var(--font-sans) !important;
-    letter-spacing: normal !important;
+    letter-spacing: 0 !important;
     text-transform: none;
 }
 
@@ -324,6 +327,23 @@
     text-align: right !important;
 }
 
+[dir="rtl"] .login-header,
+[dir="rtl"] .login-subtitle {
+    text-align: right !important;
+}
+
+[dir="rtl"] .login-brand-meta {
+    justify-content: flex-start !important;
+}
+
+[dir="rtl"] .login-submit-arrow {
+    transform: scaleX(-1);
+}
+
+[dir="rtl"] .login-submit:hover:not(:disabled) .login-submit-arrow {
+    transform: translateX(-3px) scaleX(-1);
+}
+
 [dir="rtl"] .input-with-icon .input-icon {
     right: 14px !important;
     left: auto !important;
@@ -333,6 +353,10 @@
     padding-right: 42px !important;
     padding-left: 14px !important;
     text-align: right !important;
+}
+
+[dir="rtl"] .login-card .input-with-icon:has(.btn-toggle-pwd) input {
+    padding-left: 44px !important;
 }
 
 [dir="rtl"] .input-with-icon input.font-mono {

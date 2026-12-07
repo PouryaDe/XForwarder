@@ -27,6 +27,10 @@ export const TRANSLATIONS = {
         "login.lang": "فارسی",
         "login.art_badge": "MULTI-PATH FAILOVER ENGINE",
         "login.art_pitch": "Every port, tunnel and failover in one place.",
+        "login.art_pill": "Multi-Path · L4/L7 Shield",
+        "login.telemetry_label": "MULTI-PROTOCOL TUNNEL ENGINE",
+        "login.vault_badge": "ENCRYPTED CONTROL ROOM",
+        "login.card_heading": "Sign in to XForwarder",
 
         // Navigation & Sidebar
         "nav.main": "MAIN NAVIGATION",
@@ -1206,6 +1210,10 @@ export const TRANSLATIONS = {
         "login.lang": "English",
         "login.art_badge": "موتور رله و فیل‌اور چندمسیره",
         "login.art_pitch": "کنترل کامل پورت‌ها، تونل‌ها و فیل‌اور هوشمند در یک جا.",
+        "login.art_pill": "سپر چندمسیره · لایه ۴ و ۷",
+        "login.telemetry_label": "موتور چندپروتکله تانل و رله",
+        "login.vault_badge": "اتاق کنترل رمزنگاری‌شده",
+        "login.card_heading": "ورود به ایکس‌فورواردِر",
 
         // Navigation & Sidebar
         "nav.main": "منوی اصلی",

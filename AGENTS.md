@@ -30,11 +30,11 @@ XForwarder/
 │   └── tunnel_manager.py  # Two-sided atomic tunnel deployment with rollback, lifecycle & ICMP/PMTU diagnostics
 ├── tunnels/               # Standalone CLI-ready & panel-orchestrated tunnel scripts (ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN, UDP-ROTATE, BACKHAUL, XHTTP-SPLIT)
 ├── web/
-│   ├── index.html         # Split-screen login, floating sidebar dashboard, modular sections, light/dark Ovira Mint theme
-│   ├── style.css          # Ovira Mint glassmorphism aesthetic, cursor spotlight & dual-theme responsive layout
+│   ├── index.html         # Split-screen 3D canvas login + telemetry deck, floating sidebar dashboard, Purple-Indigo theme
+│   ├── style.css          # Purple-Indigo glassmorphism aesthetic, cursor spotlight & dual-theme responsive layout
 │   ├── app.js             # Vanilla JS state manager & orchestrator (Native ES module entry point)
 │   ├── css/               # Modular CSS stylesheets (tokens, base, layout, components, modals, rtl, style)
-│   └── js/modules/        # Clean Vanilla ES modules (api, api_keys, bulk_edit, failover_policies, tunnels, state, theme, navigation, etc.)
+│   └── js/modules/        # Clean Vanilla ES modules (api, api_keys, bulk_edit, effects, failover_policies, tunnels, state, theme, navigation, etc.)
 ├── docs/
 │   ├── API.md             # Complete Persian REST API documentation (fictional RFC IPs & curl/Python examples)
 │   └── API.en.md          # Complete English REST API documentation (fictional RFC IPs)

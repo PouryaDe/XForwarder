@@ -84,7 +84,7 @@
             href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=Hanken+Grotesk:wght@400;500;600;700&family=Inter:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Vazirmatn:wght@300;400;500;600;700;800;900&display=swap"
             rel="stylesheet">
     </noscript>
-    <link rel="stylesheet" href="style.css?v=3.2.44">
+    <link rel="stylesheet" href="style.css?v=3.2.45">
 </head>
 
 <body>
@@ -97,11 +97,12 @@
         <div class="dots lit"></div>
     </div>
 
-    <!-- Login Screen (Ovira Split-Screen with Animated Bore Tunnel Art) -->
+    <!-- Login Screen (Ovira Split-Screen with 3D Perspective Bore Tunnel & Telemetry Deck) -->
     <div class="login-wrapper login-shell" id="loginScreen">
-        <!-- Left Pane: Animated Tunnel Artwork -->
+        <!-- Left Pane: 3D Animated Tunnel Showcase -->
         <div class="login-art" aria-hidden="true">
-            <svg class="bore" viewBox="0 0 600 720" preserveAspectRatio="xMidYMid slice">
+            <canvas class="bore-canvas" id="loginTunnelCanvas"></canvas>
+            <svg class="bore bore-fallback" viewBox="0 0 600 720" preserveAspectRatio="xMidYMid slice">
                 <defs>
                     <radialGradient id="bore-glow" cx="300" cy="400" r="260" gradientUnits="userSpaceOnUse">
                         <stop offset="0" stop-color="var(--accent)" stop-opacity="0.55" />
@@ -123,18 +124,51 @@
                 <g class="bore-gate" style="--i: 8"><path d="M40 680 V300 A260 260 0 0 1 560 300 V680" /><path class="bore-lamp" d="M270 42 H330" /></g>
                 <g class="bore-gate" style="--i: 9"><path d="M40 680 V300 A260 260 0 0 1 560 300 V680" /><path class="bore-lamp" d="M270 42 H330" /></g>
             </svg>
+
+            <div class="login-art-top">
+                <span class="telemetry-pill">
+                    <i class="telemetry-dot"></i>
+                    <span data-i18n="login.art_pill">Multi-Path · L4/L7 Shield</span>
+                </span>
+            </div>
+
             <div class="login-pitch">
                 <span class="login-pitch-kicker" data-i18n="login.art_badge">MULTI-PATH FAILOVER ENGINE</span>
-                <p data-i18n="login.art_pitch">Every port, tunnel and failover in one place.</p>
+                <p class="login-pitch-title" data-i18n="login.art_pitch">Every port, tunnel and failover in one place.</p>
+                <div class="telemetry-deck">
+                    <div class="telemetry-head">
+                        <span class="telemetry-label" data-i18n="login.telemetry_label">MULTI-PROTOCOL TUNNEL ENGINE</span>
+                        <svg class="telemetry-wave" width="76" height="16" viewBox="0 0 76 16" fill="none">
+                            <path d="M1 8 H16 L21 3 L26 13 L31 5 L35 8 H46 L50 2 L55 14 L60 6 L64 8 H75"
+                                stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                    </div>
+                    <div class="telemetry-chips">
+                        <span class="telemetry-chip" style="--i: 0"><i class="telemetry-chip-dot"></i>HAProxy</span>
+                        <span class="telemetry-chip" style="--i: 1"><i class="telemetry-chip-dot alt"></i>NFTables DNAT</span>
+                        <span class="telemetry-chip" style="--i: 2"><i class="telemetry-chip-dot"></i>Nginx Stream</span>
+                        <span class="telemetry-chip" style="--i: 3"><i class="telemetry-chip-dot alt"></i>DSR Direct</span>
+                        <span class="telemetry-chip" style="--i: 4"><i class="telemetry-chip-dot"></i>ESP-Direct</span>
+                        <span class="telemetry-chip" style="--i: 5"><i class="telemetry-chip-dot alt"></i>GRE-FOU</span>
+                        <span class="telemetry-chip" style="--i: 6"><i class="telemetry-chip-dot"></i>IPIP-FOU</span>
+                        <span class="telemetry-chip" style="--i: 7"><i class="telemetry-chip-dot alt"></i>TCP-TUN</span>
+                        <span class="telemetry-chip" style="--i: 8"><i class="telemetry-chip-dot"></i>UDP-ROTATE</span>
+                        <span class="telemetry-chip" style="--i: 9"><i class="telemetry-chip-dot alt"></i>Backhaul IPX</span>
+                        <span class="telemetry-chip" style="--i: 10"><i class="telemetry-chip-dot"></i>XHTTP-SPLIT</span>
+                        <span class="telemetry-chip" style="--i: 11"><i class="telemetry-chip-dot alt"></i>WireGuard / AWG</span>
+                        <span class="telemetry-chip" style="--i: 12"><i class="telemetry-chip-dot"></i>Load Balancer</span>
+                        <span class="telemetry-chip" style="--i: 13"><i class="telemetry-chip-dot alt"></i>50-Probe Metrics</span>
+                    </div>
+                </div>
             </div>
         </div>
 
-        <!-- Right Pane: Controls & Glass Sign-in Card -->
+        <!-- Right Pane: Top Controls & Vault Sign-in Card -->
         <div class="login-pane">
             <!-- Top Bar for Login Screen -->
-            <div class="login-pane-head">
+            <header class="login-pane-head">
                 <div class="login-pane-brand">
-                    <div class="logo-orb login-pane-orb" title="XForwarder">
+                    <div class="logo-orb login-pane-orb login-logo" title="XForwarder">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
                             stroke-linecap="round" stroke-linejoin="round">
                             <polyline points="13 17 18 12 13 7"></polyline>
@@ -144,21 +178,10 @@
                     <span class="login-pane-brand-name" data-i18n="brand.title">XForwarder</span>
                 </div>
                 <div class="login-top-bar">
-                    <button type="button" class="lang-toggle-btn login-lang-toggle" id="btnLoginLangToggle"
-                        onclick="toggleLanguage(event)" title="تغییر زبان / Switch Language">
-                        <span class="lang-icon">
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <circle cx="12" cy="12" r="10" />
-                                <line x1="2" y1="12" x2="22" y2="12" />
-                                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-                            </svg>
-                        </span>
-                        <span class="lang-name" id="loginLangName">فارسی</span>
-                    </button>
                     <button type="button" class="theme-toggle-btn login-theme-toggle" id="btnLoginThemeToggle"
                         onclick="toggleTheme()" title="Toggle Light / Dark Theme">
                         <span class="theme-toggle-icon">
-                            <svg class="sun-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            <svg class="sun-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                 stroke-width="2">
                                 <circle cx="12" cy="12" r="5" />
                                 <line x1="12" y1="1" x2="12" y2="3" />
@@ -170,102 +193,116 @@
                                 <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
                                 <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
                             </svg>
-                            <svg class="moon-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            <svg class="moon-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                 stroke-width="2">
                                 <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
                             </svg>
                         </span>
+                        <span class="theme-toggle-label">Light</span>
                         <span class="theme-name" id="loginThemeName">Theme</span>
                     </button>
+                    <button type="button" class="lang-toggle-btn login-lang-toggle" id="btnLoginLangToggle"
+                        onclick="toggleLanguage(event)" title="تغییر زبان / Switch Language">
+                        <span class="lang-icon">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <circle cx="12" cy="12" r="10" />
+                                <line x1="2" y1="12" x2="22" y2="12" />
+                                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+                            </svg>
+                        </span>
+                        <span class="lang-name" id="loginLangName">فارسی</span>
+                    </button>
                 </div>
-            </div>
+            </header>
 
-            <div class="login-card">
-            <div class="login-header">
-                <div class="logo-orb login-logo" title="XForwarder">
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
-                        stroke-linecap="round" stroke-linejoin="round">
-                        <polyline points="13 17 18 12 13 7"></polyline>
-                        <polyline points="6 17 11 12 6 7"></polyline>
-                    </svg>
-                </div>
-                <div class="login-brand-meta">
-                    <h2 data-i18n="brand.title">XForwarder</h2>
-                    <span class="brand-badge" data-i18n="brand.shield">SHIELD</span>
-                </div>
-                <p class="login-subtitle" data-i18n="login.subtitle">Multi-Path Priority Relay & Failover Engine</p>
-            </div>
-
-            <!-- Lockout Alert Banner -->
-            <div id="lockoutAlert" class="lockout-alert" style="display:none;">
-                <div class="lockout-header">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <circle cx="12" cy="12" r="10" />
-                        <polyline points="12 6 12 12 16 14" />
-                    </svg>
-                    <span data-i18n="login.lockout_title">Security Lockout Active</span>
-                </div>
-                <p id="lockoutText" data-i18n="login.lockout_desc">Too many failed login attempts.</p>
-                <div class="lockout-timer" id="lockoutTimer">15:00</div>
-            </div>
-
-            <form id="loginForm" onsubmit="event.preventDefault(); return false;">
-                <div class="form-group">
-                    <label for="loginUsername" data-i18n="login.username">Username</label>
-                    <div class="input-with-icon">
-                        <svg class="input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none"
-                            stroke="currentColor" stroke-width="2">
-                            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                            <circle cx="12" cy="7" r="4" />
-                        </svg>
-                        <input type="text" id="loginUsername" class="form-control" placeholder="admin" data-i18n-placeholder="login.username_placeholder" required
-                            autocomplete="username">
+            <main class="login-stage">
+                <div class="login-card login-vault">
+                    <div class="login-header" style="--s: 0">
+                        <div class="login-vault-badge">
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                            </svg>
+                            <span data-i18n="login.vault_badge">ENCRYPTED CONTROL ROOM</span>
+                        </div>
+                        <div class="login-brand-meta">
+                            <h2 data-i18n="login.card_heading">Sign in to XForwarder</h2>
+                            <span class="brand-badge" data-i18n="brand.shield">SHIELD</span>
+                        </div>
+                        <p class="login-subtitle" data-i18n="login.subtitle">Multi-Path Priority Relay & Failover Engine</p>
                     </div>
-                </div>
 
-                <div class="form-group">
-                    <label for="loginPassword" data-i18n="login.password">Password</label>
-                    <div class="input-with-icon">
-                        <svg class="input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none"
-                            stroke="currentColor" stroke-width="2">
-                            <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                        </svg>
-                        <input type="password" id="loginPassword" class="form-control" placeholder="••••••••" data-i18n-placeholder="login.password_placeholder" required
-                            autocomplete="current-password">
-                        <button type="button" class="btn-toggle-pwd" id="btnToggleLoginPwd" title="Show/Hide Password"
-                            tabindex="-1">
-                            <svg id="eyeIconLogin" width="16" height="16" viewBox="0 0 24 24" fill="none"
-                                stroke="currentColor" stroke-width="2">
-                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                                <circle cx="12" cy="12" r="3" />
+                    <!-- Lockout Alert Banner -->
+                    <div id="lockoutAlert" class="lockout-alert" style="display:none;">
+                        <div class="lockout-header">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <circle cx="12" cy="12" r="10" />
+                                <polyline points="12 6 12 12 16 14" />
+                            </svg>
+                            <span data-i18n="login.lockout_title">Security Lockout Active</span>
+                        </div>
+                        <p id="lockoutText" data-i18n="login.lockout_desc">Too many failed login attempts.</p>
+                        <div class="lockout-timer" id="lockoutTimer">15:00</div>
+                    </div>
+
+                    <form id="loginForm" class="login-form" onsubmit="event.preventDefault(); return false;">
+                        <div class="form-group" style="--s: 1">
+                            <label for="loginUsername" data-i18n="login.username">Username</label>
+                            <div class="input-with-icon">
+                                <svg class="input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none"
+                                    stroke="currentColor" stroke-width="2">
+                                    <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                                    <circle cx="12" cy="7" r="4" />
+                                </svg>
+                                <input type="text" id="loginUsername" class="form-control" placeholder="admin" data-i18n-placeholder="login.username_placeholder" required
+                                    autocomplete="username">
+                            </div>
+                        </div>
+
+                        <div class="form-group" style="--s: 2">
+                            <label for="loginPassword" data-i18n="login.password">Password</label>
+                            <div class="input-with-icon">
+                                <svg class="input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none"
+                                    stroke="currentColor" stroke-width="2">
+                                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                                    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                                </svg>
+                                <input type="password" id="loginPassword" class="form-control" placeholder="••••••••" data-i18n-placeholder="login.password_placeholder" required
+                                    autocomplete="current-password">
+                                <button type="button" class="btn-toggle-pwd" id="btnToggleLoginPwd" title="Show/Hide Password"
+                                    tabindex="-1">
+                                    <svg id="eyeIconLogin" width="16" height="16" viewBox="0 0 24 24" fill="none"
+                                        stroke="currentColor" stroke-width="2">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                        <circle cx="12" cy="12" r="3" />
+                                    </svg>
+                                </button>
+                            </div>
+                            <div id="capsLockWarning" class="caps-warning" style="display:none;">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                    stroke-width="2">
+                                    <path
+                                        d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                                    <line x1="12" y1="9" x2="12" y2="13" />
+                                    <line x1="12" y1="17" x2="12.01" y2="17" />
+                                </svg>
+                                <span data-i18n="login.caps_lock">Caps Lock is ON</span>
+                            </div>
+                        </div>
+
+                        <div id="loginError" class="login-error" style="display:none;"></div>
+
+                        <button type="submit" class="btn btn-primary btn-block login-submit" id="btnLogin" style="--s: 3" onclick="event.preventDefault();">
+                            <span data-i18n="login.submit">Sign In to Dashboard</span>
+                            <svg class="login-submit-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                                stroke-linecap="round" stroke-linejoin="round">
+                                <line x1="5" y1="12" x2="19" y2="12" />
+                                <polyline points="12 5 19 12 12 19" />
                             </svg>
                         </button>
-                    </div>
-                    <div id="capsLockWarning" class="caps-warning" style="display:none;">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                            stroke-width="2">
-                            <path
-                                d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-                            <line x1="12" y1="9" x2="12" y2="13" />
-                            <line x1="12" y1="17" x2="12.01" y2="17" />
-                        </svg>
-                        <span data-i18n="login.caps_lock">Caps Lock is ON</span>
-                    </div>
+                    </form>
                 </div>
-
-                <div id="loginError" class="login-error" style="display:none;"></div>
-
-                <button type="submit" class="btn btn-primary btn-block" id="btnLogin" onclick="event.preventDefault();">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
-                        <polyline points="10 17 15 12 10 7" />
-                        <line x1="15" y1="12" x2="3" y2="12" />
-                    </svg>
-                    <span data-i18n="login.submit">Sign In to Dashboard</span>
-                </button>
-            </form>
-            </div>
+            </main>
         </div>
     </div>
 
@@ -287,7 +324,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.25.1</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.25.2</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2141,7 +2178,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.25.1</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.25.2</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -4161,7 +4198,7 @@
     <!-- Notification Toast Container -->
     <div class="toast-container" id="toastContainer"></div>
 
-    <script type="module" src="app.js?v=3.2.44"></script>
+    <script type="module" src="app.js?v=3.2.45"></script>
 </body>
 
 </html>

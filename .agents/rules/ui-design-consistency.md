@@ -20,34 +20,34 @@ Authoritative visual guidelines, design tokens, and aesthetic rules for **all** 
 
 ## 2. Dual-Theme Design System (Dark & Light Mode)
 
-### A. Dark Theme (`[data-theme="dark"]`, Default — Ovira Mint)
-- **Background Base (`--ground`):** `#05090a` (Obsidian Teal)
-- **Surface Hierarchy:** `#0a1112` (`--raise`), `#101a1b` (`--raise-2`), `#172425` (`--raise-3`)
-- **Card Fill:** `rgba(10, 17, 18, 0.78)` with `backdrop-filter: blur(22px)` and radial pointer spotlight
-- **Border Lines:** `rgba(154, 245, 207, 0.09)` (Strong: `rgba(154, 245, 207, 0.19)`, Focus/Active: `rgba(52, 224, 161, 0.5)`)
+### A. Dark Theme (`[data-theme="dark"]`, Default — Purple-Indigo Edition)
+- **Background Base (`--ground`):** `#07070b` (Obsidian Indigo)
+- **Surface Hierarchy:** `#0b0b14` (`--raise`), `#181828` (`--raise-2`), `#222238` (`--raise-3`)
+- **Card Fill:** `rgba(19, 19, 34, 0.90)` with `backdrop-filter: blur(22px)` and radial pointer spotlight
+- **Border Lines:** `rgba(185, 168, 255, 0.14)` (Strong: `rgba(185, 168, 255, 0.26)`, Focus/Active: `rgba(139, 116, 255, 0.55)`)
 - **Card Shadows:** `inset 0 1px 0 var(--edge), 0 24px 48px -32px rgba(0, 0, 0, 0.72)`
 - **Ambient Lighting:** Drifting blobs (`--blob-a`, `--blob-b`, `--blob-c`), cursor-lit dot matrix (`.dots` / `.dots.lit`), and film-grain overlay
 - **Restrained Highlights Principle (Mandatory):**
   - Never flood normal/healthy cards with saturated colored fills.
   - Active path routes use refined border-left accents (`border-left: 3px solid var(--accent-emerald)`).
-  - Normal operational states stay calm in obsidian-teal & ink hierarchy; Mint (`#34e0a1`) highlights active selections and primary CTAs with dark `#001a0f` (`--accent-ink`) label ink.
+  - Normal operational states stay calm in obsidian-indigo & ink hierarchy; Electric Violet (`#8b74ff`) highlights active selections and primary CTAs with deep `--accent-ink` (`#09061a`) label ink.
   - Saturated alert colors are reserved for critical conditions: Coral/Red for DOWN/100% loss (`#ff6b57`), and Amber for Degraded (>150ms or loss > 0%), Flapping, or Manual Forced testing overrides (`#ffb648`).
 
-### B. Light Theme (`[data-theme="light"]` — Ovira Warm Stone & Forest Mint)
-- **Background Base (`--ground`):** `#e8e7de` (Warm Stone)
-- **Surface & Cards:** `#f6f5ee` (`--raise`), `#eceadf` (`--raise-2`), `rgba(246, 245, 238, 0.86)` (`--bg-card`)
-- **Border Lines:** `rgba(0, 107, 74, 0.11)` (Strong: `rgba(0, 107, 74, 0.22)`, Focus/Active: `rgba(0, 107, 74, 0.50)`)
-- **Primary Accent & Accessible Text:** `--accent: #2fd896` with `#001a0f` button ink; `--accent-text: #006b4a` for legible Mint text/icons on light surfaces
-- **Card Shadows:** `inset 0 1px 0 var(--edge), 0 16px 36px -24px rgba(20, 30, 20, 0.16)`
-- **Ambient Lighting (Light):** Mint & Cyan blobs (`--blob-a: rgba(47, 216, 150, 0.22)`, `--blob-b: rgba(11, 140, 155, 0.16)`)
+### B. Light Theme (`[data-theme="light"]` — Alabaster Violet & Deep Indigo)
+- **Background Base (`--ground`):** `#f1eff9` (Alabaster Violet)
+- **Surface & Cards:** `#fbfbfd` (`--raise`), `#eae7f5` (`--raise-2`), `rgba(251, 251, 253, 0.90)` (`--bg-card`)
+- **Border Lines:** `rgba(91, 61, 245, 0.12)` (Strong: `rgba(91, 61, 245, 0.24)`, Focus/Active: `rgba(91, 61, 245, 0.52)`)
+- **Primary Accent & Accessible Text:** `--accent: #6c52ff` with `#ffffff` button ink; `--accent-text: #5b3df5` for legible violet text/icons on light surfaces
+- **Card Shadows:** `inset 0 1px 0 var(--edge), 0 16px 36px -24px rgba(20, 16, 48, 0.16)`
+- **Ambient Lighting (Light):** Violet & Indigo-Blue blobs (`--blob-a: rgba(91, 61, 245, 0.10)`, `--blob-b: rgba(91, 140, 255, 0.08)`)
 
 ---
 
 ## 3. Brand Identity & Iconography Across Screens
 - **Official Brand Mark:** Double-chevron forward icon (`<polyline points="13 17 18 12 13 7"></polyline><polyline points="6 17 11 12 6 7"></polyline>`) housed inside `.logo-orb`.
-- **Logo Treatment:** Solid Mint `var(--accent)` orb with deep `--accent-ink` (`#001a0f`) SVG strokes and subtle Mint glow.
-- **Brand Badge:** Mint-washed outline pill (`PRO` / `SHIELD`) with `font-weight: 800` and letter-spacing `0.05em`.
-- **Consistency:** The brand mark and badge MUST appear identically on both the Dashboard Sidebar (`.sidebar-header .brand`) and the Login Screen (`.login-header .logo-orb`), alongside the split-screen SVG Bore Tunnel artwork (`.login-art`).
+- **Logo Treatment:** Solid Violet `var(--accent)` orb with `--accent-ink` SVG strokes and subtle Violet glow (`--accent-glow`).
+- **Brand Badge:** Violet-washed outline pill (`PRO` / `SHIELD`) with `font-weight: 800` and letter-spacing `0.05em`.
+- **Consistency:** The brand mark and badge MUST appear identically on both the Dashboard Sidebar (`.sidebar-header .brand`) and the Login Screen (`.login-pane-head .login-pane-orb` + `.login-card .brand-badge`), alongside the split-screen 3D perspective bore-tunnel `<canvas>` (`#loginTunnelCanvas` + `.bore-fallback`) and `.telemetry-deck` protocol showcase.
 
 ---
 
