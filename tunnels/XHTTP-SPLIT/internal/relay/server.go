@@ -349,6 +349,37 @@ func serveRawDownloadTCPProxy(ctx context.Context, ln net.Listener, targetHostPo
 	})
 }
 
+func serveReverseBackhaulAcceptLoop(ctx context.Context, obfsLn net.Listener, bhTlsCfg *tls.Config, muxPool *MuxPool) {
+	go func() {
+		<-ctx.Done()
+		_ = obfsLn.Close()
+	}()
+	for {
+		c, err := obfsLn.Accept()
+		if err != nil {
+			return
+		}
+		go func(wrappedConn net.Conn) {
+			var rawTCP net.Conn = wrappedConn
+			if rc, ok := wrappedConn.(interface{ RawConn() net.Conn }); ok {
+				rawTCP = rc.RawConn()
+			}
+			tc := tls.Server(wrappedConn, bhTlsCfg)
+			_ = tc.SetDeadline(time.Now().Add(8 * time.Second))
+			if err := tc.Handshake(); err != nil {
+				_ = tc.Close()
+				return
+			}
+			_ = tc.SetDeadline(time.Time{})
+			if tc.ConnectionState().NegotiatedProtocol != muxALPN {
+				_ = tc.Close()
+				return
+			}
+			muxPool.AddAcceptedLane(tc, rawTCP)
+		}(c)
+	}
+}
+
 // Run starts the configured upload or exit relay and blocks until ctx is canceled.
 func Run(ctx context.Context, cfg config.Config) error {
 	stats := &Stats{StartUnix: time.Now().Unix()}
@@ -361,14 +392,22 @@ func Run(ctx context.Context, cfg config.Config) error {
 		sem = make(chan struct{}, cfg.MaxStreams)
 	}
 
-	rawLn, err := net.Listen("tcp", cfg.ListenAddr)
-	if err != nil {
-		return fmt.Errorf("listen %s: %w", cfg.ListenAddr, err)
+	var frontLn *FrontListener
+	if cfg.Role == "upload" || cfg.Direction == "direct" || strings.TrimSpace(cfg.ListenAddr) != "" {
+		rawLn, err := net.Listen("tcp", cfg.ListenAddr)
+		if err != nil {
+			return fmt.Errorf("listen %s: %w", cfg.ListenAddr, err)
+		}
+		frontLn, err = NewFrontListener(rawLn, cfg.AllowedFrontCIDRs)
+		if err != nil {
+			_ = rawLn.Close()
+			return fmt.Errorf("front listener: %w", err)
+		}
 	}
-	frontLn, err := NewFrontListener(rawLn, cfg.AllowedFrontCIDRs)
-	if err != nil {
-		_ = rawLn.Close()
-		return fmt.Errorf("front listener: %w", err)
+	closeFront := func() {
+		if frontLn != nil {
+			_ = frontLn.Close()
+		}
 	}
 
 	var tlsCfg *tls.Config
@@ -378,43 +417,96 @@ func Run(ctx context.Context, cfg config.Config) error {
 	var dlSrv *http.Server
 	var dlFrontLn *FrontListener
 	var dlTlsCfg *tls.Config
+	var bhAcceptLn net.Listener
 	var obfsKey [32]byte
 
 	if cfg.Role == "upload" {
-		muxPool, err = NewMuxPool(
-			cfg.BackhaulAddr,
-			cfg.LinkCAFile,
-			cfg.LinkCertFile,
-			cfg.LinkKeyFile,
-			cfg.LinkServerName,
-			cfg.PoolLanes,
-			cfg.BackhaulMaxAgeSeconds,
-			&stats.BackhaulPrewarms,
-			&stats.BackhaulRotations,
-			stats,
-		)
-		if err != nil {
-			_ = frontLn.Close()
-			return fmt.Errorf("init backhaul mux pool: %w", err)
-		}
-		defer muxPool.Close()
-		muxPool.SetPeerStatsCallback(func(active int64, upBytes, dlBytes uint64, ok bool) {
-			atomic.StoreInt64(&stats.PeerActiveStreams, active)
-			atomic.StoreUint64(&stats.PeerUploadBytes, upBytes)
-			atomic.StoreUint64(&stats.PeerDownloadBytes, dlBytes)
-			if ok {
-				atomic.StoreUint32(&stats.PeerOK, 1)
+		if cfg.Direction == "reverse" {
+			caPEM, err := os.ReadFile(cfg.LinkCAFile)
+			if err != nil {
+				closeFront()
+				return fmt.Errorf("read link_ca_file: %w", err)
 			}
-		})
-		muxPool.Start(ctx)
+			bhObfsKey := deriveObfsKey(caPEM)
+			caPool := x509.NewCertPool()
+			if !caPool.AppendCertsFromPEM(caPEM) {
+				closeFront()
+				return errors.New("invalid PEM in link_ca_file")
+			}
+			bhReloader, err := NewCertReloader(cfg.LinkCertFile, cfg.LinkKeyFile)
+			if err != nil {
+				closeFront()
+				return fmt.Errorf("load upload reverse mTLS cert: %w", err)
+			}
+			bhRawLn, err := net.Listen("tcp", cfg.BackhaulListenAddr)
+			if err != nil {
+				closeFront()
+				return fmt.Errorf("backhaul_listen_addr %s: %w", cfg.BackhaulListenAddr, err)
+			}
+			bhAcceptLn = newServerObfsListener(bhRawLn, bhObfsKey)
+			bhTlsCfg := &tls.Config{
+				MinVersion:     tls.VersionTLS12,
+				NextProtos:     []string{muxALPN, "h2", "http/1.1"},
+				ClientAuth:     tls.RequireAndVerifyClientCert,
+				ClientCAs:      caPool,
+				GetCertificate: bhReloader.GetCertificate,
+			}
+			muxPool = NewReverseMuxPool(cfg.PoolLanes, stats)
+			defer muxPool.Close()
+			muxPool.SetPeerStatsCallback(func(active int64, upBytes, dlBytes uint64, ok bool) {
+				atomic.StoreInt64(&stats.PeerActiveStreams, active)
+				atomic.StoreUint64(&stats.PeerUploadBytes, upBytes)
+				atomic.StoreUint64(&stats.PeerDownloadBytes, dlBytes)
+				if ok {
+					atomic.StoreUint32(&stats.PeerOK, 1)
+				}
+			})
+			muxPool.StartReverse(ctx)
+			go serveReverseBackhaulAcceptLoop(ctx, bhAcceptLn, bhTlsCfg, muxPool)
+		} else {
+			var err error
+			muxPool, err = NewMuxPool(
+				cfg.BackhaulAddr,
+				cfg.LinkCAFile,
+				cfg.LinkCertFile,
+				cfg.LinkKeyFile,
+				cfg.LinkServerName,
+				cfg.PoolLanes,
+				cfg.BackhaulMaxAgeSeconds,
+				&stats.BackhaulPrewarms,
+				&stats.BackhaulRotations,
+				stats,
+			)
+			if err != nil {
+				closeFront()
+				return fmt.Errorf("init backhaul mux pool: %w", err)
+			}
+			defer muxPool.Close()
+			muxPool.SetPeerStatsCallback(func(active int64, upBytes, dlBytes uint64, ok bool) {
+				atomic.StoreInt64(&stats.PeerActiveStreams, active)
+				atomic.StoreUint64(&stats.PeerUploadBytes, upBytes)
+				atomic.StoreUint64(&stats.PeerDownloadBytes, dlBytes)
+				if ok {
+					atomic.StoreUint32(&stats.PeerOK, 1)
+				}
+			})
+			muxPool.Start(ctx)
+		}
 
 		if cfg.SecurityMode == "reality" {
-			return serveRawUploadAcceptLoop(ctx, frontLn, muxPool, sem, stats)
+			errRun := serveRawUploadAcceptLoop(ctx, frontLn, muxPool, sem, stats)
+			if bhAcceptLn != nil {
+				_ = bhAcceptLn.Close()
+			}
+			return errRun
 		}
 
 		reloader, err := NewCertReloader(cfg.PublicCertFile, cfg.PublicKeyFile)
 		if err != nil {
-			_ = frontLn.Close()
+			closeFront()
+			if bhAcceptLn != nil {
+				_ = bhAcceptLn.Close()
+			}
 			return fmt.Errorf("load public TLS cert: %w", err)
 		}
 
@@ -445,36 +537,12 @@ func Run(ctx context.Context, cfg config.Config) error {
 			muxPool.ServeHTTP(w, r)
 		})
 	} else {
-		caPEM, err := os.ReadFile(cfg.LinkCAFile)
-		if err != nil {
-			_ = frontLn.Close()
-			return fmt.Errorf("read link_ca_file: %w", err)
-		}
-		obfsKey = deriveObfsKey(caPEM)
-		caPool := x509.NewCertPool()
-		if !caPool.AppendCertsFromPEM(caPEM) {
-			_ = frontLn.Close()
-			return errors.New("invalid PEM in link_ca_file")
-		}
-		reloader, err := NewCertReloader(cfg.LinkCertFile, cfg.LinkKeyFile)
-		if err != nil {
-			_ = frontLn.Close()
-			return fmt.Errorf("load exit mTLS cert: %w", err)
-		}
 		localTr := newLocalStreamTransport()
 		exitMux = newExitMuxServer(ctx, cfg.InboundRoutes, cfg.DefaultInboundTarget(), cfg.MaxStreams, sem, localTr, stats)
 
 		proxies := make(map[string]*httputil.ReverseProxy, len(cfg.InboundRoutes))
 		for prefix, targetHostPort := range cfg.InboundRoutes {
 			proxies[prefix] = newStreamingProxy(&url.URL{Scheme: "http", Host: targetHostPort}, localTr, stats)
-		}
-
-		tlsCfg = &tls.Config{
-			MinVersion:     tls.VersionTLS12,
-			NextProtos:     []string{muxALPN, "h2", "http/1.1"},
-			ClientAuth:     tls.RequireAndVerifyClientCert,
-			ClientCAs:      caPool,
-			GetCertificate: reloader.GetCertificate,
 		}
 		routeHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			prefix, _, ok := matchRoute(r.URL.Path, cfg.InboundRoutes)
@@ -514,23 +582,65 @@ func Run(ctx context.Context, cfg config.Config) error {
 			routeHandler.ServeHTTP(w, r)
 		})
 
+		if cfg.Direction == "reverse" {
+			if err := exitMux.StartReverseDialer(
+				ctx,
+				cfg.BackhaulAddr,
+				cfg.LinkCAFile,
+				cfg.LinkCertFile,
+				cfg.LinkKeyFile,
+				"xhttp-upload.internal",
+				cfg.PoolLanes,
+				cfg.BackhaulMaxAgeSeconds,
+				&stats.BackhaulPrewarms,
+				&stats.BackhaulRotations,
+			); err != nil {
+				closeFront()
+				return fmt.Errorf("start reverse dialer: %w", err)
+			}
+		} else {
+			caPEM, err := os.ReadFile(cfg.LinkCAFile)
+			if err != nil {
+				closeFront()
+				return fmt.Errorf("read link_ca_file: %w", err)
+			}
+			obfsKey = deriveObfsKey(caPEM)
+			caPool := x509.NewCertPool()
+			if !caPool.AppendCertsFromPEM(caPEM) {
+				closeFront()
+				return errors.New("invalid PEM in link_ca_file")
+			}
+			reloader, err := NewCertReloader(cfg.LinkCertFile, cfg.LinkKeyFile)
+			if err != nil {
+				closeFront()
+				return fmt.Errorf("load exit mTLS cert: %w", err)
+			}
+			tlsCfg = &tls.Config{
+				MinVersion:     tls.VersionTLS12,
+				NextProtos:     []string{muxALPN, "h2", "http/1.1"},
+				ClientAuth:     tls.RequireAndVerifyClientCert,
+				ClientCAs:      caPool,
+				GetCertificate: reloader.GetCertificate,
+			}
+		}
+
 		if cfg.DownloadListenAddr != "" {
 			dlRawLn, err := net.Listen("tcp", cfg.DownloadListenAddr)
 			if err != nil {
-				_ = frontLn.Close()
+				closeFront()
 				return fmt.Errorf("download_listen_addr %s: %w", cfg.DownloadListenAddr, err)
 			}
 			dlFrontLn, err = NewFrontListener(dlRawLn, cfg.AllowedFrontCIDRs)
 			if err != nil {
 				_ = dlRawLn.Close()
-				_ = frontLn.Close()
+				closeFront()
 				return fmt.Errorf("download front listener: %w", err)
 			}
 			if cfg.SecurityMode != "reality" {
 				dlReloader, err := NewCertReloader(cfg.PublicCertFile, cfg.PublicKeyFile)
 				if err != nil {
 					_ = dlFrontLn.Close()
-					_ = frontLn.Close()
+					closeFront()
 					return fmt.Errorf("load download public TLS cert: %w", err)
 				}
 				dlTlsCfg = &tls.Config{
@@ -548,29 +658,33 @@ func Run(ctx context.Context, cfg config.Config) error {
 		}
 	}
 
-	srv := &http.Server{
-		Handler:           handler,
-		TLSConfig:         tlsCfg,
-		ReadHeaderTimeout: 15 * time.Second,
-		IdleTimeout:       120 * time.Second,
-	}
-
+	var srv *http.Server
 	errCh := make(chan error, 2)
-	var baseLn net.Listener = frontLn
-	if cfg.Role == "exit" {
-		baseLn = newServerObfsListener(frontLn, obfsKey)
-	}
-	tlsLn := tls.NewListener(baseLn, tlsCfg)
-	if cfg.Role == "exit" && exitMux != nil {
-		tlsLn = newMuxInterceptListener(tlsLn, exitMux)
-	}
-	go func() {
-		err := srv.Serve(tlsLn)
-		if errors.Is(err, http.ErrServerClosed) {
-			err = nil
+	if frontLn != nil && (cfg.Role == "upload" || cfg.Direction != "reverse") {
+		srv = &http.Server{
+			Handler:           handler,
+			TLSConfig:         tlsCfg,
+			ReadHeaderTimeout: 15 * time.Second,
+			IdleTimeout:       120 * time.Second,
 		}
-		errCh <- err
-	}()
+		var baseLn net.Listener = frontLn
+		if cfg.Role == "exit" {
+			baseLn = newServerObfsListener(frontLn, obfsKey)
+		}
+		tlsLn := tls.NewListener(baseLn, tlsCfg)
+		if cfg.Role == "exit" && exitMux != nil {
+			tlsLn = newMuxInterceptListener(tlsLn, exitMux)
+		}
+		go func() {
+			err := srv.Serve(tlsLn)
+			if errors.Is(err, http.ErrServerClosed) {
+				err = nil
+			}
+			errCh <- err
+		}()
+	} else {
+		closeFront()
+	}
 	if dlSrv != nil && dlFrontLn != nil {
 		go func() {
 			err := dlSrv.Serve(tls.NewListener(dlFrontLn, dlTlsCfg))
@@ -584,25 +698,39 @@ func Run(ctx context.Context, cfg config.Config) error {
 			errCh <- serveRawDownloadTCPProxy(ctx, dlFrontLn, cfg.DefaultInboundTarget(), sem, stats)
 		}()
 	}
+	if srv == nil && dlSrv == nil && dlFrontLn == nil {
+		<-ctx.Done()
+		return nil
+	}
 
 	select {
 	case <-ctx.Done():
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutCtx)
+		if srv != nil {
+			_ = srv.Shutdown(shutCtx)
+		}
 		if dlSrv != nil {
 			_ = dlSrv.Shutdown(shutCtx)
+		}
+		if bhAcceptLn != nil {
+			_ = bhAcceptLn.Close()
 		}
 		return <-errCh
 	case err := <-errCh:
 		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutCtx)
+		if srv != nil {
+			_ = srv.Shutdown(shutCtx)
+		}
 		if dlSrv != nil {
 			_ = dlSrv.Shutdown(shutCtx)
 		}
 		if dlFrontLn != nil {
 			_ = dlFrontLn.Close()
+		}
+		if bhAcceptLn != nil {
+			_ = bhAcceptLn.Close()
 		}
 		return err
 	}

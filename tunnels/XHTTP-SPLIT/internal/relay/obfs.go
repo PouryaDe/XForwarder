@@ -181,6 +181,10 @@ type serverObfsConn struct {
 	txBuf    []byte
 }
 
+func (c *serverObfsConn) RawConn() net.Conn {
+	return c.Conn
+}
+
 func (c *serverObfsConn) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil

@@ -14,10 +14,12 @@ import (
 // Config defines the runtime parameters for one xhttp-split relay endpoint.
 type Config struct {
 	Role                  string            `json:"role"`
+	Direction             string            `json:"direction,omitempty"`
 	SecurityMode          string            `json:"security_mode,omitempty"`
-	ListenAddr            string            `json:"listen_addr"`
+	ListenAddr            string            `json:"listen_addr,omitempty"`
 	DownloadListenAddr    string            `json:"download_listen_addr,omitempty"`
 	BackhaulAddr          string            `json:"backhaul_addr,omitempty"`
+	BackhaulListenAddr    string            `json:"backhaul_listen_addr,omitempty"`
 	StatusListen          string            `json:"status_listen"`
 	PublicCertFile        string            `json:"public_cert_file,omitempty"`
 	PublicKeyFile         string            `json:"public_key_file,omitempty"`
@@ -36,6 +38,10 @@ type Config struct {
 // Defaults fills sensible defaults for optional configuration fields.
 func (c *Config) Defaults() {
 	c.Role = strings.ToLower(strings.TrimSpace(c.Role))
+	c.Direction = strings.ToLower(strings.TrimSpace(c.Direction))
+	if c.Direction == "" {
+		c.Direction = "direct"
+	}
 	c.SecurityMode = strings.ToLower(strings.TrimSpace(c.SecurityMode))
 	if c.SecurityMode == "" {
 		c.SecurityMode = "tls"
@@ -78,11 +84,16 @@ func (c *Config) Validate() error {
 	if c.Role != "upload" && c.Role != "exit" {
 		return errors.New("role must be 'upload' or 'exit'")
 	}
+	if c.Direction != "direct" && c.Direction != "reverse" {
+		return errors.New("direction must be 'direct' or 'reverse'")
+	}
 	if c.SecurityMode != "tls" && c.SecurityMode != "reality" {
 		return errors.New("security_mode must be 'tls' or 'reality'")
 	}
-	if _, _, err := net.SplitHostPort(c.ListenAddr); err != nil {
-		return fmt.Errorf("invalid listen_addr %q: %w", c.ListenAddr, err)
+	if c.Role == "upload" || c.Direction == "direct" || strings.TrimSpace(c.ListenAddr) != "" {
+		if _, _, err := net.SplitHostPort(c.ListenAddr); err != nil {
+			return fmt.Errorf("invalid listen_addr %q: %w", c.ListenAddr, err)
+		}
 	}
 	if _, _, err := net.SplitHostPort(c.StatusListen); err != nil {
 		return fmt.Errorf("invalid status_listen %q: %w", c.StatusListen, err)
@@ -128,18 +139,31 @@ func (c *Config) Validate() error {
 		return errors.New("pool_lanes must be between 1 and 64")
 	}
 	if c.Role == "upload" {
-		if _, _, err := net.SplitHostPort(c.BackhaulAddr); err != nil {
-			return fmt.Errorf("invalid backhaul_addr %q: %w", c.BackhaulAddr, err)
+		if c.Direction == "reverse" {
+			if _, _, err := net.SplitHostPort(c.BackhaulListenAddr); err != nil {
+				return fmt.Errorf("invalid backhaul_listen_addr %q: %w", c.BackhaulListenAddr, err)
+			}
+		} else {
+			if _, _, err := net.SplitHostPort(c.BackhaulAddr); err != nil {
+				return fmt.Errorf("invalid backhaul_addr %q: %w", c.BackhaulAddr, err)
+			}
 		}
 		if c.SecurityMode == "tls" && (c.PublicCertFile == "" || c.PublicKeyFile == "") {
 			return errors.New("public_cert_file and public_key_file are required for upload role in tls mode")
 		}
-	} else if c.DownloadListenAddr != "" {
-		if _, _, err := net.SplitHostPort(c.DownloadListenAddr); err != nil {
-			return fmt.Errorf("invalid download_listen_addr %q: %w", c.DownloadListenAddr, err)
+	} else {
+		if c.Direction == "reverse" {
+			if _, _, err := net.SplitHostPort(c.BackhaulAddr); err != nil {
+				return fmt.Errorf("invalid backhaul_addr %q for exit reverse mode: %w", c.BackhaulAddr, err)
+			}
 		}
-		if c.SecurityMode == "tls" && (c.PublicCertFile == "" || c.PublicKeyFile == "") {
-			return errors.New("public_cert_file and public_key_file are required when download_listen_addr is set in tls mode")
+		if c.DownloadListenAddr != "" {
+			if _, _, err := net.SplitHostPort(c.DownloadListenAddr); err != nil {
+				return fmt.Errorf("invalid download_listen_addr %q: %w", c.DownloadListenAddr, err)
+			}
+			if c.SecurityMode == "tls" && (c.PublicCertFile == "" || c.PublicKeyFile == "") {
+				return errors.New("public_cert_file and public_key_file are required when download_listen_addr is set in tls mode")
+			}
 		}
 	}
 	return nil

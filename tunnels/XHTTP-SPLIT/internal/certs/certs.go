@@ -82,14 +82,21 @@ func GenerateLinkBundle(outDir, serverName, exitIP string) error {
 	if err != nil {
 		return err
 	}
+	exitNames := []string{serverName}
+	if serverName != "xhttp-exit.internal" {
+		exitNames = append(exitNames, "xhttp-exit.internal")
+	}
+	if serverName != "xhttp-upload.internal" {
+		exitNames = append(exitNames, "xhttp-upload.internal")
+	}
 	exitTmpl := &x509.Certificate{
 		SerialNumber: exitSerial,
 		Subject:      pkix.Name{CommonName: serverName},
 		NotBefore:    now,
 		NotAfter:     expiry,
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:     []string{serverName},
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		DNSNames:     exitNames,
 	}
 	if ip := net.ParseIP(strings.TrimSpace(exitIP)); ip != nil {
 		exitTmpl.IPAddresses = []net.IP{ip}
@@ -116,11 +123,12 @@ func GenerateLinkBundle(outDir, serverName, exitIP string) error {
 	}
 	upTmpl := &x509.Certificate{
 		SerialNumber: upSerial,
-		Subject:      pkix.Name{CommonName: "xhttp-upload-client"},
+		Subject:      pkix.Name{CommonName: "xhttp-upload.internal"},
 		NotBefore:    now,
 		NotAfter:     expiry,
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
+		DNSNames:     exitNames,
 	}
 	upDER, err := x509.CreateCertificate(rand.Reader, upTmpl, caTmpl, &upKey.PublicKey, caKey)
 	if err != nil {

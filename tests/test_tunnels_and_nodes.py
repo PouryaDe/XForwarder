@@ -4073,7 +4073,29 @@ class TestXhttpSplitRelay(unittest.TestCase):
         self.assertFalse(ok_bad_sec)
         cmd_r_ir = tunnel_manager.build_install_command("/opt/xhttp-split.sh", "iran", cfg_r)
         self.assertIn("--security-mode reality", cmd_r_ir)
+        self.assertIn("--direction direct", cmd_r_ir)
         self.assertNotIn("--cert-file", cmd_r_ir)
+
+        # Verify direction='reverse' validation & install flag
+        ok_rev, err_rev, cfg_rev = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "xhttp_split", "iran_node_id": "primary", "kharej_node_id": "kh-1",
+            "tunnel_id": 6, "iran_public_ip": "198.51.100.10", "kharej_public_ip": "203.0.113.20",
+            "port": 9443, "public_port": 2087, "download_port": 8445,
+            "route_path": "/connect/reality", "inbound_target": "127.0.0.1:19101",
+            "security_mode": "reality", "direction": "reverse",
+        })
+        self.assertTrue(ok_rev, err_rev)
+        self.assertEqual(cfg_rev["direction"], "reverse")
+        cmd_rev_ir = tunnel_manager.build_install_command("/opt/xhttp-split.sh", "iran", cfg_rev)
+        cmd_rev_kh = tunnel_manager.build_install_command("/opt/xhttp-split.sh", "kharej", cfg_rev)
+        self.assertIn("--direction reverse", cmd_rev_ir)
+        self.assertIn("--direction reverse", cmd_rev_kh)
+        ok_bad_dir, _, _ = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "xhttp_split", "iran_node_id": "primary", "kharej_node_id": "kh-1",
+            "tunnel_id": 6, "iran_public_ip": "198.51.100.10", "kharej_public_ip": "203.0.113.20",
+            "direction": "sideways",
+        })
+        self.assertFalse(ok_bad_dir)
 
         ok_rp, err_rp, res_rp = tunnel_manager.build_xhttp_split_client_profile(
             {

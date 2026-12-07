@@ -11,3 +11,18 @@ CompileFlags:
     - ../../.agents/c_linux_stubs/posix_compat.h
 Diagnostics:
   UnusedIncludes: None
+
+---
+If:
+  PathMatch: core/[^/]+\.[ch]$
+CompileFlags:
+  Add:
+    - -std=gnu11
+    - -Wall
+    - -Wextra
+    - -idirafter
+    - ../.agents/c_linux_stubs
+    - -include
+    - ../.agents/c_linux_stubs/posix_compat.h
+Diagnostics:
+  UnusedIncludes: None

@@ -657,6 +657,10 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
         if sec_mode not in ("tls", "reality"):
             return False, "XHTTP Split security_mode must be 'tls' or 'reality'", {}
         clean["security_mode"] = sec_mode
+        dir_val = str(raw.get("direction", "direct") or "direct").strip().lower()
+        if dir_val not in ("direct", "reverse"):
+            return False, "XHTTP Split direction must be 'direct' or 'reverse'", {}
+        clean["direction"] = dir_val
 
     return True, "", clean
 
@@ -747,7 +751,11 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
         sec_mode = str(cfg.get("security_mode", "tls") or "tls").strip().lower()
         if sec_mode not in ("tls", "reality"):
             sec_mode = "tls"
+        dir_val = str(cfg.get("direction", "direct") or "direct").strip().lower()
+        if dir_val not in ("direct", "reverse"):
+            dir_val = "direct"
         args.extend([
+            "--direction", dir_val,
             "--security-mode", sec_mode,
             "--port", str(cfg.get("port", 9443)),
             "--public-port", str(cfg.get("public_port", 443)),
@@ -872,7 +880,7 @@ def _provision_xhttp_mtls_certs(
     ssh_dir_override: Optional[str] = None,
 ) -> Tuple[bool, str]:
     """Generates an internal ECDSA P-256 mTLS bundle on Kharej and installs role certs on both nodes."""
-    san_ext = "DNS:xhttp-exit.internal"
+    san_ext = "DNS:xhttp-exit.internal,DNS:xhttp-upload.internal"
     if _is_valid_ipv4(kharej_ip):
         san_ext += f",IP:{kharej_ip}"
     gen_script = (
@@ -886,12 +894,12 @@ def _provision_xhttp_mtls_certs(
         "    run('openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', f'{d}/ca.key')\n"
         "    run('openssl', 'req', '-new', '-x509', '-days', '1825', '-key', f'{d}/ca.key', '-subj', '/CN=XForwarder XHTTP Internal CA', '-out', f'{d}/ca.pem')\n"
         "    for role_cn, ext_line, ku in [\n"
-        "        ('exit', f'{san}\\nextendedKeyUsage=serverAuth', 'server'),\n"
-        "        ('upload', 'extendedKeyUsage=clientAuth', 'client'),\n"
+        "        ('exit', f'{san}\\nextendedKeyUsage=serverAuth,clientAuth', 'server'),\n"
+        "        ('upload', f'{san}\\nextendedKeyUsage=clientAuth,serverAuth', 'client'),\n"
         "    ]:\n"
         "        with open(f'{d}/{role_cn}.ext', 'w') as ef:\n"
         "            ef.write(ext_line + '\\n')\n"
-        "        cn = 'xhttp-exit.internal' if ku == 'server' else 'xhttp-upload-client'\n"
+        "        cn = 'xhttp-exit.internal' if ku == 'server' else 'xhttp-upload.internal'\n"
         "        run('openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', f'{d}/{role_cn}.key')\n"
         "        run('openssl', 'req', '-new', '-key', f'{d}/{role_cn}.key', '-subj', f'/CN={cn}', '-out', f'{d}/{role_cn}.csr')\n"
         "        run('openssl', 'x509', '-req', '-days', '1825', '-in', f'{d}/{role_cn}.csr', '-CA', f'{d}/ca.pem', '-CAkey', f'{d}/ca.key', '-CAcreateserial', '-extfile', f'{d}/{role_cn}.ext', '-out', f'{d}/{role_cn}.pem')\n"
@@ -962,12 +970,17 @@ def check_xhttp_local_port_conflicts(
     from core.system_info import get_local_xhttp_reserved_ports as _sys_xhttp_reserved
 
     local_ports: List[Tuple[str, int]] = []
+    dir_val = str(cfg.get("direction") or "direct").strip().lower()
     if cfg.get("iran_node_id") == PRIMARY_NODE_ID:
         pp = int(cfg.get("public_port") or 443)
         local_ports.append(("Iran Public HTTPS Port", pp))
+        if dir_val == "reverse":
+            bp = int(cfg.get("port") or 9443)
+            local_ports.append(("Backhaul mTLS Port", bp))
     if cfg.get("kharej_node_id") == PRIMARY_NODE_ID:
-        bp = int(cfg.get("port") or 9443)
-        local_ports.append(("Backhaul mTLS Port", bp))
+        if dir_val != "reverse":
+            bp = int(cfg.get("port") or 9443)
+            local_ports.append(("Backhaul mTLS Port", bp))
         dp = int(cfg.get("download_port") or 0)
         if dp > 0:
             local_ports.append(("Kharej Download HTTPS Port", dp))
@@ -1132,7 +1145,7 @@ def deploy_tunnel_pair_sync(
         "port": deploy_cfg.get("port", meta["default_port"]),
         "created_at": int(time.time()),
     }
-    if proto in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul"):
+    if proto in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul", "xhttp_split"):
         record["direction"] = deploy_cfg.get("direction", "direct")
     if proto == "esp_direct":
         record["encap"] = deploy_cfg["encap"]
@@ -1547,6 +1560,7 @@ def _read_endpoint_rebuild_metadata(
         "'port':c.get('PORT',''),'public_port':c.get('PUBLIC_PORT',''),'download_port':c.get('DOWNLOAD_PORT',''),'upload_domain':c.get('UPLOAD_DOMAIN',''),"
         "'download_domain':c.get('DOWNLOAD_DOMAIN',''),'download_tls_name':c.get('DOWNLOAD_TLS_NAME',''),"
         "'route_path':c.get('ROUTE_PATH',''),'inbound_target':c.get('INBOUND_TARGET',''),"
+        "'direction':c.get('DIRECTION','direct'),"
         "'security_mode':c.get('SECURITY_MODE','tls'),"
         "'max_age':c.get('MAX_AGE',''),'prewarm':c.get('PREWARM',''),'max_streams':c.get('MAX_STREAMS',''),"
         "'front_cidrs':c.get('FRONT_CIDRS',''),'cert_file':c.get('CERT_FILE',''),'key_file':c.get('KEY_FILE','')}\n"
@@ -1770,6 +1784,7 @@ def _collect_rebuild_cfg(
             raw_pre = _pick((mrec or {}).get("prewarm"), ir_meta.get("prewarm"), ir_ep.get("prewarm"), True)
             raw_cfg["prewarm"] = raw_pre if isinstance(raw_pre, bool) else str(raw_pre).lower() in ("1", "true", "yes")
         for xsk, default_v in (
+            ("direction", "direct"),
             ("security_mode", "tls"),
             ("upload_domain", ""), ("download_domain", ""), ("download_tls_name", ""),
             ("route_path", "/xhttp"), ("inbound_target", "127.0.0.1:19101"),
@@ -2647,9 +2662,10 @@ def test_tunnel_end_to_end(
 
         svc_name = f"{meta['svc_prefix']}-{tid}.service"
         if proto == "xhttp_split":
+            x_dir = str(ep.get("direction") or "direct").strip().lower()
             pub_port = int(ep.get("public_port") or 443)
             dl_port = int(ep.get("download_port") or 8445)
-            listen_p = pub_port if side_label == "Iran" else port
+            listen_p = pub_port if side_label == "Iran" else ((dl_port or port) if x_dir == "reverse" else port)
             status_p = int(ep.get("status_port") or (19180 + tid))
             remote_real = str(ep.get("remote_real") or "").strip()
             cert_dir = f"/etc/xhttp-split/certs/xhttp-{tid}"
@@ -2657,7 +2673,16 @@ def test_tunnel_end_to_end(
             dl_cmd = "echo DL_LISTEN=1\n"
             if side_label == "Kharej" and dl_port > 0:
                 dl_cmd = f"ss -Htlpn 2>/dev/null | grep -Eq ':{dl_port}\\b' && echo DL_LISTEN=1 || echo DL_LISTEN=0\n"
-            if side_label == "Iran" and _is_valid_ipv4(remote_real):
+            if x_dir == "reverse":
+                if side_label == "Iran":
+                    mtls_cmd = (
+                        f"ss -Htlpn 2>/dev/null | grep -Eq ':{port}\\b' "
+                        f"&& python3 -c \"import json,urllib.request; d=json.loads(urllib.request.urlopen('http://127.0.0.1:{status_p}/status',timeout=2).read().decode()); print('MTLS_OK=' + ('1' if d.get('peer_ok') else '0'))\" 2>/dev/null "
+                        f"|| echo MTLS_OK=0\n"
+                    )
+                else:
+                    mtls_cmd = "echo MTLS_OK=1\n"
+            elif side_label == "Iran" and _is_valid_ipv4(remote_real):
                 mtls_cmd = (
                     f"curl -sf --max-time 4 --cacert {shlex.quote(cert_dir + '/link-ca.pem')} "
                     f"--cert {shlex.quote(cert_dir + '/link-cert.pem')} --key {shlex.quote(cert_dir + '/link-key.pem')} "

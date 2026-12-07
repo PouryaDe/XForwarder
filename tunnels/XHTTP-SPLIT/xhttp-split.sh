@@ -13,6 +13,7 @@ NON_INTERACTIVE=0
 ACTION="menu"
 TUNNEL_ID="1"
 ROLE=""
+DIRECTION="direct"
 SECURITY_MODE="tls"
 LOCAL_REAL=""
 REMOTE_REAL=""
@@ -156,6 +157,11 @@ validate_inputs() {
         log_err "Role must be 'iran' or 'kharej'."
         exit 1
     fi
+    DIRECTION="$(printf '%s' "$DIRECTION" | tr '[:upper:]' '[:lower:]')"
+    if [ "$DIRECTION" != "direct" ] && [ "$DIRECTION" != "reverse" ]; then
+        log_err "Direction must be 'direct' or 'reverse'."
+        exit 1
+    fi
     SECURITY_MODE="$(printf '%s' "$SECURITY_MODE" | tr '[:upper:]' '[:lower:]')"
     if [ "$SECURITY_MODE" != "tls" ] && [ "$SECURITY_MODE" != "reality" ]; then
         log_err "Security mode must be 'tls' or 'reality'."
@@ -194,10 +200,19 @@ write_configs_and_unit() {
     local relay_role="upload"
     local listen_addr="0.0.0.0:${PUBLIC_PORT}"
     local backhaul_addr="${REMOTE_REAL}:${PORT}"
+    local backhaul_listen_addr=""
     if [ "$ROLE" = "kharej" ]; then
         relay_role="exit"
-        listen_addr="0.0.0.0:${PORT}"
+        if [ "$DIRECTION" = "reverse" ]; then
+            listen_addr=""
+            backhaul_addr="${REMOTE_REAL}:${PORT}"
+        else
+            listen_addr="0.0.0.0:${PORT}"
+            backhaul_addr=""
+        fi
+    elif [ "$DIRECTION" = "reverse" ]; then
         backhaul_addr=""
+        backhaul_listen_addr="0.0.0.0:${PORT}"
     fi
 
     local subnet="${SUBNET_PREFIX:-10.91.$tid}"
@@ -251,20 +266,20 @@ write_configs_and_unit() {
 
     python3 - "$json_path" "$relay_role" "$listen_addr" "$backhaul_addr" "$status_port" \
         "$eff_cert" "$eff_key" "$certs_dir/link-ca.pem" "$certs_dir/link-cert.pem" "$certs_dir/link-key.pem" \
-        "$ROUTE_PATH" "$INBOUND_TARGET" "$MAX_AGE" "$PREWARM" "$MAX_STREAMS" "$FRONT_CIDRS" "$DOWNLOAD_PORT" "$SECURITY_MODE" <<'PY'
+        "$ROUTE_PATH" "$INBOUND_TARGET" "$MAX_AGE" "$PREWARM" "$MAX_STREAMS" "$FRONT_CIDRS" "$DOWNLOAD_PORT" "$SECURITY_MODE" "$DIRECTION" "$backhaul_listen_addr" <<'PY'
 import json, sys
 (
     out_path, role, listen_addr, backhaul_addr, status_port,
     pub_cert, pub_key, ca_file, link_cert, link_key,
-    route_path, inbound_target, max_age, prewarm, max_streams, front_cidrs, dl_port, sec_mode
+    route_path, inbound_target, max_age, prewarm, max_streams, front_cidrs, dl_port, sec_mode, direction, bh_listen
 ) = sys.argv[1:]
 
 cidrs = [c.strip() for c in front_cidrs.split(",") if c.strip()]
 routes = {route_path: (inbound_target if role == "exit" else "")}
 cfg = {
     "role": role,
+    "direction": direction,
     "security_mode": sec_mode,
-    "listen_addr": listen_addr,
     "status_listen": f"127.0.0.1:{int(status_port)}",
     "link_ca_file": ca_file,
     "link_cert_file": link_cert,
@@ -275,18 +290,26 @@ cfg = {
     "backhaul_prewarm": prewarm in ("1", "true", "yes"),
     "max_streams": int(max_streams),
 }
+if listen_addr:
+    cfg["listen_addr"] = listen_addr
 if cidrs:
     cfg["allowed_front_cidrs"] = cidrs
 if role == "upload":
-    cfg["backhaul_addr"] = backhaul_addr
+    if direction == "reverse":
+        cfg["backhaul_listen_addr"] = bh_listen
+    else:
+        cfg["backhaul_addr"] = backhaul_addr
     if sec_mode != "reality":
         cfg["public_cert_file"] = pub_cert
         cfg["public_key_file"] = pub_key
-elif int(dl_port) > 0:
-    cfg["download_listen_addr"] = f"0.0.0.0:{int(dl_port)}"
-    if sec_mode != "reality":
-        cfg["public_cert_file"] = pub_cert
-        cfg["public_key_file"] = pub_key
+else:
+    if direction == "reverse":
+        cfg["backhaul_addr"] = backhaul_addr
+    if int(dl_port) > 0:
+        cfg["download_listen_addr"] = f"0.0.0.0:{int(dl_port)}"
+        if sec_mode != "reality":
+            cfg["public_cert_file"] = pub_cert
+            cfg["public_key_file"] = pub_key
 
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(cfg, f, indent=2)
@@ -297,6 +320,7 @@ PY
 TUNNEL_ID="$tid"
 ROLE="$ROLE"
 MODE="$relay_role"
+DIRECTION="$DIRECTION"
 SECURITY_MODE="$SECURITY_MODE"
 IFNAME="xhttp$tid"
 LOCAL_REAL="$LOCAL_REAL"
@@ -404,6 +428,7 @@ parse_args() {
             --action) ACTION="${2:-}"; shift ;;
             --id) TUNNEL_ID="${2:-}"; shift ;;
             --role) ROLE="${2:-}"; shift ;;
+            --direction) DIRECTION="${2:-}"; shift ;;
             --security-mode) SECURITY_MODE="${2:-}"; shift ;;
             --local-ip) LOCAL_REAL="${2:-}"; shift ;;
             --remote-ip) REMOTE_REAL="${2:-}"; shift ;;

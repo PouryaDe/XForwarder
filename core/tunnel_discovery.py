@@ -669,10 +669,12 @@ for cfg in sorted(glob.glob("/etc/xhttp-split/xhttp-*.env")):
     ifn = v.get("IFNAME") or f"xhttp{tid}"
     role = (v.get("ROLE") or "iran").lower()
     mode = (v.get("MODE") or ("exit" if role == "kharej" else "upload")).lower()
+    dir_val = (v.get("DIRECTION") or "direct").lower()
+    sec_mode = (v.get("SECURITY_MODE") or "tls").lower()
     port = int(v.get("PORT") or 9443)
     pub_port = int(v.get("PUBLIC_PORT") or 443)
     dl_port = int(v.get("DOWNLOAD_PORT") or 8445)
-    listen_p = pub_port if role == "iran" else port
+    listen_p = pub_port if role == "iran" else ((dl_port or port) if dir_val == "reverse" else port)
     svc = f"xhttp-split-{tid}.service"
     st = svc_active(svc)
     status_p = int(v.get("STATUS_PORT") or (19180 + tid))
@@ -688,7 +690,7 @@ for cfg in sorted(glob.glob("/etc/xhttp-split/xhttp-*.env")):
     ltun = v.get("LOCAL_TUN") or (f"10.91.{tid}.2/30" if role == "kharej" else f"10.91.{tid}.1/30")
     results.append({
         "id": tid, "protocol": "xhttp_split", "ifname": ifn,
-        "role": role, "mode": mode,
+        "role": role, "mode": mode, "direction": dir_val, "security_mode": sec_mode,
         "local_real": v.get("LOCAL_REAL", "") or get_wan_ip(),
         "remote_real": v.get("REMOTE_REAL", ""),
         "if_wan": v.get("IF_WAN", ""),
@@ -937,14 +939,14 @@ def pair_discovered_tunnels(
             pair_rec["ipx_profile"] = ep.get("ipx_profile") or (mrec_row or {}).get("ipx_profile") or "udp"
         elif p == "xhttp_split":
             for xk in (
-                "public_port", "download_port", "upload_domain", "download_domain", "download_tls_name",
+                "security_mode", "public_port", "download_port", "upload_domain", "download_domain", "download_tls_name",
                 "route_path", "inbound_target", "max_age", "prewarm", "max_streams",
                 "front_cidrs", "cert_file", "key_file",
             ):
                 val = ep.get(xk) if ep.get(xk) not in (None, "") else (mrec_row or {}).get(xk)
                 if val not in (None, ""):
                     pair_rec[xk] = val
-        if p in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul"):
+        if p in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul", "xhttp_split"):
             pair_rec["direction"] = ep.get("direction") or (mrec_row or {}).get("direction") or "direct"
         if p == "esp_direct" and pair_rec.get("direction") == "reverse":
             pair_rec["protocol_name"] = "ESP-Reverse (XFRM)"

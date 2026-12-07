@@ -794,18 +794,22 @@ def get_local_xhttp_reserved_ports(
                 continue
             v = _parse_xhttp_env_file(cfg_path)
             role = (v.get("ROLE") or "iran").lower()
+            dir_val = (v.get("DIRECTION") or "direct").lower()
             ifn = v.get("IFNAME") or f"xhttp{tid}"
             if role == "kharej":
                 b_port = _safe_int(v.get("PORT"), 9443)
                 d_port = _safe_int(v.get("DOWNLOAD_PORT"), 8445)
-                if 1 <= b_port <= 65535:
+                if dir_val != "reverse" and 1 <= b_port <= 65535:
                     reserved[b_port] = {"id": tid, "ifname": ifn, "role": role, "port_role": "backhaul_port"}
                 if 1 <= d_port <= 65535:
                     reserved[d_port] = {"id": tid, "ifname": ifn, "role": role, "port_role": "download_port"}
             else:
                 p_port = _safe_int(v.get("PUBLIC_PORT"), 443)
+                b_port = _safe_int(v.get("PORT"), 9443)
                 if 1 <= p_port <= 65535:
                     reserved[p_port] = {"id": tid, "ifname": ifn, "role": role, "port_role": "public_port"}
+                if dir_val == "reverse" and 1 <= b_port <= 65535:
+                    reserved[b_port] = {"id": tid, "ifname": ifn, "role": role, "port_role": "backhaul_port"}
 
     # Include managed primary records in case a relay is configured/pending restart.
     tunnels_file = tunnels_path_override or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", "tunnels.json")
@@ -823,14 +827,18 @@ def get_local_xhttp_reserved_ports(
                     if exclude_tunnel_id is not None and tid == exclude_tunnel_id:
                         continue
                     ifn = f"xhttp{tid}" if tid > 0 else "xhttp"
+                    dir_val = str(rec.get("direction") or "direct").lower()
                     if rec.get("iran_node_id") == "primary":
                         pp = _safe_int(rec.get("public_port"), 443)
+                        bp = _safe_int(rec.get("port"), 9443)
                         if 1 <= pp <= 65535 and pp not in reserved:
                             reserved[pp] = {"id": tid, "ifname": ifn, "role": "iran", "port_role": "public_port"}
+                        if dir_val == "reverse" and 1 <= bp <= 65535 and bp not in reserved:
+                            reserved[bp] = {"id": tid, "ifname": ifn, "role": "iran", "port_role": "backhaul_port"}
                     if rec.get("kharej_node_id") == "primary":
                         bp = _safe_int(rec.get("port"), 9443)
                         dp = _safe_int(rec.get("download_port"), 8445)
-                        if 1 <= bp <= 65535 and bp not in reserved:
+                        if dir_val != "reverse" and 1 <= bp <= 65535 and bp not in reserved:
                             reserved[bp] = {"id": tid, "ifname": ifn, "role": "kharej", "port_role": "backhaul_port"}
                         if 1 <= dp <= 65535 and dp not in reserved:
                             reserved[dp] = {"id": tid, "ifname": ifn, "role": "kharej", "port_role": "download_port"}
