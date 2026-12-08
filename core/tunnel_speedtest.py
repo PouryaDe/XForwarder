@@ -5,7 +5,6 @@ Runs ephemeral, zero-dependency Python 3 stdlib bidirectional TCP/UDP throughput
 jitter, packet-loss, and RTT benchmarks across tunnel or direct WAN paths.
 """
 
-import base64
 import ipaddress
 import json
 import re
@@ -701,6 +700,38 @@ def evaluate_speedtest_quality(result: Dict[str, Any], cfg: Dict[str, Any]) -> D
     }
 
 
+def _build_detached_launcher_command(
+    pid_file: str, ready_file: str, log_file: str, script_file: str
+) -> str:
+    """Builds a detached Python daemonizer command that closes inherited FDs so SSH exits cleanly."""
+    launcher_src = (
+        "import os, subprocess, sys, time\n"
+        "p, r, l, s = sys.argv[1:5]\n"
+        "for x in (p, r, l, s):\n"
+        "    if os.path.exists(x): os.remove(x)\n"
+        "with open(s, 'wb') as sf:\n"
+        "    sf.write(sys.stdin.buffer.read())\n"
+        "with open(l, 'wb') as lf:\n"
+        "    proc = subprocess.Popen([sys.executable, '-u', s], stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)\n"
+        "dl = time.time() + 8.0\n"
+        "while time.time() < dl:\n"
+        "    if os.path.exists(r) and os.path.getsize(r) > 0:\n"
+        "        with open(r, 'r', encoding='utf-8') as rf: sys.stdout.write(rf.read())\n"
+        "        sys.exit(0)\n"
+        "    if proc.poll() is not None:\n"
+        "        break\n"
+        "    time.sleep(0.05)\n"
+        "if os.path.exists(l):\n"
+        "    with open(l, 'r', encoding='utf-8', errors='replace') as lf: sys.stderr.write(lf.read()[-800:])\n"
+        "sys.exit(1)\n"
+    )
+    launch_hex = launcher_src.encode("utf-8").hex()
+    return (
+        f"python3 -c 'exec(bytes.fromhex(\"{launch_hex}\").decode())' "
+        f"{shlex.quote(pid_file)} {shlex.quote(ready_file)} {shlex.quote(log_file)} {shlex.quote(script_file)}"
+    )
+
+
 def run_tunnel_speedtest_sync(
     cfg: Dict[str, Any],
     *,
@@ -726,20 +757,12 @@ def run_tunnel_speedtest_sync(
     srv_py = _build_server_python_script(
         cfg["target_bind_ip"], cfg["port"], token, ready_file, pid_file, total_dur + 35
     )
-    srv_b64 = base64.b64encode(srv_py.encode("utf-8")).decode("ascii")
-    launch_cmd = (
-        f"rm -f {shlex.quote(script_file)} {shlex.quote(ready_file)} {shlex.quote(pid_file)} {shlex.quote(log_file)}; "
-        f"printf '%s' {shlex.quote(srv_b64)} | base64 -d > {shlex.quote(script_file)} && "
-        f"nohup python3 -u {shlex.quote(script_file)} </dev/null >{shlex.quote(log_file)} 2>&1 & "
-        f"for _i in $(seq 1 40); do [ -s {shlex.quote(ready_file)} ] && break; sleep 0.1; done; "
-        f"[ -s {shlex.quote(ready_file)} ] && cat {shlex.quote(ready_file)} || "
-        f"(tail -n 20 {shlex.quote(log_file)} 2>/dev/null; exit 1)"
-    )
+    launch_cmd = _build_detached_launcher_command(pid_file, ready_file, log_file, script_file)
 
     try:
         _log("starting_server", f"Starting ephemeral benchmark responder on {cfg['target_label']} ({cfg['target_bind_ip']})...")
         srv_res = run_node_command(
-            cfg["target_node_id"], launch_cmd, timeout=20.0,
+            cfg["target_node_id"], launch_cmd, timeout=30.0, stdin_text=srv_py,
             nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
         )
         if not srv_res.get("ok"):
@@ -755,10 +778,9 @@ def run_tunnel_speedtest_sync(
             f"Running {'TCP + ' if cfg['run_tcp'] else ''}{'UDP ' if cfg['run_udp'] else ''}upload/download from {cfg['source_label']} -> {cfg['target_ip']}:{bound_port} ({cfg['mode']})...",
         )
         cli_py = _build_client_python_script(cfg, bound_port, token)
-        cli_b64 = base64.b64encode(cli_py.encode("utf-8")).decode("ascii")
         cli_res = run_node_command(
-            cfg["source_node_id"], f"printf '%s' {shlex.quote(cli_b64)} | base64 -d | python3 -",
-            timeout=float(total_dur + 35), nodes_path_override=nodes_path_override,
+            cfg["source_node_id"], "python3 -u -",
+            timeout=float(total_dur + 35), stdin_text=cli_py, nodes_path_override=nodes_path_override,
             ssh_dir_override=ssh_dir_override, runner=runner,
         )
         if not cli_res.get("ok") and not cli_res.get("stdout"):

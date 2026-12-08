@@ -273,10 +273,10 @@ class TestTunnelSpeedTestLoopbackAndAsyncJob(unittest.TestCase):
             calls = []
 
             def fake_run_node(node_id, command, **kwargs):
-                calls.append((node_id, command))
-                if "ready" in command and "nohup" in command:
+                calls.append((node_id, command, bool(kwargs.get("stdin_text"))))
+                if "bytes.fromhex" in command and kwargs.get("stdin_text"):
                     return {"ok": True, "stdout": "PORT=44555\n", "stderr": ""}
-                if "base64 -d | python3 -" in command:
+                if command.strip() == "python3 -u -" and kwargs.get("stdin_text"):
                     sample = {
                         "ok": True,
                         "rtt_ms": {"min": 40.0, "avg": 42.5, "max": 45.0},
@@ -328,7 +328,7 @@ class TestTunnelSpeedTestLoopbackAndAsyncJob(unittest.TestCase):
 
             def fail_launch(node_id, command, **kwargs):
                 calls.append((node_id, command))
-                if "nohup" in command:
+                if "bytes.fromhex" in command:
                     return {"ok": True, "stdout": "MISSING_PORT_OUTPUT", "stderr": ""}
                 return {"ok": True, "stdout": "", "stderr": ""}
 
@@ -348,7 +348,7 @@ class TestTunnelSpeedTestLoopbackAndAsyncJob(unittest.TestCase):
             # Duplicate active speedtest job guard
             gate = threading.Event()
             def slow_run(node_id, command, **kwargs):
-                if "nohup" in command:
+                if "bytes.fromhex" in command:
                     gate.wait(timeout=2.0)
                 return {"ok": False, "error": "cancelled"}
 
@@ -370,6 +370,45 @@ class TestTunnelSpeedTestLoopbackAndAsyncJob(unittest.TestCase):
                     if j and j["status"] != "running":
                         break
                     time.sleep(0.05)
+
+    def test_detached_launcher_returns_immediately_without_holding_pipes(self):
+        """Verifies the detached responder daemonizer closes stdout/stderr/stdin EOF cleanly before daemon exit."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            pid_file = os.path.join(tmpdir, "spd.pid")
+            ready_file = os.path.join(tmpdir, "spd.ready")
+            log_file = os.path.join(tmpdir, "spd.log")
+            script_file = os.path.join(tmpdir, "spd.py")
+            srv_py = tunnel_speedtest._build_server_python_script(
+                "127.0.0.1", 0, "0123456789abcdef0123456789abcdef", ready_file, pid_file, max_lifetime_sec=20
+            )
+            cmd = tunnel_speedtest._build_detached_launcher_command(pid_file, ready_file, log_file, script_file)
+            hex_marker = 'bytes.fromhex("'
+            start_i = cmd.index(hex_marker) + len(hex_marker)
+            hex_payload = cmd[start_i:cmd.index('")', start_i)]
+
+            pid_val = None
+            try:
+                t0 = time.monotonic()
+                proc = subprocess.run(
+                    [sys.executable, "-c", f'exec(bytes.fromhex("{hex_payload}").decode())', pid_file, ready_file, log_file, script_file],
+                    input=srv_py,
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                )
+                elapsed = time.monotonic() - t0
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn("PORT=", proc.stdout)
+                self.assertLess(elapsed, 6.0)
+                pid_val = int(Path(pid_file).read_text(encoding="utf-8").strip())
+                self.assertGreater(pid_val, 0)
+            finally:
+                if pid_val:
+                    try:
+                        os.kill(pid_val, 15)
+                        time.sleep(0.2)
+                    except OSError:
+                        pass
 
     def test_parse_speedtest_output_edge_cases(self):
         self.assertIsNone(tunnel_speedtest.parse_speedtest_output(""))
