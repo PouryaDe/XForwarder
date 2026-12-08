@@ -497,6 +497,9 @@ async function initApp() {
     initApiKeysManager();
     initTunnelsSection();
     initGlobalFailoverSettings(fetchStatus);
+    window.addEventListener("xfwd:refresh-status", () => {
+        fetchStatus();
+    });
 
 
     const btnDismissSyncError = document.getElementById("btnDismissSyncError");

@@ -245,6 +245,19 @@ def sync_rules_and_notify(max_retries: int = 2) -> Tuple[bool, List[str]]:
     return res
 
 
+def _push_manual_probe_refresh(target: str, probe_res: Dict[str, Any], *, wake: bool = True) -> None:
+    """Queues a manual test result for the core engine and optionally wakes it via SIGUSR1."""
+    try:
+        try:
+            from core.prober import record_manual_probe_refresh
+        except ImportError:
+            from prober import record_manual_probe_refresh
+        if record_manual_probe_refresh(target, probe_res, reset_history=True) and wake:
+            notify_engine_wakeup()
+    except Exception:
+        pass
+
+
 def _safe_flush_port_conntrack(port: Any) -> None:
     """Safely purges stale conntrack states for a rule port after firewall/proxy synchronization."""
     try:
@@ -2180,6 +2193,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 if measure_packet_loss_50:
                     try:
                         res = measure_packet_loss_50(probe_target, count=50, interval=0.2, save_to_db=True)
+                        _push_manual_probe_refresh(probe_target, res)
                         self.send_json({
                             "ok": True,
                             "healthy": res.get("healthy", False),
@@ -2220,6 +2234,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                     protocol=protocol,
                     count=packets
                 )
+                _push_manual_probe_refresh(probe_target, probe_res)
                 self.send_json({
                     "ok": True,
                     "healthy": probe_res.get("healthy", False),
@@ -2282,6 +2297,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                         invalidate_network_cache()
                     except Exception:
                         pass
+                _push_manual_probe_refresh(target, res)
                 self.send_json({"ok": True, **res})
             except Exception as e:
                 self.send_json({"ok": False, "healthy": False, "error": str(e)}, 500)
@@ -2607,6 +2623,30 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
             if not _require_scope(self, "write"):
                 return
             test_res = test_tunnel_end_to_end(body)
+            if test_res.get("ok"):
+                checks = test_res.get("checks") if isinstance(test_res.get("checks"), list) else []
+                iran_checks = [c for c in checks if isinstance(c, dict) and c.get("side") == "Iran"]
+                pushed = False
+                for chk in (iran_checks or checks):
+                    remote_tun = str(chk.get("remote_tun") or "").strip().strip("[]")
+                    if remote_tun and is_valid_target(remote_tun):
+                        loss_pct = float(chk.get("loss_pct") if chk.get("loss_pct") is not None else (0.0 if chk.get("ok") else 100.0))
+                        _push_manual_probe_refresh(
+                            remote_tun,
+                            {
+                                "healthy": bool(chk.get("ok")),
+                                "latency_ms": chk.get("latency_ms"),
+                                "packet_loss": loss_pct,
+                                "jitter_ms": float(chk.get("jitter_ms") or 0.0),
+                                "packets_sent": 6,
+                                "packets_received": max(0, round(6 * (1.0 - loss_pct / 100.0))),
+                                "reason": "Manual topology test",
+                            },
+                            wake=False,
+                        )
+                        pushed = True
+                if pushed:
+                    notify_engine_wakeup()
             self.send_json(test_res, 200 if test_res.get("ok") else 400)
             return
 

@@ -68,7 +68,7 @@ from core.prober import (
     check_destination as prober_check_destination,
     fast_confirm_burst as prober_fast_confirm_burst,
     probe_destination_l4_tcp as prober_probe_destination_l4_tcp,
-    is_interface_up, get_route_interface
+    is_interface_up, get_route_interface, consume_manual_probe_refreshes
 )
 from core.firewall import (
     is_ipv6_supported, apply_nftables, flush_conntrack, build_nft_lb_dnat_entries,
@@ -536,6 +536,33 @@ class XForwarderEngine:
                 self._target_last_probe_time.pop(sk, None)
                 self._target_last_fast_check.pop(sk, None)
                 self._target_history.pop(sk, None)
+
+        # Apply manual probe refreshes queued by Web UI (Test Target / Topology Test)
+        manual_refreshes = consume_manual_probe_refreshes()
+        if manual_refreshes:
+            with self._target_lock:
+                for raw_tgt, entry in manual_refreshes.items():
+                    clean_tgt = str(raw_tgt or "").strip().strip("[]")
+                    if not clean_tgt or not isinstance(entry, dict):
+                        continue
+                    res = entry.get("result")
+                    ts = min(curr_time, float(entry.get("ts") or curr_time))
+                    if isinstance(res, dict):
+                        self._target_probe_cache[clean_tgt] = dict(res)
+                        self._target_last_probe_time[clean_tgt] = ts
+                        self._target_last_fast_check[clean_tgt] = ts
+                        if entry.get("reset_history", True) or clean_tgt not in self._target_history:
+                            self._target_history[clean_tgt] = {
+                                "samples": [summarize_cycle(res, ts)],
+                                "consecutive_fails": 0 if res.get("healthy") else 1,
+                                "consecutive_success": 1 if res.get("healthy") else 0,
+                            }
+                    else:
+                        self._target_probe_cache.pop(clean_tgt, None)
+                        self._target_last_probe_time.pop(clean_tgt, None)
+                        self._target_last_fast_check.pop(clean_tgt, None)
+                        if entry.get("reset_history", True):
+                            self._target_history.pop(clean_tgt, None)
 
         # Separate targets into 60s full probe vs 15s fast liveness check
         targets_to_full_probe: Dict[str, Dict[str, Any]] = {}

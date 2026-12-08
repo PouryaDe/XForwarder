@@ -523,6 +523,89 @@ class TestModularSubsystems(unittest.TestCase):
             self.assertEqual(cmds[0], ["systemctl", "reset-failed", "haproxy"])
             self.assertEqual(cmds[1], ["systemctl", "restart", "haproxy"])
 
+    def test_manual_probe_refresh_clears_stale_engine_loss(self):
+        """Verifies manual test-target / topology tests immediately clear stale engine probe loss."""
+        import tempfile
+        import time as _time
+        from core.prober import record_manual_probe_refresh, consume_manual_probe_refreshes
+        from core.engine import XForwarderEngine
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ipc_path = os.path.join(tmpdir, "probe_refresh.json")
+            self.assertFalse(record_manual_probe_refresh("", {"healthy": True}, path_override=ipc_path))
+
+            ok = record_manual_probe_refresh(
+                "[10.88.10.2]",
+                {
+                    "healthy": True,
+                    "latency_ms": 82.5,
+                    "packet_loss": 0.0,
+                    "packets_sent": 10,
+                    "packets_received": 10,
+                    "jitter_ms": 1.2,
+                },
+                path_override=ipc_path,
+            )
+            self.assertTrue(ok)
+            consumed = consume_manual_probe_refreshes(path_override=ipc_path)
+            self.assertIn("10.88.10.2", consumed)
+            self.assertEqual(consumed["10.88.10.2"]["result"]["packet_loss"], 0.0)
+            self.assertEqual(consume_manual_probe_refreshes(path_override=ipc_path), {})
+
+            # Corrupt JSON & zero-packet outage edge cases
+            with open(ipc_path, "w", encoding="utf-8") as cf:
+                cf.write("{bad json")
+            self.assertEqual(consume_manual_probe_refreshes(path_override=ipc_path), {})
+            self.assertFalse(os.path.exists(ipc_path))
+
+            self.assertTrue(record_manual_probe_refresh(
+                "10.88.10.3",
+                {"healthy": False, "packet_loss": 100.0, "packets_sent": 10, "packets_received": 0},
+                path_override=ipc_path,
+            ))
+            zero_consumed = consume_manual_probe_refreshes(path_override=ipc_path)
+            self.assertEqual(zero_consumed["10.88.10.3"]["result"]["packets_received"], 0)
+            self.assertFalse(zero_consumed["10.88.10.3"]["result"]["healthy"])
+
+            # Engine integration: stale 71% loss in _target_probe_cache & _target_history is immediately replaced
+            cfg_path = os.path.join(tmpdir, "config.json")
+            state_path = os.path.join(tmpdir, "state.json")
+            engine = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            now = _time.time()
+            engine._target_probe_cache["10.88.10.2"] = {
+                "healthy": True, "latency_ms": 87.1, "packet_loss": 71.0,
+                "packets_sent": 10, "packets_received": 3, "jitter_ms": 5.0
+            }
+            engine._target_last_probe_time["10.88.10.2"] = now
+            engine._target_last_fast_check["10.88.10.2"] = now
+            engine._target_history["10.88.10.2"] = {
+                "samples": [(now - 30.0, 10, 3, 87.1, 5.0)],
+                "consecutive_fails": 0,
+                "consecutive_success": 1,
+            }
+
+            fresh_payload = {
+                "10.88.10.2": {
+                    "ts": now,
+                    "reset_history": True,
+                    "result": {
+                        "healthy": True, "latency_ms": 81.0, "packet_loss": 0.0,
+                        "packets_sent": 10, "packets_received": 10, "jitter_ms": 1.0,
+                        "reason": "Manual target test"
+                    }
+                }
+            }
+            rules = [{"id": "r1", "port": 443, "protocol": "both", "destinations": [{"type": "nftables", "target": "10.88.10.2", "port": 443}]}]
+            with patch("core.engine.consume_manual_probe_refreshes", return_value=fresh_payload):
+                probe_cache = engine._probe_all_destinations(rules)
+
+            self.assertEqual(probe_cache["10.88.10.2"]["packet_loss"], 0.0)
+            self.assertEqual(probe_cache["10.88.10.2"]["latency_ms"], 81.0)
+            self.assertEqual(len(engine._target_history["10.88.10.2"]["samples"]), 1)
+            self.assertEqual(engine._target_history["10.88.10.2"]["samples"][0][1], 10)
+            self.assertEqual(engine._target_history["10.88.10.2"]["samples"][0][2], 10)
+            self.assertEqual(engine._target_history["10.88.10.2"]["samples"][0][3], 81.0)
+
 
 if __name__ == "__main__":
     unittest.main()

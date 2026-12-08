@@ -1972,6 +1972,7 @@ export async function runTunnelTest(idx) {
         });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || "Test failed");
+        setTimeout(() => window.dispatchEvent(new CustomEvent("xfwd:refresh-status")), 350);
 
         const checksHtml = (data.checks || []).map(c => {
             if (c.error) {

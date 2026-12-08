@@ -59,6 +59,7 @@ export async function runLivePacketLossTest(encodedRuleId, rawTarget, port, dest
                 }
                 addLogEntry("fail", `[Loss Test 50-Probe] [${cleanTarget}] Unreachable -> 100% packet loss${reason}`);
             }
+            setTimeout(() => window.dispatchEvent(new CustomEvent("xfwd:refresh-status")), 350);
         } else {
             showToast(data.error || "Failed to execute packet loss test", "error");
             if (btnEl) {
@@ -132,6 +133,7 @@ export function initDiagPacketLossTool() {
             });
             const data = await res.json().catch(() => ({}));
             if (res.ok && data.ok) {
+                setTimeout(() => window.dispatchEvent(new CustomEvent("xfwd:refresh-status")), 350);
                 const loss = data.packet_loss !== undefined ? data.packet_loss : (data.healthy ? 0 : 100);
                 const lat = data.latency_ms !== null && data.latency_ms !== undefined ? `${data.latency_ms} ms` : "N/A";
                 const sent = data.packets_sent || packets;

@@ -8,8 +8,11 @@ and strict kernel route/interface isolation.
 import os
 import sys
 import time
+import json
 import socket
 import subprocess
+import tempfile
+import threading
 import ipaddress
 import re
 from typing import Dict, Any, Tuple, Optional, List
@@ -457,3 +460,119 @@ def fast_confirm_burst(
         "packet_loss": loss,
         "avg_latency_ms": avg_lat
     }
+
+
+_PROBE_REFRESH_LOCK = threading.Lock()
+_PROBE_REFRESH_RUN_DIRS = ("/run/xforwarder", "/run/forward-manager")
+
+
+def get_probe_refresh_path(path_override: Optional[str] = None) -> str:
+    """Returns the atomic IPC file path used to push manual probe results to the engine."""
+    if path_override:
+        return path_override
+    for rdir in _PROBE_REFRESH_RUN_DIRS:
+        if os.path.isdir(rdir):
+            return os.path.join(rdir, "probe_refresh.json")
+    return os.path.join(tempfile.gettempdir(), "xforwarder_probe_refresh.json")
+
+
+def record_manual_probe_refresh(
+    target: str,
+    probe_res: Optional[Dict[str, Any]],
+    *,
+    reset_history: bool = True,
+    path_override: Optional[str] = None,
+) -> bool:
+    """Atomically queues a fresh manual test result for `target` so the engine clears stale loss."""
+    clean_tgt = str(target or "").strip().strip("[]")
+    if not clean_tgt:
+        return False
+
+    path = get_probe_refresh_path(path_override)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
+    entry: Dict[str, Any] = {
+        "ts": time.time(),
+        "reset_history": bool(reset_history),
+    }
+    if isinstance(probe_res, dict):
+        healthy = bool(probe_res.get("healthy", False))
+        raw_loss = probe_res.get("packet_loss")
+        try:
+            loss_val = float(raw_loss) if raw_loss is not None else (0.0 if healthy else 100.0)
+        except (TypeError, ValueError):
+            loss_val = 0.0 if healthy else 100.0
+        raw_lat = probe_res.get("latency_ms")
+        try:
+            lat_val = float(raw_lat) if raw_lat is not None else None
+        except (TypeError, ValueError):
+            lat_val = None
+        try:
+            jit_val = float(probe_res.get("jitter_ms") or 0.0)
+        except (TypeError, ValueError):
+            jit_val = 0.0
+        raw_sent = probe_res.get("packets_sent")
+        raw_recv = probe_res.get("packets_received")
+        entry["result"] = {
+            "healthy": healthy,
+            "latency_ms": lat_val,
+            "packet_loss": max(0.0, min(100.0, loss_val)),
+            "packets_sent": int(raw_sent) if raw_sent is not None else 4,
+            "packets_received": int(raw_recv) if raw_recv is not None else (4 if healthy else 0),
+            "jitter_ms": max(0.0, jit_val),
+            "reason": str(probe_res.get("reason") or "Manual test"),
+        }
+
+    with _PROBE_REFRESH_LOCK:
+        data: Dict[str, Any] = {"targets": {}}
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict) and isinstance(loaded.get("targets"), dict):
+                    data = loaded
+            except Exception:
+                data = {"targets": {}}
+        data["targets"][clean_tgt] = entry
+        tmp_path = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(tmp_path, path)
+            return True
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
+            return False
+
+
+def consume_manual_probe_refreshes(path_override: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """Atomically claims, reads, and clears any queued manual probe refreshes from the web server."""
+    path = get_probe_refresh_path(path_override)
+    with _PROBE_REFRESH_LOCK:
+        if not os.path.exists(path):
+            return {}
+        # Atomically claim the file before reading so concurrent writers can create a fresh inode
+        consuming_path = f"{path}.consuming.{os.getpid()}.{threading.get_ident()}"
+        try:
+            os.replace(path, consuming_path)
+        except OSError:
+            return {}
+        targets: Dict[str, Dict[str, Any]] = {}
+        try:
+            with open(consuming_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict) and isinstance(loaded.get("targets"), dict):
+                targets = loaded["targets"]
+        except Exception:
+            targets = {}
+        try:
+            os.remove(consuming_path)
+        except OSError:
+            pass
+        return targets

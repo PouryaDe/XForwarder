@@ -2678,6 +2678,7 @@ export async function testModalDestination(index) {
                 setResultPill("fail", `${escapeHtml(t("status.unreachable", {}, "Unreachable"))} (${loss}%)`, data.reason || "");
                 showToast(`Destination [${target}]:${port} failed health probe${reason}`, "error");
             }
+            setTimeout(() => window.dispatchEvent(new CustomEvent("xfwd:refresh-status")), 350);
         } else {
             const errMsg = data.error || "Connection test failed";
             setResultPill("fail", escapeHtml(errMsg));
@@ -2840,6 +2841,7 @@ export function initRuleModal(fetchStatusCallback) {
                         } else {
                             setRes("fail", `${escapeHtml(t("status.down", {}, "DOWN"))} (${loss}%)`, data.reason || "");
                         }
+                        setTimeout(() => window.dispatchEvent(new CustomEvent("xfwd:refresh-status")), 350);
                     } else {
                         setRes("fail", escapeHtml(data.error || "Error"));
                     }
