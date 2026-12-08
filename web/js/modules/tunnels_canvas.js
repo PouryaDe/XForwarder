@@ -5,9 +5,6 @@
 import { escapeHtml, compareNatural, formatBytes } from "./utils.js";
 import { t, onLanguageChanged } from "./i18n.js";
 
-const VIEW_STORAGE_KEY = "xfwd_tunnels_view";
-
-let currentView = "canvas";
 let isCanvasLoading = false;
 let selectedItem = null; // { kind: "tunnel" | "node" | "unreg", id: string }
 let hoveredItem = null;
@@ -320,40 +317,6 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
         },
         sanitizedJson: stripSecretFields(tun || {}),
     };
-}
-
-function getStoredView() {
-    try {
-        const v = localStorage.getItem(VIEW_STORAGE_KEY);
-        return v === "cards" ? "cards" : "canvas";
-    } catch (_) {
-        return "canvas";
-    }
-}
-
-export function getCanvasViewMode() {
-    return currentView;
-}
-
-export function setCanvasViewMode(mode) {
-    currentView = mode === "cards" ? "cards" : "canvas";
-    try {
-        localStorage.setItem(VIEW_STORAGE_KEY, currentView);
-    } catch (_) { }
-
-    const canvasPane = document.getElementById("tunnelsCanvasPane");
-    const cardsPane = document.getElementById("tunnelsCardsPane");
-    const btnCanvas = document.getElementById("btnTunnelsViewCanvas");
-    const btnCards = document.getElementById("btnTunnelsViewCards");
-
-    if (canvasPane) canvasPane.style.display = currentView === "canvas" ? "block" : "none";
-    if (cardsPane) cardsPane.style.display = currentView === "cards" ? "block" : "none";
-    if (btnCanvas) btnCanvas.classList.toggle("is-active", currentView === "canvas");
-    if (btnCards) btnCards.classList.toggle("is-active", currentView === "cards");
-
-    if (currentView === "canvas") {
-        scheduleRedrawCanvasWires();
-    }
 }
 
 function getTunnelKey(tun, idx) {
@@ -794,6 +757,7 @@ function renderInspector(layout) {
             ${!isRegistered && missingHost ? `<button type="button" class="btn btn-secondary btn-xs" data-act="enroll-unreg" data-host="${escapeHtml(missingHost)}" data-role="${missingRole}">${PLUS_ICON_SM}<span>${escapeHtml(t("tunnels.enroll_ssh", {}, "Register Server (SSH)"))}</span></button>` : ""}
             <button type="button" class="btn btn-secondary btn-xs" data-act="tunnel-details" data-idx="${idx}">${SPECS_ICON_SM}<span>${escapeHtml(t("tunnels.btn_details", {}, "Specs"))}</span></button>
             <button type="button" class="btn btn-primary btn-xs" data-act="test-tunnel" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_test", {}, "Test Tunnel"))}</span></button>
+            <button type="button" class="btn btn-secondary btn-xs" data-act="speedtest-tunnel" data-idx="${idx}"><span>${escapeHtml(t("tunnels.speed_btn", {}, "Speed Test"))}</span></button>
             ${ir && tun.protocol !== "xhttp_split" ? `<button type="button" class="btn btn-secondary btn-xs" data-act="use-rule" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_use_rule", {}, "Use in Port Rule"))}</span></button>` : ""}
             <button type="button" class="btn btn-ghost-subtle btn-xs" data-act="tunnel-op" data-op="restart" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_restart", {}, "Restart"))}</span></button>
             <button type="button" class="btn btn-ghost-subtle btn-xs" data-act="rebuild-tunnel" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_rebuild", {}, "Rebuild"))}</span></button>
@@ -863,7 +827,7 @@ function renderInspector(layout) {
 export function drawCanvasWires() {
     const stage = document.getElementById("n8nFlowStage");
     const svg = document.getElementById("n8nWiresSvg");
-    if (!stage || !svg || currentView !== "canvas") return;
+    if (!stage || !svg) return;
 
     const stageRect = stage.getBoundingClientRect();
     if (stageRect.width < 10 || stageRect.height < 10) return;
@@ -1008,6 +972,7 @@ export function scheduleRedrawCanvasWires() {
 }
 
 export function renderTunnelsCanvas(nodes, tunnels, nodeErrors, protoMeta, animOpts = {}) {
+    const wasSkeleton = isCanvasLoading;
     isCanvasLoading = false;
     lastState = {
         nodes: Array.isArray(nodes) ? nodes : [],
@@ -1019,6 +984,7 @@ export function renderTunnelsCanvas(nodes, tunnels, nodeErrors, protoMeta, animO
     const enteringNodeIds = animOpts?.enteringNodeIds || null;
     const enteringTunnelKeys = animOpts?.enteringTunnelKeys || null;
 
+    const stage = document.getElementById("n8nFlowStage");
     const colSources = document.getElementById("n8nColSources");
     const colTunnels = document.getElementById("n8nColTunnels");
     const colExits = document.getElementById("n8nColExits");
@@ -1050,15 +1016,17 @@ export function renderTunnelsCanvas(nodes, tunnels, nodeErrors, protoMeta, animO
     `;
 
     renderInspector(layout);
+    if (wasSkeleton && stage) {
+        stage.classList.remove("is-entering");
+        void stage.offsetWidth;
+        stage.classList.add("is-entering");
+    }
     scheduleRedrawCanvasWires();
 }
 
 export function initTunnelsCanvas(handlers) {
     actionHandlers = handlers || {};
-    setCanvasViewMode(getStoredView());
-
-    document.getElementById("btnTunnelsViewCanvas")?.addEventListener("click", () => setCanvasViewMode("canvas"));
-    document.getElementById("btnTunnelsViewCards")?.addEventListener("click", () => setCanvasViewMode("cards"));
+    scheduleRedrawCanvasWires();
 
     const stage = document.getElementById("n8nFlowStage");
     if (stage) {
@@ -1137,6 +1105,7 @@ export function initTunnelsCanvas(handlers) {
         const nodeId = btn.getAttribute("data-node-id") || "";
         if (act === "tunnel-details" && idx >= 0) actionHandlers.onInspectTunnel?.(idx);
         if (act === "test-tunnel" && idx >= 0) actionHandlers.onTestTunnel?.(idx);
+        if (act === "speedtest-tunnel" && idx >= 0) actionHandlers.onSpeedTestTunnel?.(idx);
         if (act === "use-rule" && idx >= 0) actionHandlers.onUseTunnelRule?.(idx);
         if (act === "rebuild-tunnel" && idx >= 0) actionHandlers.onRebuildTunnel?.(idx);
         if (act === "tunnel-op" && idx >= 0) actionHandlers.onTunnelAction?.(idx, btn.getAttribute("data-op"));

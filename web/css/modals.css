@@ -4513,3 +4513,247 @@ input#formCategory::-webkit-list-button {
     border-color: rgba(3, 105, 161, 0.3);
     background: rgba(14, 165, 233, 0.12);
 }
+
+/* Tunnel TCP & UDP Speed Test Modal */
+.form-row-4 {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.tun-speed-form {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.tun-speed-options-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    margin-bottom: 6px;
+}
+
+.tun-speed-opt-group {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.tun-speed-opt-label {
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.tun-speed-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--raise);
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    cursor: pointer;
+    user-select: none;
+}
+
+.tun-speed-chip input {
+    accent-color: var(--accent);
+    margin: 0;
+}
+
+.tun-speed-verdict {
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    margin-bottom: 10px;
+}
+
+.tun-speed-verdict.is-ok {
+    border-color: rgba(53, 224, 176, 0.42);
+    background: rgba(53, 224, 176, 0.08);
+}
+
+.tun-speed-verdict.is-warn {
+    border-color: rgba(255, 182, 72, 0.45);
+    background: rgba(255, 182, 72, 0.09);
+}
+
+.tun-speed-verdict.is-fail {
+    border-color: rgba(255, 107, 87, 0.45);
+    background: rgba(255, 107, 87, 0.10);
+}
+
+.tun-speed-verdict-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+
+.tun-speed-verdict-label {
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+}
+
+.tun-speed-verdict-path {
+    font-size: 0.78rem;
+    color: var(--text-primary);
+    margin-top: 2px;
+}
+
+.tun-speed-verdict-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.tun-speed-rtt {
+    font-size: 0.74rem;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--raise);
+    border: 1px solid var(--line);
+    color: var(--text-secondary);
+}
+
+.tun-speed-grade-badge {
+    font-size: 0.74rem;
+    font-weight: 800;
+    padding: 4px 10px;
+    border-radius: 999px;
+    letter-spacing: 0.03em;
+}
+
+.tun-speed-grade-badge.grade-excellent,
+.tun-speed-grade-badge.grade-good {
+    background: rgba(53, 224, 176, 0.16);
+    color: #35e0b0;
+    border: 1px solid rgba(53, 224, 176, 0.4);
+}
+
+.tun-speed-grade-badge.grade-fair {
+    background: rgba(255, 182, 72, 0.16);
+    color: #ffb648;
+    border: 1px solid rgba(255, 182, 72, 0.4);
+}
+
+.tun-speed-grade-badge.grade-poor {
+    background: rgba(255, 107, 87, 0.16);
+    color: #ff6b57;
+    border: 1px solid rgba(255, 107, 87, 0.4);
+}
+
+[data-theme="light"] .tun-speed-grade-badge.grade-excellent,
+[data-theme="light"] .tun-speed-grade-badge.grade-good {
+    color: #0a9f78;
+}
+
+[data-theme="light"] .tun-speed-grade-badge.grade-fair {
+    color: #a86500;
+}
+
+[data-theme="light"] .tun-speed-grade-badge.grade-poor {
+    color: #c43a28;
+}
+
+.tun-speed-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.tun-speed-card {
+    padding: 12px;
+    border-radius: 12px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.tun-speed-card.is-tcp {
+    border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+}
+
+.tun-speed-card.is-udp {
+    border-color: rgba(91, 140, 255, 0.36);
+}
+
+.tun-speed-card.is-muted {
+    opacity: 0.72;
+}
+
+.tun-speed-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+}
+
+.tun-speed-val {
+    font-size: 1.32rem;
+    font-weight: 800;
+    color: var(--text-primary);
+    line-height: 1.2;
+}
+
+.tun-speed-val small {
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+.tun-speed-meta {
+    font-size: 0.73rem;
+    color: var(--text-muted);
+}
+
+.tun-speed-insights {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+    line-height: 1.5;
+}
+
+.tun-speed-result-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 10px;
+}
+
+@media (max-width: 640px) {
+    .form-row-4,
+    .tun-speed-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .tun-speed-grid {
+        grid-template-columns: 1fr;
+    }
+}

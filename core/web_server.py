@@ -177,6 +177,7 @@ try:
     from core.tunnel_manager import (
         TUNNEL_PROTOCOLS,
         discover_all_tunnels,
+        discover_tunnels_fast,
         get_fast_tunnels_count,
         invalidate_tunnel_discovery_cache,
         recommend_tunnel_params,
@@ -187,6 +188,7 @@ try:
         test_tunnel_end_to_end,
         build_xhttp_split_client_profile,
     )
+    from core.tunnel_speedtest import start_tunnel_speedtest_job
 except ImportError:
     from ssh_nodes import (
         list_all_nodes,
@@ -199,6 +201,7 @@ except ImportError:
     from tunnel_manager import (
         TUNNEL_PROTOCOLS,
         discover_all_tunnels,
+        discover_tunnels_fast,
         get_fast_tunnels_count,
         invalidate_tunnel_discovery_cache,
         recommend_tunnel_params,
@@ -209,6 +212,7 @@ except ImportError:
         test_tunnel_end_to_end,
         build_xhttp_split_client_profile,
     )
+    from tunnel_speedtest import start_tunnel_speedtest_job
 
 WEB_DIR = os.path.join(BASE_DIR, "web")
 _STATIC_CACHE: Dict[str, dict] = {}
@@ -1015,7 +1019,11 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 parsed_url = urlparse(self.path)
                 params = parse_qs(parsed_url.query)
                 force_refresh = params.get("refresh", ["0"])[0] in ("1", "true", "yes")
-                data = discover_all_tunnels(force_refresh=True) if force_refresh else discover_all_tunnels()
+                fast_mode = params.get("fast", ["0"])[0] in ("1", "true", "yes")
+                if fast_mode and not force_refresh:
+                    data = discover_tunnels_fast()
+                else:
+                    data = discover_all_tunnels(force_refresh=True) if force_refresh else discover_all_tunnels()
                 data["protocols"] = TUNNEL_PROTOCOLS
                 self.send_json(data)
                 return
@@ -2650,6 +2658,16 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
             self.send_json(test_res, 200 if test_res.get("ok") else 400)
             return
 
+        elif subpath == "/api/tunnels/speedtest":
+            if not _require_scope(self, "write"):
+                return
+            ok_job, err_job, job_res = start_tunnel_speedtest_job(body)
+            if ok_job:
+                self.send_json({"ok": True, **job_res}, 202)
+            else:
+                self.send_json({"ok": False, "error": err_job}, 400)
+            return
+
         elif subpath == "/api/tunnels/xhttp-link":
             if not _require_scope(self, "read"):
                 return
@@ -2839,6 +2857,13 @@ class XForwarderWebServer:
             except Exception:
                 pass
         try:
+            def _warm_tunnels_on_boot():
+                time.sleep(1.5)
+                try:
+                    discover_all_tunnels()
+                except Exception:
+                    pass
+            threading.Thread(target=_warm_tunnels_on_boot, daemon=True).start()
             self.httpd.serve_forever()
         except KeyboardInterrupt:
             pass

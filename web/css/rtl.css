@@ -1141,3 +1141,18 @@
 [dir="rtl"] .policy-guide-details {
     text-align: right !important;
 }
+
+/* 22. Tunnel Speed Test Modal RTL Alignment */
+[dir="rtl"] .tun-speed-card,
+[dir="rtl"] .tun-speed-verdict,
+[dir="rtl"] .tun-speed-insights {
+    text-align: right !important;
+}
+
+[dir="rtl"] .tun-speed-val,
+[dir="rtl"] .tun-speed-meta,
+[dir="rtl"] .tun-speed-rtt,
+[dir="rtl"] .tun-speed-verdict-path {
+    direction: ltr !important;
+    unicode-bidi: embed !important;
+}

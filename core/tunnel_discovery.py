@@ -19,8 +19,10 @@ except ImportError:
     from ssh_nodes import PRIMARY_NODE_ID, get_primary_node_record, list_all_nodes, run_node_command
 
 _DISCOVERY_CACHE_LOCK = threading.Lock()
-_DISCOVERY_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
-_DISCOVERY_CACHE_TTL = 20.0
+_DISCOVERY_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None, "stale": None}
+_DISCOVERY_CACHE_TTL = 45.0
+_INFLIGHT_LOCK = threading.Lock()
+_INFLIGHT_EVENT: Optional[threading.Event] = None
 
 
 def invalidate_tunnel_discovery_cache() -> None:
@@ -28,6 +30,7 @@ def invalidate_tunnel_discovery_cache() -> None:
     with _DISCOVERY_CACHE_LOCK:
         _DISCOVERY_CACHE["ts"] = 0.0
         _DISCOVERY_CACHE["data"] = None
+        _DISCOVERY_CACHE["stale"] = None
 
 
 def get_cached_tunnel_count(managed_loader: Callable[[], List[Dict[str, Any]]]) -> int:
@@ -860,6 +863,64 @@ def discover_node_tunnels(
     return {"ok": True, "node_id": node_id, "tunnels": parse_node_tunnels_output(res.get("stdout", ""), node_id, node_label)}
 
 
+def _attach_protocol_pair_fields(pair_rec: Dict[str, Any], ep: Dict[str, Any], mrec_row: Optional[Dict[str, Any]]) -> None:
+    p = ep["protocol"]
+    is_kh_only = ep.get("role") == "kharej" and pair_rec.get("iran") is None
+    if p == "esp_direct":
+        pair_rec["encap"] = ep.get("encap") or (mrec_row or {}).get("encap") or "no"
+        if ep.get("local_port") or (mrec_row or {}).get("local_port"):
+            pair_rec["local_port"] = ep.get("local_port") or (mrec_row or {}).get("local_port")
+        if ep.get("remote_port") or (mrec_row or {}).get("remote_port"):
+            pair_rec["remote_port"] = ep.get("remote_port") or (mrec_row or {}).get("remote_port")
+        if ep.get("mode") or (mrec_row or {}).get("mode"):
+            pair_rec["mode"] = ep.get("mode") or (mrec_row or {}).get("mode")
+        if ep.get("if_id"):
+            pair_rec["if_id"] = ep.get("if_id")
+    elif p == "gre_fou":
+        if ep.get("gre_key") or (mrec_row or {}).get("gre_key"):
+            pair_rec["gre_key"] = ep.get("gre_key") or (mrec_row or {}).get("gre_key")
+    elif p == "tcp_tun":
+        pair_rec["port_span"] = ep.get("port_span") or (mrec_row or {}).get("port_span") or 1
+        pair_rec["streams"] = ep.get("streams") or (mrec_row or {}).get("streams")
+        pair_rec["race"] = ep.get("race") or (mrec_row or {}).get("race")
+        pair_rec["race_small"] = ep.get("race_small") or (mrec_row or {}).get("race_small")
+        pair_rec["stream_ttl"] = ep.get("stream_ttl") if ep.get("stream_ttl") is not None else (mrec_row or {}).get("stream_ttl", 0)
+        pair_rec["obfs"] = ep.get("obfs") or (mrec_row or {}).get("obfs") or "none"
+        pair_rec["ecmp_guard"] = ep.get("ecmp_guard") if ep.get("ecmp_guard") is not None else (mrec_row or {}).get("ecmp_guard", 1)
+    elif p == "udp_rotate":
+        pair_rec["rotate_bytes"] = ep.get("rotate_bytes") or (mrec_row or {}).get("rotate_bytes") or 16384
+        pair_rec["rotate_pkts"] = ep.get("rotate_pkts") or (mrec_row or {}).get("rotate_pkts") or 20
+        pair_rec["rotate_ms"] = ep.get("rotate_ms") or (mrec_row or {}).get("rotate_ms") or 1500
+        pair_rec["race_small"] = ep.get("race_small") or (mrec_row or {}).get("race_small") or 2
+        pair_rec["obfs"] = ep.get("obfs") or (mrec_row or {}).get("obfs") or "xor"
+    elif p == "backhaul":
+        pair_rec["encapsulation"] = ep.get("encapsulation") or (mrec_row or {}).get("encapsulation") or "ipx"
+        pair_rec["ipx_profile"] = ep.get("ipx_profile") or (mrec_row or {}).get("ipx_profile") or "udp"
+    elif p == "xhttp_split":
+        for xk in (
+            "security_mode", "public_port", "download_port", "upload_domain", "download_domain", "download_tls_name",
+            "route_path", "inbound_target", "max_age", "prewarm", "max_streams",
+            "front_cidrs", "cert_file", "key_file",
+        ):
+            val = ep.get(xk) if ep.get(xk) not in (None, "") else (mrec_row or {}).get(xk)
+            if val not in (None, ""):
+                pair_rec[xk] = val
+    if p in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul", "xhttp_split"):
+        pair_rec["direction"] = ep.get("direction") or (mrec_row or {}).get("direction") or "direct"
+    if p == "esp_direct" and pair_rec.get("direction") == "reverse":
+        pair_rec["protocol_name"] = "ESP-Reverse (XFRM)"
+        if str(pair_rec.get("label") or "").startswith("ESP-Direct"):
+            pair_rec["label"] = str(pair_rec["label"]).replace("ESP-Direct", "ESP-Reverse", 1)
+    if p in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "backhaul"):
+        # Pair schema always stores Iran-side spoof in local_spoof and Kharej-side spoof in remote_spoof
+        ls = ep.get("remote_spoof") if is_kh_only else (ep.get("local_spoof") or (mrec_row or {}).get("local_spoof"))
+        rs = ep.get("local_spoof") if is_kh_only else (ep.get("remote_spoof") or (mrec_row or {}).get("remote_spoof"))
+        if ls:
+            pair_rec["local_spoof"] = ls
+        if rs:
+            pair_rec["remote_spoof"] = rs
+
+
 def pair_discovered_tunnels(
     endpoints: List[Dict[str, Any]],
     managed_records: Optional[List[Dict[str, Any]]] = None,
@@ -903,63 +964,6 @@ def pair_discovered_tunnels(
         if TUNNEL_PROTOCOLS[ir["protocol"]]["uses_port"] and ir.get("port") == kh.get("port"):
             score += 10
         return score
-
-    def _attach_protocol_pair_fields(pair_rec: Dict[str, Any], ep: Dict[str, Any], mrec_row: Optional[Dict[str, Any]]) -> None:
-        p = ep["protocol"]
-        is_kh_only = ep.get("role") == "kharej" and pair_rec.get("iran") is None
-        if p == "esp_direct":
-            pair_rec["encap"] = ep.get("encap") or (mrec_row or {}).get("encap") or "no"
-            if ep.get("local_port") or (mrec_row or {}).get("local_port"):
-                pair_rec["local_port"] = ep.get("local_port") or (mrec_row or {}).get("local_port")
-            if ep.get("remote_port") or (mrec_row or {}).get("remote_port"):
-                pair_rec["remote_port"] = ep.get("remote_port") or (mrec_row or {}).get("remote_port")
-            if ep.get("mode") or (mrec_row or {}).get("mode"):
-                pair_rec["mode"] = ep.get("mode") or (mrec_row or {}).get("mode")
-            if ep.get("if_id"):
-                pair_rec["if_id"] = ep.get("if_id")
-        elif p == "gre_fou":
-            if ep.get("gre_key") or (mrec_row or {}).get("gre_key"):
-                pair_rec["gre_key"] = ep.get("gre_key") or (mrec_row or {}).get("gre_key")
-        elif p == "tcp_tun":
-            pair_rec["port_span"] = ep.get("port_span") or (mrec_row or {}).get("port_span") or 1
-            pair_rec["streams"] = ep.get("streams") or (mrec_row or {}).get("streams")
-            pair_rec["race"] = ep.get("race") or (mrec_row or {}).get("race")
-            pair_rec["race_small"] = ep.get("race_small") or (mrec_row or {}).get("race_small")
-            pair_rec["stream_ttl"] = ep.get("stream_ttl") if ep.get("stream_ttl") is not None else (mrec_row or {}).get("stream_ttl", 0)
-            pair_rec["obfs"] = ep.get("obfs") or (mrec_row or {}).get("obfs") or "none"
-            pair_rec["ecmp_guard"] = ep.get("ecmp_guard") if ep.get("ecmp_guard") is not None else (mrec_row or {}).get("ecmp_guard", 1)
-        elif p == "udp_rotate":
-            pair_rec["rotate_bytes"] = ep.get("rotate_bytes") or (mrec_row or {}).get("rotate_bytes") or 16384
-            pair_rec["rotate_pkts"] = ep.get("rotate_pkts") or (mrec_row or {}).get("rotate_pkts") or 20
-            pair_rec["rotate_ms"] = ep.get("rotate_ms") or (mrec_row or {}).get("rotate_ms") or 1500
-            pair_rec["race_small"] = ep.get("race_small") or (mrec_row or {}).get("race_small") or 2
-            pair_rec["obfs"] = ep.get("obfs") or (mrec_row or {}).get("obfs") or "xor"
-        elif p == "backhaul":
-            pair_rec["encapsulation"] = ep.get("encapsulation") or (mrec_row or {}).get("encapsulation") or "ipx"
-            pair_rec["ipx_profile"] = ep.get("ipx_profile") or (mrec_row or {}).get("ipx_profile") or "udp"
-        elif p == "xhttp_split":
-            for xk in (
-                "security_mode", "public_port", "download_port", "upload_domain", "download_domain", "download_tls_name",
-                "route_path", "inbound_target", "max_age", "prewarm", "max_streams",
-                "front_cidrs", "cert_file", "key_file",
-            ):
-                val = ep.get(xk) if ep.get(xk) not in (None, "") else (mrec_row or {}).get(xk)
-                if val not in (None, ""):
-                    pair_rec[xk] = val
-        if p in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul", "xhttp_split"):
-            pair_rec["direction"] = ep.get("direction") or (mrec_row or {}).get("direction") or "direct"
-        if p == "esp_direct" and pair_rec.get("direction") == "reverse":
-            pair_rec["protocol_name"] = "ESP-Reverse (XFRM)"
-            if str(pair_rec.get("label") or "").startswith("ESP-Direct"):
-                pair_rec["label"] = str(pair_rec["label"]).replace("ESP-Direct", "ESP-Reverse", 1)
-        if p in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "backhaul"):
-            # Pair schema always stores Iran-side spoof in local_spoof and Kharej-side spoof in remote_spoof
-            ls = ep.get("remote_spoof") if is_kh_only else (ep.get("local_spoof") or (mrec_row or {}).get("local_spoof"))
-            rs = ep.get("local_spoof") if is_kh_only else (ep.get("remote_spoof") or (mrec_row or {}).get("remote_spoof"))
-            if ls:
-                pair_rec["local_spoof"] = ls
-            if rs:
-                pair_rec["remote_spoof"] = rs
 
     for ir in irans:
         best_kh = None
@@ -1048,73 +1052,192 @@ def discover_all_tunnels(
     force_refresh: bool = False,
 ) -> Dict[str, Any]:
     """Discovers tunnels in parallel across Primary and all registered remote nodes."""
+    global _INFLIGHT_EVENT
     is_default_scope = nodes_path_override is None and ssh_dir_override is None and runner is None
+    wait_ev: Optional[threading.Event] = None
+    own_ev: Optional[threading.Event] = None
+
     if is_default_scope and not force_refresh:
         now = time.monotonic()
         with _DISCOVERY_CACHE_LOCK:
             cached = _DISCOVERY_CACHE.get("data")
             if isinstance(cached, dict) and (now - float(_DISCOVERY_CACHE.get("ts", 0.0))) < _DISCOVERY_CACHE_TTL:
                 return dict(cached)
+        with _INFLIGHT_LOCK:
+            if _INFLIGHT_EVENT is not None:
+                wait_ev = _INFLIGHT_EVENT
+            else:
+                own_ev = threading.Event()
+                _INFLIGHT_EVENT = own_ev
+
+    if wait_ev is not None:
+        wait_ev.wait(timeout=34.0)
+        with _DISCOVERY_CACHE_LOCK:
+            cached = _DISCOVERY_CACHE.get("data") or _DISCOVERY_CACHE.get("stale")
+            if isinstance(cached, dict):
+                return dict(cached)
+
+    try:
+        nodes = list_all_nodes(probe_primary=False, nodes_path_override=nodes_path_override, runner=runner)
+        nodes_by_id = {n["id"]: n for n in nodes}
+        node_results: Dict[str, Dict[str, Any]] = {}
+        primary_holder: Dict[str, Any] = {}
+        lock = threading.Lock()
+
+        def _worker(n: Dict[str, Any]) -> None:
+            res = discover_node_tunnels(
+                n["id"], n.get("label", n["id"]),
+                nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
+            )
+            with lock:
+                node_results[n["id"]] = res
+
+        def _probe_primary_worker() -> None:
+            rec = get_primary_node_record(probe_live=True, runner=runner, force_refresh=force_refresh)
+            with lock:
+                primary_holder["rec"] = rec
+
+        threads = [threading.Thread(target=_worker, args=(n,), daemon=True) for n in nodes]
+        primary_node = nodes_by_id.get(PRIMARY_NODE_ID)
+        if primary_node is not None and not primary_node.get("profile"):
+            threads.append(threading.Thread(target=_probe_primary_worker, daemon=True))
+
+        for th in threads:
+            th.start()
+        # Share a bounded parallel wait budget (covers 5s direct + 25s proxy fallback without N-sequential stalls)
+        deadline = time.monotonic() + 32.0
+        for th in threads:
+            th.join(timeout=max(0.0, deadline - time.monotonic()))
+
+        with lock:
+            if "rec" in primary_holder:
+                for idx, n in enumerate(nodes):
+                    if n.get("id") == PRIMARY_NODE_ID:
+                        nodes[idx] = primary_holder["rec"]
+                        nodes_by_id[PRIMARY_NODE_ID] = primary_holder["rec"]
+                        break
+            results_snapshot = dict(node_results)
+
+        all_endpoints: List[Dict[str, Any]] = []
+        node_errors: Dict[str, str] = {}
+        for n in nodes:
+            nid = n["id"]
+            res = results_snapshot.get(nid)
+            if res is None:
+                node_errors[nid] = "Tunnel discovery timed out after 32s"
+            elif res.get("ok"):
+                all_endpoints.extend(res.get("tunnels", []))
+            else:
+                node_errors[nid] = res.get("error", "Discovery failed")
+
+        paired = pair_discovered_tunnels(all_endpoints, managed_loader(), nodes_by_id)
+        result = {"ok": True, "nodes": nodes, "tunnels": paired, "raw_endpoints": all_endpoints, "node_errors": node_errors}
+        if is_default_scope:
+            with _DISCOVERY_CACHE_LOCK:
+                _DISCOVERY_CACHE["stale"] = dict(result)
+                if not node_errors:
+                    _DISCOVERY_CACHE["ts"] = time.monotonic()
+                    _DISCOVERY_CACHE["data"] = dict(result)
+        return result
+    finally:
+        if own_ev is not None:
+            with _INFLIGHT_LOCK:
+                if _INFLIGHT_EVENT is own_ev:
+                    _INFLIGHT_EVENT = None
+            own_ev.set()
+
+
+def discover_tunnels_fast(
+    managed_loader: Callable[[], List[Dict[str, Any]]],
+    *,
+    nodes_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Dict[str, Any]:
+    """Returns fresh cache, stale snapshot, or instant local-only bootstrap while refreshing in background."""
+    is_default_scope = nodes_path_override is None and ssh_dir_override is None and runner is None
+    if is_default_scope:
+        now = time.monotonic()
+        with _DISCOVERY_CACHE_LOCK:
+            cached = _DISCOVERY_CACHE.get("data")
+            if isinstance(cached, dict) and (now - float(_DISCOVERY_CACHE.get("ts", 0.0))) < _DISCOVERY_CACHE_TTL:
+                out = dict(cached)
+                out["syncing"] = False
+                return out
+            stale = _DISCOVERY_CACHE.get("stale")
+
+        def _bg_sync() -> None:
+            try:
+                discover_all_tunnels(managed_loader)
+            except Exception:
+                pass
+
+        with _INFLIGHT_LOCK:
+            already_running = _INFLIGHT_EVENT is not None
+        if not already_running:
+            threading.Thread(target=_bg_sync, daemon=True).start()
+
+        if isinstance(stale, dict):
+            out = dict(stale)
+            out["syncing"] = True
+            out["stale"] = True
+            return out
 
     nodes = list_all_nodes(probe_primary=False, nodes_path_override=nodes_path_override, runner=runner)
     nodes_by_id = {n["id"]: n for n in nodes}
-    node_results: Dict[str, Dict[str, Any]] = {}
-    primary_holder: Dict[str, Any] = {}
-    lock = threading.Lock()
-
-    def _worker(n: Dict[str, Any]) -> None:
-        res = discover_node_tunnels(
-            n["id"], n.get("label", n["id"]),
-            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, runner=runner,
-        )
-        with lock:
-            node_results[n["id"]] = res
-
-    def _probe_primary_worker() -> None:
-        rec = get_primary_node_record(probe_live=True, runner=runner, force_refresh=force_refresh)
-        with lock:
-            primary_holder["rec"] = rec
-
-    threads = [threading.Thread(target=_worker, args=(n,), daemon=True) for n in nodes]
-    primary_node = nodes_by_id.get(PRIMARY_NODE_ID)
-    if primary_node is not None and not primary_node.get("profile"):
-        threads.append(threading.Thread(target=_probe_primary_worker, daemon=True))
-
-    for th in threads:
-        th.start()
-    # Share a bounded parallel wait budget (covers 5s direct + 25s proxy fallback without N-sequential stalls)
-    deadline = time.monotonic() + 32.0
-    for th in threads:
-        th.join(timeout=max(0.0, deadline - time.monotonic()))
-
-    with lock:
-        if "rec" in primary_holder:
-            for idx, n in enumerate(nodes):
-                if n.get("id") == PRIMARY_NODE_ID:
-                    nodes[idx] = primary_holder["rec"]
-                    nodes_by_id[PRIMARY_NODE_ID] = primary_holder["rec"]
-                    break
-        results_snapshot = dict(node_results)
-
-    all_endpoints: List[Dict[str, Any]] = []
-    node_errors: Dict[str, str] = {}
-    for n in nodes:
-        nid = n["id"]
-        res = results_snapshot.get(nid)
-        if res is None:
-            node_errors[nid] = "Tunnel discovery timed out after 32s"
-        elif res.get("ok"):
-            all_endpoints.extend(res.get("tunnels", []))
-        else:
-            node_errors[nid] = res.get("error", "Discovery failed")
-
-    paired = pair_discovered_tunnels(all_endpoints, managed_loader(), nodes_by_id)
-    result = {"ok": True, "nodes": nodes, "tunnels": paired, "raw_endpoints": all_endpoints, "node_errors": node_errors}
-    if is_default_scope and not node_errors:
-        with _DISCOVERY_CACHE_LOCK:
-            _DISCOVERY_CACHE["ts"] = time.monotonic()
-            _DISCOVERY_CACHE["data"] = dict(result)
-    return result
+    pairs: List[Dict[str, Any]] = []
+    for mr in (managed_loader() or []):
+        proto = str(mr.get("protocol") or "ipip_fou").strip()
+        meta = TUNNEL_PROTOCOLS.get(proto)
+        if not meta:
+            continue
+        ir_nid = str(mr.get("iran_node_id") or "")
+        kh_nid = str(mr.get("kharej_node_id") or "")
+        try:
+            tid = max(1, int(mr.get("tunnel_id") or 1))
+        except (TypeError, ValueError):
+            tid = 1
+        sub = str(mr.get("subnet_prefix") or f"{meta['subnet_base']}.{tid}")
+        ifname = f"{meta['if_prefix']}{tid}"
+        ir_node = nodes_by_id.get(ir_nid, {})
+        kh_node = nodes_by_id.get(kh_nid, {})
+        ir_real = str(ir_node.get("host") or "")
+        kh_real = str(kh_node.get("host") or "")
+        ir_ep = {
+            "node_id": ir_nid, "node_label": ir_node.get("label", ir_nid),
+            "id": tid, "protocol": proto, "role": "iran", "ifname": ifname,
+            "subnet_prefix": sub, "local_tun": f"{sub}.1/30", "remote_tun": f"{sub}.2",
+            "local_real": ir_real, "remote_real": kh_real,
+            "mtu": mr.get("mtu", meta["default_mtu"]), "port": mr.get("port", meta["default_port"]),
+            "status": "active", "link_up": True,
+        }
+        kh_ep = {
+            "node_id": kh_nid, "node_label": kh_node.get("label", kh_nid),
+            "id": tid, "protocol": proto, "role": "kharej", "ifname": ifname,
+            "subnet_prefix": sub, "local_tun": f"{sub}.2/30", "remote_tun": f"{sub}.1",
+            "local_real": kh_real, "remote_real": ir_real,
+            "mtu": mr.get("mtu", meta["default_mtu"]), "port": mr.get("port", meta["default_port"]),
+            "status": "active", "link_up": True,
+        }
+        pair_rec = {
+            "pair_id": mr.get("pair_id") or f"{proto}:{ir_nid}:{tid}->{kh_nid}:{tid}",
+            "label": mr.get("label") or f"{meta['name']} #{tid}",
+            "protocol": proto, "protocol_name": meta["name"],
+            "paired": bool(ir_nid and kh_nid), "source": "managed", "status": "up",
+            "mtu": mr.get("mtu", meta["default_mtu"]), "port": mr.get("port", meta["default_port"]),
+            "subnet_prefix": sub, "iran": ir_ep, "kharej": kh_ep, "created_at": mr.get("created_at"),
+        }
+        _attach_protocol_pair_fields(pair_rec, ir_ep, mr)
+        pairs.append(pair_rec)
+    return {
+        "ok": True,
+        "nodes": nodes,
+        "tunnels": pairs,
+        "raw_endpoints": [],
+        "node_errors": {},
+        "syncing": True,
+        "fast_bootstrap": True,
+    }
 
 
 def _find_next_free_tunnel_id(protocol: str, endpoints: List[Dict[str, Any]], iran_id: str, kharej_id: str) -> int:

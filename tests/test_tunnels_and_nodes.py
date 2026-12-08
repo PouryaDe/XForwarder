@@ -800,7 +800,7 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
         for helper in ("setModalLoading", "setNodeVisualState", "setNodeActionButtonBusy", "setTunnelVisualState", "animateSmoothExit", "setCanvasLoadingState"):
             self.assertIn(helper, tunnels_js)
         self.assertIn("wiz-step-spinner", tunnels_js)
-        self.assertIn("xfwd-enter-pop", tunnels_js)
+        self.assertIn("enteringNodeIds", tunnels_js)
         self.assertIn("xfwd-enter-pop", canvas_js)
         self.assertIn("enteringNodeIds", canvas_js)
         self.assertIn("enteringTunnelKeys", canvas_js)
@@ -2202,7 +2202,7 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
         self.assertIn('id="wizEspEncap"', html)
         self.assertIn('id="rebuildTunnelModal"', html)
         self.assertIn('option value="no" selected', html)
-        self.assertIn('window.openRebuildTunnelModal', tun_js)
+        self.assertIn('openRebuildTunnelModal', tun_js)
         self.assertNotIn("triggerTunnelAction(${idx}, 'optimize')", tun_js)
         self.assertIn('data-act="rebuild-tunnel"', canv_js)
         self.assertNotIn('data-op="optimize"', canv_js)
@@ -3217,7 +3217,7 @@ class TestSshSocks5ProxyFallback(unittest.TestCase):
 
         self.assertIn("openTunnelDetailsModal", app_js)
         self.assertIn("window.openTunnelDetailsModal", app_js)
-        self.assertIn("window.openTunnelDetailsModal(${idx})", tunnels_js)
+        self.assertIn("openTunnelDetailsModal", tunnels_js)
         self.assertIn("export function buildTunnelSpecModel", canvas_js)
         self.assertIn("n8n-node-spec-btn", canvas_js)
         self.assertIn('data-act="tunnel-details"', canvas_js)

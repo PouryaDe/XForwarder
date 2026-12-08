@@ -9347,8 +9347,9 @@
     content: "";
     position: absolute;
     inset: 0;
-    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink) 8%, transparent), transparent);
-    animation: xfwdSkelShimmer 1.35s ease-in-out infinite;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink) 11%, transparent), transparent);
+    animation: xfwdSkelShimmer 0.95s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    will-change: transform;
 }
 
 @keyframes xfwdSkelShimmer {
@@ -9458,12 +9459,14 @@
     position: absolute;
     top: 14px;
     left: 50%;
-    transform: translateX(-50%);
+    transform: translate(-50%, -8px) scale(0.96);
+    opacity: 0;
+    visibility: hidden;
     z-index: 25;
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    padding: 7px 14px;
+    padding: 6px 14px;
     border-radius: 9999px;
     font-size: 0.76rem;
     font-weight: 600;
@@ -9473,15 +9476,34 @@
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
     backdrop-filter: blur(10px);
     pointer-events: none;
+    will-change: opacity, transform;
+    transition: opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+                transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+                visibility 0.18s linear;
+}
+
+.n8n-canvas-loading-pill.is-visible {
+    opacity: 1;
+    visibility: visible;
+    transform: translate(-50%, 0) scale(1);
+}
+
+.n8n-flow-stage.is-entering {
+    animation: xfwdStageReveal 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes xfwdStageReveal {
+    0% { opacity: 0.35; }
+    100% { opacity: 1; }
 }
 
 .xfwd-enter-pop {
-    animation: xfwdEnterPop 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: xfwdEnterPop 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* Canvas nodes animate opacity/glow without transform so SVG wire port coordinates stay exact on first frame */
 .n8n-node.xfwd-enter-pop {
-    animation: xfwdCanvasEnterFade 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: xfwdCanvasEnterFade 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes xfwdEnterPop {

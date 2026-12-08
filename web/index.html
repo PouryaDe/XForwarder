@@ -324,7 +324,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.25.2</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.26.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -1413,6 +1413,13 @@
                             </svg>
                             <span data-i18n="tunnels.scan_btn">Scan &amp; Refresh</span>
                         </button>
+                        <button type="button" class="btn btn-secondary" id="btnSpeedTestTunnels">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M12 14l4-4" />
+                                <path d="M3.34 19a10 10 0 1 1 17.32 0" />
+                            </svg>
+                            <span data-i18n="tunnels.speed_btn">Speed Test</span>
+                        </button>
                         <button type="button" class="btn btn-secondary" id="btnAddNode">
                             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <rect x="2" y="2" width="20" height="8" rx="2" />
@@ -1464,12 +1471,8 @@
                     </div>
                 </div>
 
-                <!-- View Mode Switcher & Workspace Hint -->
+                <!-- Workspace Hint -->
                 <div class="tunnels-workspace-bar">
-                    <div class="n8n-view-switch" role="tablist" aria-label="Workspace View">
-                        <button type="button" class="n8n-view-tab is-active" id="btnTunnelsViewCanvas" data-i18n="tunnels.view_canvas">Workflow Canvas</button>
-                        <button type="button" class="n8n-view-tab" id="btnTunnelsViewCards" data-i18n="tunnels.view_cards">Cards View</button>
-                    </div>
                     <span class="tunnels-workspace-hint" data-i18n="tunnels.canvas_hint">Click any node or wire to inspect · Use + on a server to connect a new tunnel</span>
                 </div>
 
@@ -1484,7 +1487,7 @@
                             <span class="n8n-stage-pill" data-i18n="tunnels.stage_exit">3 · Exit Destination (Kharej)</span>
                         </div>
                         <div class="n8n-stage-viewport">
-                            <div class="n8n-canvas-loading-pill" id="n8nCanvasLoadingPill" style="display:none;" role="status" aria-live="polite">
+                            <div class="n8n-canvas-loading-pill" id="n8nCanvasLoadingPill" role="status" aria-live="polite" aria-hidden="true">
                                 <span class="btn-spinner"></span>
                                 <span id="n8nCanvasLoadingText">Syncing servers &amp; tunnels...</span>
                             </div>
@@ -1497,27 +1500,6 @@
                         </div>
                         <div class="n8n-inspector-bar" id="n8nInspectorBar"></div>
                     </div>
-                </div>
-
-                <!-- Classic Cards Fallback Pane -->
-                <div id="tunnelsCardsPane" style="display:none;">
-                    <!-- Server Nodes Section -->
-                    <div class="tunnels-block-header">
-                        <div class="tunnels-block-title">
-                            <h2 data-i18n="nodes.section_title">Server Nodes (SSH)</h2>
-                            <span class="tunnels-block-sub" data-i18n="nodes.section_sub">Primary host + remote servers connected via automatic Ed25519 SSH key enrollment</span>
-                        </div>
-                    </div>
-                    <div class="nodes-grid" id="nodesGrid"></div>
-
-                    <!-- Active & Discovered Tunnels Board -->
-                    <div class="tunnels-block-header">
-                        <div class="tunnels-block-title">
-                            <h2 data-i18n="tunnels.board_title">Active &amp; Discovered Tunnels</h2>
-                            <span class="tunnels-block-sub" data-i18n="tunnels.board_sub">Automatically pairs panel-created tunnels and pre-existing CLI tunnels (tunnels/)</span>
-                        </div>
-                    </div>
-                    <div class="tunnels-board-grid" id="tunnelsGrid"></div>
                 </div>
             </section>
 
@@ -2178,7 +2160,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.25.2</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.26.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3935,6 +3917,99 @@
             <div class="modal-footer">
                 <button type="button" class="btn btn-primary" id="btnDoneTunnelTest" data-i18n="tunnels.wiz_done">Done</button>
             </div>
+        </div>
+    </div>
+
+    <!-- Tunnel TCP & UDP Speed Test Modal -->
+    <div class="modal-backdrop" id="tunnelSpeedTestModal">
+        <div class="modal-card" style="max-width: 680px;">
+            <div class="modal-header">
+                <div>
+                    <h3 id="tunnelSpeedTestTitle" data-i18n="tunnels.speed_title">Tunnel TCP &amp; UDP Speed Test</h3>
+                    <p class="modal-subtitle" data-i18n="tunnels.speed_sub">Measure bidirectional Upload &amp; Download throughput, UDP loss, and jitter between both servers</p>
+                </div>
+                <button type="button" class="modal-close" id="btnCloseTunnelSpeedTest">&times;</button>
+            </div>
+            <form id="tunnelSpeedTestForm" class="tun-speed-form">
+                <div class="form-group">
+                    <label for="spdTargetSelect" data-i18n="tunnels.speed_target_label">Tunnel or Server Pair</label>
+                    <select id="spdTargetSelect" class="form-control"></select>
+                    <small class="form-hint font-mono ltr-mono" id="spdRouteHint"></small>
+                </div>
+
+                <div class="form-row-2" id="spdCustomNodesRow" style="display:none;">
+                    <div class="form-group">
+                        <label for="spdSourceNode" data-i18n="tunnels.speed_source_node">Source Server (Iran / Relay)</label>
+                        <select id="spdSourceNode" class="form-control"></select>
+                    </div>
+                    <div class="form-group">
+                        <label for="spdTargetNode" data-i18n="tunnels.speed_target_node">Target Server (Kharej / Exit)</label>
+                        <select id="spdTargetNode" class="form-control"></select>
+                    </div>
+                </div>
+
+                <div class="tun-speed-options-bar">
+                    <div class="tun-speed-opt-group">
+                        <span class="tun-speed-opt-label" data-i18n="tunnels.speed_path_label">Path</span>
+                        <label class="tun-speed-chip"><input type="radio" name="spdMode" id="spdModeTunnel" value="tunnel" checked> <span data-i18n="tunnels.speed_mode_tunnel">Through Tunnel</span></label>
+                        <label class="tun-speed-chip"><input type="radio" name="spdMode" id="spdModeWan" value="wan"> <span data-i18n="tunnels.speed_mode_wan">Direct WAN</span></label>
+                    </div>
+                    <div class="tun-speed-opt-group">
+                        <span class="tun-speed-opt-label" data-i18n="tunnels.speed_proto_label">Protocols</span>
+                        <label class="tun-speed-chip"><input type="checkbox" id="spdRunTcp" checked> <span>TCP</span></label>
+                        <label class="tun-speed-chip"><input type="checkbox" id="spdRunUdp" checked> <span>UDP</span></label>
+                    </div>
+                </div>
+
+                <div class="form-row-4 tun-speed-params-row">
+                    <div class="form-group">
+                        <label for="spdDuration" data-i18n="tunnels.speed_duration">Duration / Phase</label>
+                        <select id="spdDuration" class="form-control font-mono ltr-mono">
+                            <option value="3">3s (Quick)</option>
+                            <option value="4" selected>4s (Standard)</option>
+                            <option value="6">6s</option>
+                            <option value="10">10s (Thorough)</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="spdTcpStreams" data-i18n="tunnels.speed_tcp_streams">TCP Streams</label>
+                        <select id="spdTcpStreams" class="form-control font-mono ltr-mono">
+                            <option value="1">1 Stream</option>
+                            <option value="2">2 Streams</option>
+                            <option value="4" selected>4 Streams</option>
+                            <option value="8">8 Streams</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="spdUdpMbps" data-i18n="tunnels.speed_udp_rate">UDP Target Rate</label>
+                        <select id="spdUdpMbps" class="form-control font-mono ltr-mono">
+                            <option value="20">20 Mbps</option>
+                            <option value="50" selected>50 Mbps</option>
+                            <option value="100">100 Mbps</option>
+                            <option value="250">250 Mbps</option>
+                            <option value="500">500 Mbps</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="spdPort" data-i18n="tunnels.speed_port">Port (Auto)</label>
+                        <input type="number" id="spdPort" class="form-control font-mono ltr-mono" min="1024" max="65535" placeholder="Auto">
+                    </div>
+                </div>
+
+                <div id="spdErrorBox" class="login-error" style="display:none;margin-top:8px;"></div>
+
+                <div id="spdProgressPane" style="display:none;margin-top:12px;">
+                    <div class="wiz-job-status is-run" id="spdJobStep">Starting benchmark...</div>
+                    <div class="wiz-job-logs font-mono ltr-mono" id="spdJobLogs"></div>
+                </div>
+
+                <div id="spdResultsPane" style="display:none;margin-top:14px;"></div>
+
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" id="btnCancelTunnelSpeedTest" data-i18n="modal.cancel">Cancel</button>
+                    <button type="submit" class="btn btn-primary" id="btnRunSpeedTest" data-i18n="tunnels.speed_run_btn">Start Speed Test</button>
+                </div>
+            </form>
         </div>
     </div>
 

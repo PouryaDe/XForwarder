@@ -677,6 +677,9 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
             "/api/tunnels/test": {
                 "post": {"tags": ["Tunnels"], "summary": "Run control-plane, ICMP latency/loss, and PMTU fragmentation diagnostics (write scope)", "responses": {"200": {"description": "Diagnostic report"}}},
             },
+            "/api/tunnels/speedtest": {
+                "post": {"tags": ["Tunnels"], "summary": "Queue asynchronous bidirectional TCP & UDP throughput, jitter, and packet-loss benchmark between two servers (write scope)", "responses": {"202": {"description": "Speed test job started"}}},
+            },
             "/api/tunnels/xhttp-link": {
                 "post": {"tags": ["Tunnels"], "summary": "Build VLESS/XHTTP split-upload URI and Xray JSON client profile (read scope)", "responses": {"200": {"description": "Generated client URI and JSON profile"}}},
             },

@@ -41,6 +41,7 @@ try:
         TUNNEL_PROTOCOLS,
         _pick_node_public_ipv4,
         discover_all_tunnels as _discover_all_tunnels_impl,
+        discover_tunnels_fast as _discover_tunnels_fast_impl,
         discover_node_tunnels,
         get_cached_tunnel_count as _get_cached_tunnel_count_impl,
         invalidate_tunnel_discovery_cache,
@@ -64,6 +65,7 @@ except ImportError:
         TUNNEL_PROTOCOLS,
         _pick_node_public_ipv4,
         discover_all_tunnels as _discover_all_tunnels_impl,
+        discover_tunnels_fast as _discover_tunnels_fast_impl,
         discover_node_tunnels,
         get_cached_tunnel_count as _get_cached_tunnel_count_impl,
         invalidate_tunnel_discovery_cache,
@@ -158,6 +160,22 @@ def discover_all_tunnels(
         ssh_dir_override=ssh_dir_override,
         runner=runner,
         force_refresh=force_refresh,
+    )
+
+
+def discover_tunnels_fast(
+    *,
+    nodes_path_override: Optional[str] = None,
+    tunnels_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Dict[str, Any]:
+    """Returns instant cached/bootstrap tunnel state while live discovery runs in background."""
+    return _discover_tunnels_fast_impl(
+        lambda: load_managed_tunnels(tunnels_path_override),
+        nodes_path_override=nodes_path_override,
+        ssh_dir_override=ssh_dir_override,
+        runner=runner,
     )
 
 

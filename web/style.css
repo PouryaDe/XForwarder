@@ -11588,8 +11588,9 @@ input:-webkit-autofill:active {
     content: "";
     position: absolute;
     inset: 0;
-    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink) 8%, transparent), transparent);
-    animation: xfwdSkelShimmer 1.35s ease-in-out infinite;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink) 11%, transparent), transparent);
+    animation: xfwdSkelShimmer 0.95s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    will-change: transform;
 }
 
 @keyframes xfwdSkelShimmer {
@@ -11699,12 +11700,14 @@ input:-webkit-autofill:active {
     position: absolute;
     top: 14px;
     left: 50%;
-    transform: translateX(-50%);
+    transform: translate(-50%, -8px) scale(0.96);
+    opacity: 0;
+    visibility: hidden;
     z-index: 25;
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    padding: 7px 14px;
+    padding: 6px 14px;
     border-radius: 9999px;
     font-size: 0.76rem;
     font-weight: 600;
@@ -11714,15 +11717,34 @@ input:-webkit-autofill:active {
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
     backdrop-filter: blur(10px);
     pointer-events: none;
+    will-change: opacity, transform;
+    transition: opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+                transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+                visibility 0.18s linear;
+}
+
+.n8n-canvas-loading-pill.is-visible {
+    opacity: 1;
+    visibility: visible;
+    transform: translate(-50%, 0) scale(1);
+}
+
+.n8n-flow-stage.is-entering {
+    animation: xfwdStageReveal 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes xfwdStageReveal {
+    0% { opacity: 0.35; }
+    100% { opacity: 1; }
 }
 
 .xfwd-enter-pop {
-    animation: xfwdEnterPop 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: xfwdEnterPop 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* Canvas nodes animate opacity/glow without transform so SVG wire port coordinates stay exact on first frame */
 .n8n-node.xfwd-enter-pop {
-    animation: xfwdCanvasEnterFade 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: xfwdCanvasEnterFade 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes xfwdEnterPop {
@@ -16541,6 +16563,250 @@ input#formCategory::-webkit-list-button {
     background: rgba(14, 165, 233, 0.12);
 }
 
+/* Tunnel TCP & UDP Speed Test Modal */
+.form-row-4 {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.tun-speed-form {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.tun-speed-options-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    margin-bottom: 6px;
+}
+
+.tun-speed-opt-group {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.tun-speed-opt-label {
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.tun-speed-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--raise);
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    cursor: pointer;
+    user-select: none;
+}
+
+.tun-speed-chip input {
+    accent-color: var(--accent);
+    margin: 0;
+}
+
+.tun-speed-verdict {
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    margin-bottom: 10px;
+}
+
+.tun-speed-verdict.is-ok {
+    border-color: rgba(53, 224, 176, 0.42);
+    background: rgba(53, 224, 176, 0.08);
+}
+
+.tun-speed-verdict.is-warn {
+    border-color: rgba(255, 182, 72, 0.45);
+    background: rgba(255, 182, 72, 0.09);
+}
+
+.tun-speed-verdict.is-fail {
+    border-color: rgba(255, 107, 87, 0.45);
+    background: rgba(255, 107, 87, 0.10);
+}
+
+.tun-speed-verdict-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+
+.tun-speed-verdict-label {
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+}
+
+.tun-speed-verdict-path {
+    font-size: 0.78rem;
+    color: var(--text-primary);
+    margin-top: 2px;
+}
+
+.tun-speed-verdict-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.tun-speed-rtt {
+    font-size: 0.74rem;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--raise);
+    border: 1px solid var(--line);
+    color: var(--text-secondary);
+}
+
+.tun-speed-grade-badge {
+    font-size: 0.74rem;
+    font-weight: 800;
+    padding: 4px 10px;
+    border-radius: 999px;
+    letter-spacing: 0.03em;
+}
+
+.tun-speed-grade-badge.grade-excellent,
+.tun-speed-grade-badge.grade-good {
+    background: rgba(53, 224, 176, 0.16);
+    color: #35e0b0;
+    border: 1px solid rgba(53, 224, 176, 0.4);
+}
+
+.tun-speed-grade-badge.grade-fair {
+    background: rgba(255, 182, 72, 0.16);
+    color: #ffb648;
+    border: 1px solid rgba(255, 182, 72, 0.4);
+}
+
+.tun-speed-grade-badge.grade-poor {
+    background: rgba(255, 107, 87, 0.16);
+    color: #ff6b57;
+    border: 1px solid rgba(255, 107, 87, 0.4);
+}
+
+[data-theme="light"] .tun-speed-grade-badge.grade-excellent,
+[data-theme="light"] .tun-speed-grade-badge.grade-good {
+    color: #0a9f78;
+}
+
+[data-theme="light"] .tun-speed-grade-badge.grade-fair {
+    color: #a86500;
+}
+
+[data-theme="light"] .tun-speed-grade-badge.grade-poor {
+    color: #c43a28;
+}
+
+.tun-speed-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.tun-speed-card {
+    padding: 12px;
+    border-radius: 12px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.tun-speed-card.is-tcp {
+    border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+}
+
+.tun-speed-card.is-udp {
+    border-color: rgba(91, 140, 255, 0.36);
+}
+
+.tun-speed-card.is-muted {
+    opacity: 0.72;
+}
+
+.tun-speed-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+}
+
+.tun-speed-val {
+    font-size: 1.32rem;
+    font-weight: 800;
+    color: var(--text-primary);
+    line-height: 1.2;
+}
+
+.tun-speed-val small {
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+.tun-speed-meta {
+    font-size: 0.73rem;
+    color: var(--text-muted);
+}
+
+.tun-speed-insights {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+    line-height: 1.5;
+}
+
+.tun-speed-result-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 10px;
+}
+
+@media (max-width: 640px) {
+    .form-row-4,
+    .tun-speed-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .tun-speed-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
 /* ==========================================================================
    XForwarder - Persian (Farsi) & RTL Layout Styles
    Typography (Vazirmatn), BiDi Text Handling, & Directional Overrides
@@ -17683,4 +17949,19 @@ input#formCategory::-webkit-list-button {
 [dir="rtl"] .policy-guide-item,
 [dir="rtl"] .policy-guide-details {
     text-align: right !important;
+}
+
+/* 22. Tunnel Speed Test Modal RTL Alignment */
+[dir="rtl"] .tun-speed-card,
+[dir="rtl"] .tun-speed-verdict,
+[dir="rtl"] .tun-speed-insights {
+    text-align: right !important;
+}
+
+[dir="rtl"] .tun-speed-val,
+[dir="rtl"] .tun-speed-meta,
+[dir="rtl"] .tun-speed-rtt,
+[dir="rtl"] .tun-speed-verdict-path {
+    direction: ltr !important;
+    unicode-bidi: embed !important;
 }

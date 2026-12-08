@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { API_BASE } from "./api.js";
-import { showToast, escapeHtml, askConfirm, copyJsonToClipboard, formatBytes } from "./utils.js";
+import { showToast, escapeHtml, askConfirm, copyJsonToClipboard } from "./utils.js";
 import { currentRules, lastNetwork } from "./state.js";
 import { t, onLanguageChanged } from "./i18n.js";
 import { switchSection } from "./navigation.js";
@@ -17,6 +17,10 @@ import {
     classifyWorkspaceTunnel,
     buildTunnelSpecModel,
 } from "./tunnels_canvas.js";
+import {
+    initTunnelSpeedTestModal,
+    openTunnelSpeedTestModal,
+} from "./tunnel_speedtest.js";
 
 let cachedNodes = [];
 let cachedTunnels = [];
@@ -49,7 +53,7 @@ function setModalLoading(modalId, busy) {
 function setNodeVisualState(nodeId, stateCls, active) {
     if (!nodeId) return;
     const escaped = CSS.escape(String(nodeId));
-    document.querySelectorAll(`.node-card[data-node-id="${escaped}"], .n8n-node-server[data-entity-id="${escaped}"]`).forEach(el => {
+    document.querySelectorAll(`.n8n-node-server[data-entity-id="${escaped}"]`).forEach(el => {
         el.classList.toggle(stateCls, Boolean(active));
     });
 }
@@ -57,20 +61,6 @@ function setNodeVisualState(nodeId, stateCls, active) {
 function setNodeActionButtonBusy(nodeId, actName, busy, busyLabel) {
     if (!nodeId) return;
     const escaped = CSS.escape(String(nodeId));
-    const card = document.querySelector(`.node-card[data-node-id="${escaped}"]`);
-    if (card) {
-        const matchFn = actName === "delete" ? "deleteNodeItem" : "refreshNodeItem";
-        card.querySelectorAll("button").forEach(btn => {
-            const onclickVal = btn.getAttribute("onclick") || "";
-            if (busy && onclickVal.includes(matchFn)) {
-                setButtonBusy(btn, true, busyLabel);
-            } else if (!busy && btn.dataset.idleHtml !== undefined) {
-                setButtonBusy(btn, false);
-            } else {
-                btn.disabled = busy;
-            }
-        });
-    }
     const inspBar = document.getElementById("n8nInspectorBar");
     if (inspBar) {
         const dataAct = actName === "delete" ? "delete-node" : "refresh-node";
@@ -88,8 +78,6 @@ function setNodeActionButtonBusy(nodeId, actName, busy, busyLabel) {
 
 function setTunnelVisualState(idx, actionKey, stateCls, active) {
     const els = [];
-    const card = document.querySelector(`.tunnel-pair-card[data-tunnel-idx="${idx}"]`);
-    if (card) els.push(card);
     if (actionKey) {
         const esc = CSS.escape(String(actionKey));
         const node = document.querySelector(`.n8n-node-tunnel[data-entity-id="${esc}"]`);
@@ -104,7 +92,8 @@ function setCanvasLoadingState(active, text = "") {
     const txt = document.getElementById("n8nCanvasLoadingText");
     if (!pill) return;
     if (text && txt) txt.textContent = text;
-    pill.style.display = active ? "inline-flex" : "none";
+    pill.classList.toggle("is-visible", Boolean(active));
+    pill.setAttribute("aria-hidden", active ? "false" : "true");
 }
 
 async function animateSmoothExit(elements, wireSelector = "") {
@@ -189,7 +178,7 @@ function closeJobProgressModal(modalId, getTimer, clearTimer) {
     }
 }
 
-/** Toggles busy spinner and disabled state on tunnel action buttons across both canvas and card views. */
+/** Toggles busy spinner and disabled state on tunnel action buttons in the canvas inspector. */
 function setTunnelActionButtonsBusy(idx, action, busy) {
     const busyLabel = action === "delete"
         ? t("tunnels.deleting_btn", {}, "Deleting...")
@@ -199,20 +188,6 @@ function setTunnelActionButtonsBusy(idx, action, busy) {
     if (inspBar) {
         inspBar.querySelectorAll(`button[data-idx="${idx}"]`).forEach(btn => {
             if (busy && btn.getAttribute("data-act") === "tunnel-op" && btn.getAttribute("data-op") === action) {
-                setButtonBusy(btn, true, busyLabel);
-            } else if (!busy && btn.dataset.idleHtml !== undefined) {
-                setButtonBusy(btn, false);
-            } else {
-                btn.disabled = busy;
-            }
-        });
-    }
-
-    const card = document.querySelector(`.tunnel-pair-card[data-tunnel-idx="${idx}"]`);
-    if (card) {
-        card.querySelectorAll("button").forEach(btn => {
-            const onclickVal = btn.getAttribute("onclick") || "";
-            if (busy && onclickVal.includes(`'${action}'`)) {
                 setButtonBusy(btn, true, busyLabel);
             } else if (!busy && btn.dataset.idleHtml !== undefined) {
                 setButtonBusy(btn, false);
@@ -324,14 +299,6 @@ function getTunnelEntriesSorted() {
     return entries;
 }
 
-function getCapBadgeHtml(capStatus, label) {
-    const cls = capStatus === "ready" ? "cap-ready" : (capStatus === "needs_packages" ? "cap-pkg" : "cap-unsupported");
-    const title = capStatus === "ready"
-        ? t("tunnels.cap_ready", {}, "Ready")
-        : (capStatus === "needs_packages" ? t("tunnels.cap_pkg", {}, "Auto-installs packages") : t("tunnels.cap_unsupported", {}, "Unsupported"));
-    return `<span class="node-cap-chip ${cls}" title="${escapeHtml(title)}">${escapeHtml(label)}</span>`;
-}
-
 function isTunnelsSectionVisible() {
     const sec = document.getElementById("sectionTunnels");
     return Boolean(sec && sec.classList.contains("active"));
@@ -371,15 +338,11 @@ export function syncSidebarTunnelsCount(fallbackCount) {
 }
 
 export async function loadTunnelsWorkspace(showFeedback = false, animOpts = {}) {
-    const nodesGrid = document.getElementById("nodesGrid");
-    const tunnelsGrid = document.getElementById("tunnelsGrid");
     const forceRefresh = Boolean(showFeedback || animOpts?.force);
-    const cacheFresh = hasCompletedTunnelsLoad && (Date.now() - lastTunnelsFetchTs < 20000);
+    const cacheFresh = hasCompletedTunnelsLoad && (Date.now() - lastTunnelsFetchTs < 45000);
 
     if (!forceRefresh && cacheFresh) {
         const tunnelEntries = getTunnelEntriesSorted();
-        renderNodesGrid();
-        renderTunnelsGrid(tunnelEntries);
         if (isTunnelsSectionVisible()) {
             renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META, {
                 enteringNodeIds: recentlyAddedNodeIds,
@@ -392,67 +355,79 @@ export async function loadTunnelsWorkspace(showFeedback = false, animOpts = {}) 
 
     if (cachedNodes.length === 0 && isTunnelsSectionVisible()) {
         renderTunnelsCanvasSkeleton();
-        if (nodesGrid) {
-            nodesGrid.innerHTML = `<div class="tunnels-loading-state">${escapeHtml(t("tunnels.loading", {}, "Scanning servers and tunnels..."))}</div>`;
-        }
-        if (tunnelsGrid) {
-            tunnelsGrid.innerHTML = `<div class="tunnels-loading-state">${escapeHtml(t("tunnels.loading", {}, "Scanning servers and tunnels..."))}</div>`;
-        }
+    } else if (isTunnelsSectionVisible()) {
+        renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
+        updateTunnelsSummaryBadges(getTunnelEntriesSorted());
+        setCanvasLoadingState(true, t("tunnels.syncing_canvas", {}, "Syncing servers & tunnels..."));
     }
 
     if (inFlightTunnelsPromise && !forceRefresh) {
         return inFlightTunnelsPromise;
     }
 
+    const applyWorkspaceData = data => {
+        const nextNodes = Array.isArray(data.nodes) ? data.nodes : [];
+        const nextTunnels = Array.isArray(data.tunnels) ? data.tunnels : [];
+        if (animOpts?.prevNodeIds instanceof Set) {
+            nextNodes.forEach(n => {
+                if (n?.id && !animOpts.prevNodeIds.has(n.id)) recentlyAddedNodeIds.add(n.id);
+            });
+        }
+        if (animOpts?.prevTunnelKeys instanceof Set) {
+            nextTunnels.forEach((tun, idx) => {
+                const key = getTunnelPairKey(tun, idx);
+                if (!animOpts.prevTunnelKeys.has(key)) recentlyAddedTunnelKeys.add(key);
+            });
+        }
+        cachedNodes = nextNodes;
+        cachedTunnels = nextTunnels;
+        cachedNodeErrors = data.node_errors || {};
+        if (!data.syncing) {
+            lastTunnelsFetchTs = Date.now();
+            hasCompletedTunnelsLoad = true;
+        }
+        const tunnelEntries = getTunnelEntriesSorted();
+        if (isTunnelsSectionVisible()) {
+            renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META, {
+                enteringNodeIds: recentlyAddedNodeIds,
+                enteringTunnelKeys: recentlyAddedTunnelKeys,
+            });
+        }
+        recentlyAddedNodeIds.clear();
+        recentlyAddedTunnelKeys.clear();
+        updateTunnelsSummaryBadges(tunnelEntries);
+        return tunnelEntries;
+    };
+
     let runPromise = null;
     const runLoad = async () => {
         try {
-            const url = forceRefresh ? `${API_BASE}/tunnels?refresh=1` : `${API_BASE}/tunnels`;
+            const useFast = !forceRefresh && !hasCompletedTunnelsLoad;
+            const url = forceRefresh
+                ? `${API_BASE}/tunnels?refresh=1`
+                : (useFast ? `${API_BASE}/tunnels?fast=1` : `${API_BASE}/tunnels`);
             const res = await fetch(url, { headers: { "Accept": "application/json" } });
             const data = await res.json();
             if (!res.ok || !data.ok) {
                 throw new Error(data.error || "Failed to load nodes and tunnels");
             }
-            const nextNodes = Array.isArray(data.nodes) ? data.nodes : [];
-            const nextTunnels = Array.isArray(data.tunnels) ? data.tunnels : [];
-            if (animOpts?.prevNodeIds instanceof Set) {
-                nextNodes.forEach(n => {
-                    if (n?.id && !animOpts.prevNodeIds.has(n.id)) recentlyAddedNodeIds.add(n.id);
-                });
-            }
-            if (animOpts?.prevTunnelKeys instanceof Set) {
-                nextTunnels.forEach((tun, idx) => {
-                    const key = getTunnelPairKey(tun, idx);
-                    if (!animOpts.prevTunnelKeys.has(key)) recentlyAddedTunnelKeys.add(key);
-                });
-            }
-            cachedNodes = nextNodes;
-            cachedTunnels = nextTunnels;
-            cachedNodeErrors = data.node_errors || {};
-            lastTunnelsFetchTs = Date.now();
-            hasCompletedTunnelsLoad = true;
+            const tunnelEntries = applyWorkspaceData(data);
 
-            const tunnelEntries = getTunnelEntriesSorted();
-            renderNodesGrid();
-            renderTunnelsGrid(tunnelEntries);
-            if (isTunnelsSectionVisible()) {
-                renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META, {
-                    enteringNodeIds: recentlyAddedNodeIds,
-                    enteringTunnelKeys: recentlyAddedTunnelKeys,
-                });
-            }
-            recentlyAddedNodeIds.clear();
-            recentlyAddedTunnelKeys.clear();
-            updateTunnelsSummaryBadges(tunnelEntries);
-            if (showFeedback) {
+            if (useFast && data.syncing) {
+                if (isTunnelsSectionVisible()) {
+                    setCanvasLoadingState(true, t("tunnels.syncing_canvas", {}, "Syncing servers & tunnels..."));
+                }
+                const liveRes = await fetch(`${API_BASE}/tunnels`, { headers: { "Accept": "application/json" } });
+                const liveData = await liveRes.json();
+                if (liveRes.ok && liveData.ok) {
+                    applyWorkspaceData(liveData);
+                }
+            } else if (showFeedback) {
                 showToast(t("tunnels.refreshed", { count: tunnelEntries.length }, `Synced ${cachedNodes.length} server(s) & ${tunnelEntries.length} tunnel(s)`), "success");
             }
         } catch (e) {
             if (cachedNodes.length === 0 && isTunnelsSectionVisible()) {
                 renderTunnelsCanvasError(e.message);
-            }
-            if (tunnelsGrid && isTunnelsSectionVisible()) {
-                tunnelsGrid.innerHTML = `<div class="empty-state"><p>${escapeHtml(e.message)}</p></div>`;
             }
             if (showFeedback) showToast(e.message, "error");
         } finally {
@@ -476,276 +451,6 @@ function updateTunnelsSummaryBadges(tunnelEntries = getTunnelEntriesSorted()) {
     if (elNodes) elNodes.textContent = String(cachedNodes.length);
     if (elActive) elActive.textContent = `${upCount}/${tunnelEntries.length}`;
     if (elNavBadge) elNavBadge.textContent = String(tunnelEntries.length);
-}
-
-function renderNodesGrid() {
-    const grid = document.getElementById("nodesGrid");
-    if (!grid) return;
-    if (cachedNodes.length === 0) {
-        grid.innerHTML = `<div class="empty-state">${escapeHtml(t("nodes.empty", {}, "No servers found"))}</div>`;
-        return;
-    }
-
-    grid.innerHTML = cachedNodes.map(node => {
-        const prof = node.profile || {};
-        const caps = prof.capabilities || {};
-        const ramText = prof.ram_mb ? (prof.ram_mb >= 1024 ? `${(prof.ram_mb / 1024).toFixed(1)} GB` : `${prof.ram_mb} MB`) : "--";
-        const cpuText = prof.cpu_cores ? `${prof.cpu_cores} vCPU` : "--";
-        const mtuText = prof.wan_mtu ? String(prof.wan_mtu) : "--";
-        const osText = prof.os_pretty || (node.status === "online" ? "Linux" : t("nodes.offline_label", {}, "Unreachable"));
-        const virtTag = prof.virt && prof.virt !== "none" ? ` (${prof.virt})` : "";
-        const isOnline = node.status === "online";
-        const errMsg = cachedNodeErrors[node.id] || node.last_error || "";
-        const authBadge = node.is_primary
-            ? t("nodes.badge_local", {}, "LOCAL HOST")
-            : (node.key_enrolled ? t("nodes.badge_key", {}, "SSH Key") : t("nodes.badge_pwd", {}, "Password"));
-        const proxyBadgeHtml = (!node.is_primary && node.has_socks5_proxy)
-            ? `<span class="node-auth-badge is-proxy" title="${escapeHtml(node.socks5_proxy_masked || t("nodes.badge_proxy", {}, "SOCKS5 Proxy Fallback"))}">${escapeHtml(node.last_via_proxy ? "SOCKS5" : t("nodes.badge_proxy_short", {}, "Proxy"))}</span>`
-            : "";
-
-        return `
-        <div class="node-card ${node.is_primary ? "is-primary" : ""} ${isOnline ? "is-online" : "is-offline"} ${recentlyAddedNodeIds.has(node.id) ? "xfwd-enter-pop" : ""}" data-node-id="${escapeHtml(node.id)}">
-            <div class="node-card-head">
-                <div class="node-title-wrap">
-                    <span class="node-status-dot ${isOnline ? "dot-up" : "dot-down"}"></span>
-                    <div class="node-title-text">
-                        <div class="node-name">${escapeHtml(node.label || node.host)}</div>
-                        <div class="node-host font-mono ltr-mono">${escapeHtml(node.username || "root")}@${escapeHtml(node.host)}:${node.port || 22}</div>
-                    </div>
-                </div>
-                <div class="node-card-badges">
-                    ${proxyBadgeHtml}
-                    <span class="node-auth-badge">${escapeHtml(authBadge)}</span>
-                </div>
-            </div>
-
-            <div class="node-spec-grid">
-                <div class="node-spec-cell">
-                    <span class="node-spec-label">CPU</span>
-                    <strong class="node-spec-val font-mono ltr-mono">${escapeHtml(cpuText)}</strong>
-                </div>
-                <div class="node-spec-cell">
-                    <span class="node-spec-label">RAM</span>
-                    <strong class="node-spec-val font-mono ltr-mono">${escapeHtml(ramText)}</strong>
-                </div>
-                <div class="node-spec-cell">
-                    <span class="node-spec-label">WAN MTU</span>
-                    <strong class="node-spec-val font-mono ltr-mono">${escapeHtml(mtuText)}</strong>
-                </div>
-                <div class="node-spec-cell">
-                    <span class="node-spec-label">OS</span>
-                    <strong class="node-spec-val" title="${escapeHtml(osText + virtTag)}">${escapeHtml(osText)}${escapeHtml(virtTag)}</strong>
-                </div>
-            </div>
-
-            ${errMsg ? `<div class="node-err-banner">${escapeHtml(errMsg)}</div>` : ""}
-
-            <div class="node-card-footer">
-                <div class="node-caps-row">
-                    ${getCapBadgeHtml(caps.ipip_fou, "IPIP")}
-                    ${getCapBadgeHtml(caps.gre_fou, "GRE")}
-                    ${getCapBadgeHtml(caps.esp_direct, "ESP")}
-                    ${getCapBadgeHtml(caps.tcp_tun, "TCP-TUN")}
-                    ${getCapBadgeHtml(caps.udp_rotate, "UDP-ROTATE")}
-                    ${getCapBadgeHtml(caps.backhaul, "BACKHAUL")}
-                    ${getCapBadgeHtml(caps.xhttp_split, "XHTTP-SPLIT")}
-                </div>
-                <div class="node-card-actions">
-                    <button type="button" class="btn btn-secondary btn-xs" onclick="window.refreshNodeItem('${escapeHtml(node.id)}')" title="${escapeHtml(t("nodes.refresh", {}, "Refresh"))}">
-                        ${escapeHtml(t("nodes.refresh", {}, "Refresh"))}
-                    </button>
-                    ${!node.is_primary ? `
-                        <button type="button" class="btn btn-secondary btn-xs" onclick="window.openEditNodeModal('${escapeHtml(node.id)}')">${escapeHtml(t("nodes.edit", {}, "Edit"))}</button>
-                        <button type="button" class="btn btn-danger-soft btn-xs" onclick="window.deleteNodeItem('${escapeHtml(node.id)}')">${escapeHtml(t("nodes.remove", {}, "Remove"))}</button>
-                    ` : ""}
-                </div>
-            </div>
-        </div>`;
-    }).join("");
-}
-
-function renderTunnelsGrid(tunnelEntries = getTunnelEntriesSorted()) {
-    const grid = document.getElementById("tunnelsGrid");
-    if (!grid) return;
-
-    if (tunnelEntries.length === 0) {
-        grid.innerHTML = `
-        <div class="tunnels-empty-card">
-            <div class="empty-title">${escapeHtml(t("tunnels.empty_title", {}, "No tunnels active or discovered yet"))}</div>
-            <div class="empty-desc">${escapeHtml(t("tunnels.empty_desc", {}, "Add a remote server via SSH and create a tunnel, or click Scan if you already installed one via CLI."))}</div>
-            <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:16px;">
-                <button type="button" class="btn btn-secondary" onclick="window.openAddNodeModal()">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="12" y1="18" x2="12" y2="18"/></svg>
-                    <span>${escapeHtml(t("nodes.add_btn", {}, "Add Server Node"))}</span>
-                </button>
-                <button type="button" class="btn btn-primary" onclick="window.openCreateTunnelModal()">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                    <span>${escapeHtml(t("tunnels.create_btn", {}, "Create Tunnel"))}</span>
-                </button>
-            </div>
-        </div>`;
-        return;
-    }
-
-    grid.innerHTML = tunnelEntries.map(({ tun, idx, isRegisteredPair }) => {
-        const ir = tun.iran;
-        const kh = tun.kharej;
-        const statusCls = !isRegisteredPair
-            ? "badge-muted"
-            : (tun.status === "up" ? "badge-up" : (tun.status === "degraded" ? "badge-warn" : "badge-down"));
-        const statusLabel = !isRegisteredPair
-            ? t("tunnels.unreg_badge", {}, "UNREGISTERED NODE")
-            : (tun.status === "up" ? "UP" : (tun.status === "degraded" ? "DEGRADED" : "DOWN"));
-        const sourceLabel = tun.source === "managed"
-            ? t("tunnels.src_panel", {}, "Panel")
-            : t("tunnels.src_discovered", {}, "Discovered");
-        const protoName = PROTOCOL_META[tun.protocol]?.transport || "";
-        let portBadge = tun.port && tun.protocol !== "esp_direct" ? `${protoName}:${tun.port}` : protoName;
-        if (tun.protocol === "esp_direct") {
-            const lp = tun.local_port || ir?.local_port;
-            const rp = tun.remote_port || ir?.remote_port;
-            const dirMode = (tun.direction || ir?.direction || "direct").toLowerCase();
-            const baseEsp = tun.encap === "yes"
-                ? (lp && rp ? `ESP-UDP ${lp}↔${rp}` : "ESP-UDP")
-                : "ESP · Proto 50";
-            portBadge = `${baseEsp} · ${dirMode === "reverse" ? "Reverse" : "Direct"}`;
-        } else if (tun.protocol === "udp_rotate") {
-            const udpTags = [portBadge];
-            const dirMode = (tun.direction || ir?.direction || "direct").toLowerCase();
-            udpTags.push(dirMode === "reverse" ? "Reverse" : "Direct");
-            const obfsMode = tun.obfs || ir?.obfs || "xor";
-            const rotMs = parseInt(tun.rotate_ms ?? ir?.rotate_ms ?? "1500", 10);
-            if (obfsMode === "xor") udpTags.push("XOR");
-            if (rotMs > 0) udpTags.push(`Rot ${rotMs}ms`);
-            const ls = tun.local_spoof || ir?.local_spoof || "";
-            const rs = tun.remote_spoof || ir?.remote_spoof || "";
-            if ((ls && ir?.local_real && ls !== ir.local_real) || (rs && ir?.remote_real && rs !== ir.remote_real)) {
-                udpTags.push("Half-Spoof");
-            }
-            portBadge = udpTags.join(" · ");
-        } else if (tun.protocol === "xhttp_split") {
-            const pubPort = tun.public_port || ir?.public_port || 443;
-            const dlPort = tun.download_port || kh?.download_port || ir?.download_port || 8445;
-            const rp = tun.route_path || ir?.route_path || kh?.route_path || "/xhttp";
-            const maxAge = Number(tun.max_age ?? ir?.max_age ?? 300);
-            const upBytes = Number(tun.upload_bytes ?? ir?.upload_bytes ?? kh?.upload_bytes ?? 0);
-            const dlBytes = Number(tun.download_bytes ?? kh?.download_bytes ?? ir?.download_bytes ?? 0);
-            const xTags = [`HTTPS:${pubPort}→H2:${tun.port || 9443}`, `DL:${dlPort}`, rp];
-            if (maxAge > 0) xTags.push(`Age ${maxAge}s`);
-            if (upBytes > 0 || dlBytes > 0) xTags.push(`↓${formatBytes(dlBytes)} ↑${formatBytes(upBytes)}`);
-            portBadge = xTags.join(" · ");
-        } else if (tun.protocol === "backhaul") {
-            const bhTags = [];
-            const enc = (tun.encapsulation || ir?.encapsulation || "ipx").toLowerCase();
-            const prof = (tun.ipx_profile || ir?.ipx_profile || "udp").toUpperCase();
-            const dirMode = (tun.direction || ir?.direction || "direct").toLowerCase();
-            bhTags.push(enc === "ipx" ? `IPX-${prof}` : `TCP:${tun.port || 8443}`);
-            bhTags.push(dirMode === "reverse" ? "Reverse" : "Direct");
-            const ls = tun.local_spoof || ir?.local_spoof || "";
-            const rs = tun.remote_spoof || ir?.remote_spoof || "";
-            if ((ls && ir?.local_real && ls !== ir.local_real) || (rs && ir?.remote_real && rs !== ir.remote_real)) {
-                bhTags.push("Spoof");
-            }
-            portBadge = bhTags.join(" · ");
-        } else if (tun.protocol === "tcp_tun") {
-            const pSpan = parseInt(tun.port_span ?? ir?.port_span ?? "1", 10) || 1;
-            const tcpPortLabel = (tun.port && pSpan > 1) ? `TCP:${tun.port}-${tun.port + pSpan - 1}` : portBadge;
-            const tcpTags = [tcpPortLabel];
-            const dirMode = (tun.direction || ir?.direction || "direct").toLowerCase();
-            tcpTags.push(dirMode === "reverse" ? "Reverse" : "Direct");
-            const obfsMode = tun.obfs || ir?.obfs || "none";
-            const ttlSec = parseInt(tun.stream_ttl ?? ir?.stream_ttl ?? "0", 10);
-            if (obfsMode === "xor") tcpTags.push("XOR");
-            if (ttlSec > 0) tcpTags.push(`TTL ${ttlSec}s`);
-            const ls = tun.local_spoof || ir?.local_spoof || "";
-            const rs = tun.remote_spoof || ir?.remote_spoof || "";
-            if ((ls && ir?.local_real && ls !== ir.local_real) || (rs && ir?.remote_real && rs !== ir.remote_real)) {
-                tcpTags.push("Half-Spoof");
-            }
-            portBadge = tcpTags.join(" · ");
-        } else if (tun.protocol === "gre_fou" || tun.protocol === "ipip_fou") {
-            const ls = tun.local_spoof || ir?.local_spoof || "";
-            const rs = tun.remote_spoof || ir?.remote_spoof || "";
-            if ((ls && ir?.local_real && ls !== ir.local_real) || (rs && ir?.remote_real && rs !== ir.remote_real)) {
-                portBadge = `${portBadge} · Spoof`;
-            }
-        }
-        const rawLabel = String(tun.label || "").trim();
-        let protoDisplay = tun.protocol_name || tun.protocol;
-        const dirModeCard = (tun.direction || ir?.direction || kh?.direction || "direct").toLowerCase();
-        if (tun.protocol === "esp_direct" && dirModeCard === "reverse") {
-            protoDisplay = protoDisplay.replace(/ESP-Direct/i, "ESP-Reverse");
-        }
-        const shortId = ir?.id || kh?.id || "";
-        const displayTitle = (!rawLabel || rawLabel.startsWith(protoDisplay) || (tun.protocol === "esp_direct" && rawLabel.startsWith("ESP-Direct")))
-            ? `#${shortId || idx + 1}`
-            : rawLabel;
-
-        const irLabel = ir ? (getNodeById(ir.node_id)?.label || ir.node_label || ir.node_id) : (kh?.remote_real || t("tunnels.unpaired_side", {}, "External / Unpaired"));
-        const khLabel = kh ? (getNodeById(kh.node_id)?.label || kh.node_label || kh.node_id) : (ir?.remote_real || t("tunnels.unpaired_side", {}, "External / Unpaired"));
-
-        const irIp = ir ? (ir.local_tun || "").split("/")[0] : (kh?.remote_tun || "--");
-        const khIp = kh ? (kh.local_tun || "").split("/")[0] : (ir?.remote_tun || "--");
-
-        const tunKey = getTunnelPairKey(tun, idx);
-        return `
-        <div class="tunnel-pair-card ${isRegisteredPair ? "" : "is-unregistered"} ${recentlyAddedTunnelKeys.has(tunKey) ? "xfwd-enter-pop" : ""}" data-tunnel-idx="${idx}">
-            <div class="tunnel-pair-head">
-                <div class="tunnel-pair-title-group">
-                    <span class="tunnel-proto-tag">${escapeHtml(protoDisplay)}</span>
-                    <strong class="tunnel-pair-label">${escapeHtml(displayTitle)}</strong>
-                </div>
-                <div class="tunnel-pair-badges">
-                    <span class="tunnel-source-tag ${tun.source === "managed" ? "src-managed" : "src-discovered"}">${escapeHtml(sourceLabel)}</span>
-                    <span class="tunnel-state-pill ${statusCls}">${escapeHtml(statusLabel)}</span>
-                </div>
-            </div>
-
-            <div class="tunnel-link-visual">
-                <div class="tunnel-ep-box">
-                    <div class="ep-role">${escapeHtml(t("tunnels.role_iran", {}, "Iran / Relay"))}</div>
-                    <div class="ep-node" title="${escapeHtml(irLabel)}">${escapeHtml(irLabel)}</div>
-                    <div class="ep-meta-row font-mono ltr-mono">
-                        <span class="ep-iface-pill">${escapeHtml(ir ? ir.ifname : "--")}</span>
-                        <span class="ep-ip-text">${escapeHtml(irIp)}</span>
-                    </div>
-                </div>
-
-                <div class="tunnel-link-bridge">
-                    <span class="bridge-tag font-mono ltr-mono">${escapeHtml(tun.subnet_prefix ? `${tun.subnet_prefix}.0/30` : "--")}</span>
-                    <div class="bridge-arrow" aria-hidden="true">
-                        <span class="bridge-line"></span>
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-                            <polyline points="9 6 15 12 9 18" />
-                        </svg>
-                    </div>
-                    <span class="bridge-proto-pill font-mono ltr-mono">${escapeHtml(portBadge)} &middot; MTU ${escapeHtml(String(tun.mtu || "--"))}</span>
-                </div>
-
-                <div class="tunnel-ep-box">
-                    <div class="ep-role">${escapeHtml(t("tunnels.role_kharej", {}, "Kharej / Exit"))}</div>
-                    <div class="ep-node" title="${escapeHtml(khLabel)}">${escapeHtml(khLabel)}</div>
-                    <div class="ep-meta-row font-mono ltr-mono">
-                        <span class="ep-iface-pill">${escapeHtml(kh ? kh.ifname : "--")}</span>
-                        <span class="ep-ip-text">${escapeHtml(khIp)}</span>
-                    </div>
-                </div>
-            </div>
-
-            <div class="tunnel-pair-footer">
-                <div class="tunnel-actions-primary">
-                    <button type="button" class="btn btn-primary btn-xs" onclick="window.runTunnelTest(${idx})">${escapeHtml(t("tunnels.btn_test", {}, "Test Tunnel"))}</button>
-                    <button type="button" class="btn btn-secondary btn-xs" onclick="window.openTunnelDetailsModal(${idx})">${escapeHtml(t("tunnels.btn_details", {}, "Specs"))}</button>
-                    ${ir && tun.protocol !== "xhttp_split" ? `<button type="button" class="btn btn-secondary btn-xs" onclick="window.useTunnelInPortRule(${idx})">${escapeHtml(t("tunnels.btn_use_rule", {}, "Use in Port Rule"))}</button>` : ""}
-                </div>
-                <div class="tunnel-actions-secondary">
-                    <button type="button" class="btn btn-ghost-subtle btn-xs" onclick="window.triggerTunnelAction(${idx}, 'restart')">${escapeHtml(t("tunnels.btn_restart", {}, "Restart"))}</button>
-                    <button type="button" class="btn btn-ghost-subtle btn-xs" onclick="window.openRebuildTunnelModal(${idx})">${escapeHtml(t("tunnels.btn_rebuild", {}, "Rebuild"))}</button>
-                    <button type="button" class="btn btn-danger-soft btn-xs" onclick="window.triggerTunnelAction(${idx}, 'delete')">${escapeHtml(t("tunnels.btn_delete", {}, "Delete"))}</button>
-                </div>
-            </div>
-        </div>`;
-    }).join("");
 }
 
 // ── Node Modal Management ───────────────────────────────────────────────────
@@ -1006,9 +711,6 @@ export async function refreshNodeItem(nodeId) {
             const errMsg = data.error || data.node?.last_error || "Node unreachable";
             cachedNodeErrors[nodeId] = errMsg;
             showToast(errMsg, "warning");
-            const entries = getTunnelEntriesSorted();
-            renderNodesGrid();
-            renderTunnelsGrid(entries);
             renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
             return;
         }
@@ -1019,7 +721,6 @@ export async function refreshNodeItem(nodeId) {
         const errMsg = _formatNodeNetworkError(e, "Node refresh failed");
         cachedNodeErrors[nodeId] = errMsg;
         showToast(errMsg, "error");
-        renderNodesGrid();
         renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
     } finally {
         pendingNodeOps.delete(nodeId);
@@ -1051,7 +752,7 @@ export async function deleteNodeItem(nodeId) {
         if (!res.ok || !data.ok) throw new Error(data.error || "Delete failed");
         deleted = true;
         const esc = CSS.escape(String(nodeId));
-        const els = Array.from(document.querySelectorAll(`.node-card[data-node-id="${esc}"], .n8n-node-server[data-entity-id="${esc}"]`));
+        const els = Array.from(document.querySelectorAll(`.n8n-node-server[data-entity-id="${esc}"]`));
         await animateSmoothExit(els, `path[data-wire-src="node:${esc}"], path[data-wire-dst="node:${esc}"]`);
         showToast(t("nodes.deleted", {}, "Server node removed"), "success");
         setCanvasLoadingState(true, t("tunnels.syncing_canvas", {}, "Updating topology..."));
@@ -2256,6 +1957,7 @@ export function openXhttpDetailsById(tid) {
 if (typeof window !== "undefined") {
     window.editXhttpTunnelById = editXhttpTunnelById;
     window.openXhttpDetailsById = openXhttpDetailsById;
+    window.openTunnelSpeedTest = idx => openTunnelSpeedTestModal({ tunnels: cachedTunnels, nodes: cachedNodes, idx });
 }
 
 export function initTunnelsSection() {
@@ -2269,8 +1971,12 @@ export function initTunnelsSection() {
             setButtonBusy(scanBtn, false);
         }
     });
+    document.getElementById("btnSpeedTestTunnels")?.addEventListener("click", () => {
+        openTunnelSpeedTestModal({ tunnels: cachedTunnels, nodes: cachedNodes, idx: -1 });
+    });
     document.getElementById("btnAddNode")?.addEventListener("click", () => openAddNodeModal());
     document.getElementById("btnCreateTunnel")?.addEventListener("click", () => openCreateTunnelModal());
+    initTunnelSpeedTestModal();
 
     initTunnelsCanvas({
         onAddNode: opts => openAddNodeModal(opts),
@@ -2279,6 +1985,7 @@ export function initTunnelsSection() {
         onRefreshNode: nodeId => refreshNodeItem(nodeId),
         onDeleteNode: nodeId => deleteNodeItem(nodeId),
         onTestTunnel: idx => runTunnelTest(idx),
+        onSpeedTestTunnel: idx => openTunnelSpeedTestModal({ tunnels: cachedTunnels, nodes: cachedNodes, idx }),
         onInspectTunnel: idx => openTunnelDetailsModal(idx),
         onUseTunnelRule: idx => useTunnelInPortRule(idx),
         onRebuildTunnel: idx => openRebuildTunnelModal(idx),

@@ -26,15 +26,16 @@ XForwarder/
 │   ├── nftables_parser.py # Active kernel NFTables & iptables DNAT parser, backup creator & handle-based deconfliction
 │   ├── ssh_nodes.py       # Multi-node SSH orchestration (OpenSSH + SSH_ASKPASS, Ed25519 enrollment, SOCKS5 fallback) & hardware profiler
 │   ├── ssh_socks5_bridge.py # Pure Python stdlib RFC 1928/1929 SOCKS5 ProxyCommand bridge for OpenSSH nodes
-│   ├── tunnel_discovery.py# Tunnel protocol registry, pre-existing CLI discovery & bottleneck-aware recommendation
-│   └── tunnel_manager.py  # Two-sided atomic tunnel deployment with rollback, lifecycle & ICMP/PMTU diagnostics
+│   ├── tunnel_discovery.py# Tunnel protocol registry, fast bootstrap, pre-existing CLI discovery & recommendation
+│   ├── tunnel_manager.py  # Two-sided atomic tunnel deployment with rollback, lifecycle & ICMP/PMTU diagnostics
+│   └── tunnel_speedtest.py# Ephemeral stdlib bidirectional TCP/UDP speed test, jitter, loss & quality grading
 ├── tunnels/               # Standalone CLI-ready & panel-orchestrated tunnel scripts (ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN, UDP-ROTATE, BACKHAUL, XHTTP-SPLIT)
 ├── web/
 │   ├── index.html         # Split-screen 3D canvas login + telemetry deck, floating sidebar dashboard, Purple-Indigo theme
 │   ├── style.css          # Purple-Indigo glassmorphism aesthetic, cursor spotlight & dual-theme responsive layout
 │   ├── app.js             # Vanilla JS state manager & orchestrator (Native ES module entry point)
 │   ├── css/               # Modular CSS stylesheets (tokens, base, layout, components, modals, rtl, style)
-│   └── js/modules/        # Clean Vanilla ES modules (api, api_keys, bulk_edit, effects, failover_policies, tunnels, state, theme, navigation, etc.)
+│   └── js/modules/        # Clean Vanilla ES modules (api, api_keys, bulk_edit, effects, failover_policies, tunnels, tunnel_speedtest, state, theme, navigation, etc.)
 ├── docs/
 │   ├── API.md             # Complete Persian REST API documentation (fictional RFC IPs & curl/Python examples)
 │   └── API.en.md          # Complete English REST API documentation (fictional RFC IPs)
@@ -60,6 +61,7 @@ XForwarder/
 │   ├── test_api_keys_and_rest_api.py  # Scoped API keys, RESTful CRUD (PUT/PATCH/DELETE/OPTIONS), OpenAPI & docs IP hygiene
 │   ├── test_bulk_edit.py              # Smart multi-port bulk edit (heterogeneous models, DSR conflicts, LB sync & scopes)
 │   ├── test_tunnels_and_nodes.py      # Multi-node SSH auth, hardware profiling, CLI tunnel discovery, rollback & REST API v1
+│   ├── test_tunnel_speedtest.py       # Bidirectional TCP/UDP speed test, loopback benchmark, fast bootstrap & UI tests
 │   ├── test_system_update_transports.py # Tunnel/proxy/mirror update transport discovery, validation & fallback
 │   ├── test_auto_updater.py           # Unattended auto-updater scheduler, anti-loop, backoff & REST API tests
 │   └── test_failover_policies.py      # Multi-mode failover policies (outage_only, threshold, etc.) & per-rule IP isolation

@@ -1,14 +1,15 @@
 {
-  "last_updated": "2026-12-08T01:58:00+03:30",
-  "active_task": "Ovira-Style Purple Login Screen Redesign (v1.25.2)",
+  "last_updated": "2026-12-08T06:10:00+03:30",
+  "active_task": "Tunnel Bidirectional TCP/UDP Speed Test & Canvas-Only Fast Workspace (v1.26.0)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Redesigned split-screen login showcase with 3D perspective bore-tunnel canvas (#loginTunnelCanvas), .telemetry-pill, staggered word-reveal headline, and 14-chip .telemetry-deck using live Purple-Indigo theme tokens",
-    "Updated right auth pane with unified .login-top-bar control pill, animated conic-rim .login-card.login-vault, .login-vault-badge, focus-within icon highlight, and directional submit arrow",
-    "Added EN/FA translations, fixed RTL letter-spacing on Persian telemetry/vault badges, and added compact laptop/mobile responsive rules plus defensive MutationObserver/escapeHtml guards",
-    "Synchronized SemVer v1.25.2 across core/service_manager.py, xforwarder.sh, web/index.html, README.md, and tests; verified via verify-all.py, browser inspection, and graphify update"
+    "Implemented zero-dependency Python 3 stdlib bidirectional TCP/UDP speed test orchestrator in core/tunnel_speedtest.py with Through-Tunnel & Direct-WAN modes, RFC-3550 jitter, MTU-safe UDP payloads, quality grading, and guaranteed cleanup",
+    "Added POST /api/tunnels/speedtest (write scope) in core/web_server.py and OpenAPI docs in core/openapi_spec.py",
+    "Built modular Speed Test modal UI in web/js/modules/tunnel_speedtest.js, web/index.html, web/css/modals.css, web/css/rtl.css, and EN/FA translations in web/js/modules/i18n.js",
+    "Removed Tunnels Cards View (#tunnelsCardsPane, view switcher, grid renderers) and optimized Tunnels load speed via ?fast=1 bootstrap, single-flight SSH sync, boot pre-warm, and smoother GPU-composited loading indicators",
+    "Synchronized SemVer v1.26.0 across core/service_manager.py, xforwarder.sh, web/index.html, README.md, and tests"
   ],
   "next_steps": [],
-  "notes": "Verified with python .agents/scripts/verify-all.py (514 tests passing), Chrome visual inspection (Dark EN, Light EN, Dark FA RTL), and graphify update ."
+  "notes": "Audited for logic/structural/security edge cases, verified via python .agents/scripts/verify-all.py and graphify update ."
 }

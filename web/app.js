@@ -443,10 +443,12 @@ async function startAuthenticatedSession(username) {
     if (activeSec === "overview" || activeSec === "traffic") {
         if (typeof window.loadNetworkQualityMetrics === "function") criticalTasks.push(window.loadNetworkQualityMetrics());
         if (typeof window.loadOverviewTrafficChart === "function") criticalTasks.push(window.loadOverviewTrafficChart());
+    } else if (activeSec === "tunnels" && typeof window.loadTunnelsWorkspace === "function") {
+        criticalTasks.push(window.loadTunnelsWorkspace(false));
     }
     await Promise.allSettled(criticalTasks);
     setTimeout(() => {
-        if (typeof window.loadTunnelsWorkspace === "function") {
+        if (activeSec !== "tunnels" && typeof window.loadTunnelsWorkspace === "function") {
             window.loadTunnelsWorkspace(false);
         }
         checkImportableRules();
