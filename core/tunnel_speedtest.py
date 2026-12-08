@@ -396,9 +396,12 @@ try:
             if not hmac.compare_digest(str(meta.get("token", "")), TOK):
                 c.close(); continue
             role = meta.get("role")
-            if role == "ctrl": threading.Thread(target=handle_ctrl, args=(c,), daemon=True).start()
+            if role == "ctrl":
+                c.settimeout(max(60.0, float(CFG["max_lifetime_sec"])))
+                threading.Thread(target=handle_ctrl, args=(c,), daemon=True).start()
             elif role == "up": threading.Thread(target=drain_up, args=(c,), daemon=True).start()
             elif role == "down":
+                c.settimeout(max(15.0, float(CFG["max_lifetime_sec"])))
                 with dn_lock:
                     dn_conns.append(c)
                     if len(dn_conns) >= dn_exp[0]: dn_ev.set()
@@ -453,6 +456,7 @@ def new_udp():
 out = {{"ok": False, "rtt_ms": None, "tcp_upload": None, "tcp_download": None, "udp_upload": None, "udp_download": None, "errors": []}}
 try:
     ctrl = new_tcp(8.0)
+    ctrl.settimeout(max(15.0, float(CFG["duration_sec"]) + 12.0))
     ctrl.sendall((json.dumps({{"token": TOK, "role": "ctrl"}}) + "\\n").encode())
     ctrl_f = ctrl.makefile("r", encoding="utf-8", errors="replace")
 except Exception as e:

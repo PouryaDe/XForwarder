@@ -262,6 +262,64 @@ class TestTunnelSpeedTestLoopbackAndAsyncJob(unittest.TestCase):
                 if srv_proc.stderr:
                     srv_proc.stderr.close()
 
+    def test_loopback_phase_longer_than_handshake_timeout(self):
+        """Regression test: 4s phases (>3s handshake timeout) must not trip handle_ctrl timeout."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ready_file = os.path.join(tmpdir, "spd4.ready")
+            pid_file = os.path.join(tmpdir, "spd4.pid")
+            token = "abcdef0123456789abcdef0123456789"
+            srv_code = tunnel_speedtest._build_server_python_script(
+                "127.0.0.1", 0, token, ready_file, pid_file, max_lifetime_sec=25
+            )
+            srv_proc = subprocess.Popen(
+                [sys.executable, "-c", srv_code],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and not os.path.exists(ready_file):
+                    time.sleep(0.05)
+                self.assertTrue(os.path.exists(ready_file))
+                port = int(Path(ready_file).read_text(encoding="utf-8").strip().split("=", 1)[1])
+                cli_code = tunnel_speedtest._build_client_python_script(
+                    {
+                        "target_ip": "127.0.0.1",
+                        "source_bind_ip": "127.0.0.1",
+                        "run_tcp": True,
+                        "run_udp": False,
+                        "duration_sec": 4,
+                        "tcp_streams": 2,
+                        "udp_mbps": 10,
+                        "udp_payload_bytes": 1200,
+                    },
+                    port,
+                    token,
+                )
+                cli_res = subprocess.run(
+                    [sys.executable, "-c", cli_code],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(cli_res.returncode, 0, cli_res.stderr)
+                parsed = tunnel_speedtest.parse_speedtest_output(cli_res.stdout)
+                self.assertIsNotNone(parsed, cli_res.stdout)
+                self.assertTrue(parsed["ok"], parsed)
+                self.assertEqual(parsed["errors"], [])
+                self.assertGreater(parsed["tcp_upload"]["mbps"], 1.0)
+                self.assertGreater(parsed["tcp_download"]["mbps"], 1.0)
+                srv_proc.wait(timeout=5)
+            finally:
+                if srv_proc.poll() is None:
+                    srv_proc.terminate()
+                    srv_proc.wait(timeout=3)
+                if srv_proc.stdout:
+                    srv_proc.stdout.close()
+                if srv_proc.stderr:
+                    srv_proc.stderr.close()
+
     def test_async_job_executes_and_always_cleans_up(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             nodes_path = os.path.join(tmpdir, "nodes.json")
