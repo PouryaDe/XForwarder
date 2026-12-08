@@ -4619,11 +4619,34 @@ process.exit(0);
                     self.assertEqual(code6, 409, f"Unexpected status {code6}: {body6}")
                     self.assertIn("already exists", body6.get("error", ""))
 
+                    # Even when an older client sends default id="rule-502" for port 502 while
+                    # rule-502 belongs to edited port 1702, auto-disambiguate cleanly.
+                    cfg_now2 = load_config()
+                    cfg_now2["rules"].append({
+                        "id": "rule-502",
+                        "port": 1702,
+                        "protocol": "udp",
+                        "name": "Port 1702",
+                        "active_priority": 1,
+                        "destinations": [{"priority": 1, "type": "nftables", "target": "10.87.1.2", "port": 1702, "enabled": True}],
+                    })
+                    with open(cfg_path, "w", encoding="utf-8") as cf:
+                        json.dump(cfg_now2, cf)
+
+                    code7, body7 = post_rule("/api/v1/rules", {
+                        "id": "rule-502",
+                        "port": 502,
+                        "protocol": "udp",
+                        "destinations": [{"priority": 1, "type": "nftables", "target": "10.87.1.2", "port": 502}],
+                    })
+                    self.assertEqual(code7, 201, f"Unexpected status {code7}: {body7}")
+                    self.assertTrue(any(r["id"] == "rule-502-2" and r["port"] == 502 for r in load_config()["rules"]))
+
                     saved = load_config()
                     r443 = next(r for r in saved["rules"] if r["id"] == "rule-443")
                     self.assertEqual(r443["name"], "Existing 443")
                     self.assertTrue(any(r["id"] == "rule-500-2" and r["port"] == 500 for r in saved["rules"]))
-                    self.assertEqual(len(saved["rules"]), 4)
+                    self.assertEqual(len(saved["rules"]), 6)
                 finally:
                     server.shutdown()
                     server.server_close()
