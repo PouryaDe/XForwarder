@@ -324,7 +324,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.26.0</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.27.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2160,7 +2160,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.26.0</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.27.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3920,17 +3920,23 @@
         </div>
     </div>
 
-    <!-- Tunnel TCP & UDP Speed Test Modal -->
+    <!-- Tunnel TCP & UDP + Ookla Speed Test Modal -->
     <div class="modal-backdrop" id="tunnelSpeedTestModal">
-        <div class="modal-card" style="max-width: 680px;">
+        <div class="modal-card" style="max-width: 740px;">
             <div class="modal-header">
                 <div>
-                    <h3 id="tunnelSpeedTestTitle" data-i18n="tunnels.speed_title">Tunnel TCP &amp; UDP Speed Test</h3>
-                    <p class="modal-subtitle" data-i18n="tunnels.speed_sub">Measure bidirectional Upload &amp; Download throughput, UDP loss, and jitter between both servers</p>
+                    <h3 id="tunnelSpeedTestTitle" data-i18n="tunnels.speed_title">Tunnel &amp; Server Speed Test</h3>
+                    <p class="modal-subtitle" data-i18n="tunnels.speed_sub">Measure bidirectional TCP/UDP tunnel quality and official Ookla server internet speeds</p>
                 </div>
                 <button type="button" class="modal-close" id="btnCloseTunnelSpeedTest">&times;</button>
             </div>
             <form id="tunnelSpeedTestForm" class="tun-speed-form">
+                <div class="spd-mode-tabs" role="tablist" aria-label="Speed Test Scope">
+                    <button type="button" class="spd-mode-tab is-active" data-spd-tab="path" role="tab" aria-selected="true" data-i18n="tunnels.spd_tab_path">Tunnel Path (TCP / UDP)</button>
+                    <button type="button" class="spd-mode-tab" data-spd-tab="ookla" role="tab" aria-selected="false" data-i18n="tunnels.spd_tab_ookla">Servers Internet (Ookla)</button>
+                    <button type="button" class="spd-mode-tab" data-spd-tab="both" role="tab" aria-selected="false" data-i18n="tunnels.spd_tab_both">Full Suite (Both)</button>
+                </div>
+
                 <div class="form-group">
                     <label for="spdTargetSelect" data-i18n="tunnels.speed_target_label">Tunnel or Server Pair</label>
                     <select id="spdTargetSelect" class="form-control"></select>
@@ -3948,51 +3954,63 @@
                     </div>
                 </div>
 
-                <div class="tun-speed-options-bar">
-                    <div class="tun-speed-opt-group">
-                        <span class="tun-speed-opt-label" data-i18n="tunnels.speed_path_label">Path</span>
-                        <label class="tun-speed-chip"><input type="radio" name="spdMode" id="spdModeTunnel" value="tunnel" checked> <span data-i18n="tunnels.speed_mode_tunnel">Through Tunnel</span></label>
-                        <label class="tun-speed-chip"><input type="radio" name="spdMode" id="spdModeWan" value="wan"> <span data-i18n="tunnels.speed_mode_wan">Direct WAN</span></label>
+                <div id="spdPathOptionsWrap">
+                    <div class="tun-speed-options-bar">
+                        <div class="tun-speed-opt-group">
+                            <span class="tun-speed-opt-label" data-i18n="tunnels.speed_path_label">Path</span>
+                            <label class="tun-speed-chip"><input type="radio" name="spdMode" id="spdModeTunnel" value="tunnel" checked> <span data-i18n="tunnels.speed_mode_tunnel">Through Tunnel</span></label>
+                            <label class="tun-speed-chip"><input type="radio" name="spdMode" id="spdModeWan" value="wan"> <span data-i18n="tunnels.speed_mode_wan">Direct WAN</span></label>
+                        </div>
+                        <div class="tun-speed-opt-group">
+                            <span class="tun-speed-opt-label" data-i18n="tunnels.speed_proto_label">Protocols</span>
+                            <label class="tun-speed-chip"><input type="checkbox" id="spdRunTcp" checked> <span>TCP</span></label>
+                            <label class="tun-speed-chip"><input type="checkbox" id="spdRunUdp" checked> <span>UDP</span></label>
+                        </div>
                     </div>
-                    <div class="tun-speed-opt-group">
-                        <span class="tun-speed-opt-label" data-i18n="tunnels.speed_proto_label">Protocols</span>
-                        <label class="tun-speed-chip"><input type="checkbox" id="spdRunTcp" checked> <span>TCP</span></label>
-                        <label class="tun-speed-chip"><input type="checkbox" id="spdRunUdp" checked> <span>UDP</span></label>
+
+                    <div class="form-row-4 tun-speed-params-row">
+                        <div class="form-group">
+                            <label for="spdDuration" data-i18n="tunnels.speed_duration">Duration / Phase</label>
+                            <select id="spdDuration" class="form-control font-mono ltr-mono">
+                                <option value="3">3s (Quick)</option>
+                                <option value="4" selected>4s (Standard)</option>
+                                <option value="6">6s</option>
+                                <option value="10">10s (Thorough)</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="spdTcpStreams" data-i18n="tunnels.speed_tcp_streams">TCP Streams</label>
+                            <select id="spdTcpStreams" class="form-control font-mono ltr-mono">
+                                <option value="1">1 Stream</option>
+                                <option value="2">2 Streams</option>
+                                <option value="4" selected>4 Streams</option>
+                                <option value="8">8 Streams</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="spdUdpMbps" data-i18n="tunnels.speed_udp_rate">UDP Target Rate</label>
+                            <select id="spdUdpMbps" class="form-control font-mono ltr-mono">
+                                <option value="20">20 Mbps</option>
+                                <option value="50" selected>50 Mbps</option>
+                                <option value="100">100 Mbps</option>
+                                <option value="250">250 Mbps</option>
+                                <option value="500">500 Mbps</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="spdPort" data-i18n="tunnels.speed_port">Port (Auto)</label>
+                            <input type="number" id="spdPort" class="form-control font-mono ltr-mono" min="1024" max="65535" placeholder="Auto">
+                        </div>
                     </div>
                 </div>
 
-                <div class="form-row-4 tun-speed-params-row">
-                    <div class="form-group">
-                        <label for="spdDuration" data-i18n="tunnels.speed_duration">Duration / Phase</label>
-                        <select id="spdDuration" class="form-control font-mono ltr-mono">
-                            <option value="3">3s (Quick)</option>
-                            <option value="4" selected>4s (Standard)</option>
-                            <option value="6">6s</option>
-                            <option value="10">10s (Thorough)</option>
-                        </select>
-                    </div>
-                    <div class="form-group">
-                        <label for="spdTcpStreams" data-i18n="tunnels.speed_tcp_streams">TCP Streams</label>
-                        <select id="spdTcpStreams" class="form-control font-mono ltr-mono">
-                            <option value="1">1 Stream</option>
-                            <option value="2">2 Streams</option>
-                            <option value="4" selected>4 Streams</option>
-                            <option value="8">8 Streams</option>
-                        </select>
-                    </div>
-                    <div class="form-group">
-                        <label for="spdUdpMbps" data-i18n="tunnels.speed_udp_rate">UDP Target Rate</label>
-                        <select id="spdUdpMbps" class="form-control font-mono ltr-mono">
-                            <option value="20">20 Mbps</option>
-                            <option value="50" selected>50 Mbps</option>
-                            <option value="100">100 Mbps</option>
-                            <option value="250">250 Mbps</option>
-                            <option value="500">500 Mbps</option>
-                        </select>
-                    </div>
-                    <div class="form-group">
-                        <label for="spdPort" data-i18n="tunnels.speed_port">Port (Auto)</label>
-                        <input type="number" id="spdPort" class="form-control font-mono ltr-mono" min="1024" max="65535" placeholder="Auto">
+                <div id="spdOoklaOptionsWrap" class="ookla-options-box" style="display:none;">
+                    <div class="form-row-2" style="align-items:end;">
+                        <div class="form-group" style="margin-bottom:0;">
+                            <label for="spdOoklaServerId" data-i18n="tunnels.ookla_server_id">Ookla Server ID (optional)</label>
+                            <input type="number" id="spdOoklaServerId" class="form-control font-mono ltr-mono" min="1" max="9999999" placeholder="Auto (Best Nearest)">
+                        </div>
+                        <div class="ookla-options-hint" data-i18n="tunnels.ookla_options_hint">Auto-installs official Ookla CLI if missing and returns Download, Upload, Ping, Jitter &amp; speedtest.net result link for each server.</div>
                     </div>
                 </div>
 
@@ -4004,6 +4022,7 @@
                 </div>
 
                 <div id="spdResultsPane" style="display:none;margin-top:14px;"></div>
+                <div id="spdOoklaResultsPane" style="display:none;margin-top:14px;"></div>
 
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" id="btnCancelTunnelSpeedTest" data-i18n="modal.cancel">Cancel</button>

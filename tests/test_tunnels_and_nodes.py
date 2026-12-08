@@ -634,9 +634,39 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
         # OpenAPI spec documents new routes
         spec = openapi_spec.build_openapi_spec(version="1.13.0")
         self.assertIn("/api/nodes", spec["paths"])
+        self.assertIn("/api/nodes/{id}/test-ssh", spec["paths"])
         self.assertIn("/api/tunnels", spec["paths"])
         self.assertIn("/api/tunnels/test", spec["paths"])
         self.assertIn("/api/tunnels/xhttp-link", spec["paths"])
+
+        # write key cannot trigger /api/v1/nodes/{id}/test-ssh (requires admin)
+        code, body = self._req("POST", "/api/v1/nodes/node-1/test-ssh", self.write_key, {})
+        self.assertEqual(code, 403)
+
+        # admin key can test live SSH connectivity via /api/v1/nodes/{id}/test-ssh (online, offline, 404)
+        with patch("core.web_server.test_registered_node_ssh", return_value=(
+            True, "", {"id": "node-1", "label": "S3", "status": "online", "host": "198.51.100.30", "port": 22},
+            {"ok": True, "node_id": "node-1", "latency_ms": 42.5, "via_proxy": False, "has_root": True, "status": "online", "error": ""},
+        )):
+            code, body = self._req("POST", "/api/v1/nodes/node-1/test-ssh", self.admin_key, {})
+        self.assertEqual(code, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["ssh_test"]["latency_ms"], 42.5)
+        self.assertTrue(body["ssh_test"]["has_root"])
+
+        with patch("core.web_server.test_registered_node_ssh", return_value=(
+            False, "Connection refused", {"id": "node-1", "label": "S3", "status": "offline", "last_error": "Connection refused"},
+            {"ok": False, "node_id": "node-1", "latency_ms": 200.1, "via_proxy": False, "has_root": False, "status": "offline", "error": "Connection refused"},
+        )):
+            code, body = self._req("POST", "/api/v1/nodes/node-1/test-ssh", self.admin_key, {})
+        self.assertEqual(code, 200)
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["error"], "Connection refused")
+        self.assertFalse(body["ssh_test"]["ok"])
+
+        with patch("core.web_server.test_registered_node_ssh", return_value=(False, "Node not found", {}, {"ok": False, "error": "Node not found"})):
+            code, body = self._req("POST", "/api/v1/nodes/missing-node/test-ssh", self.admin_key, {})
+        self.assertEqual(code, 404)
 
         # write key gets 400 on invalid /api/v1/tunnels payload and 404 on unknown job
         code, body = self._req("POST", "/api/v1/tunnels", self.write_key, {"protocol": "bad_proto"})
@@ -4610,6 +4640,94 @@ class TestXhttpSplitRelay(unittest.TestCase):
             self.assertEqual(bh_rows[0]["direction"], "reverse")
             self.assertEqual(bh_rows[0]["remote_ip"], "203.0.113.55")
             self.assertEqual(bh_rows[0]["remote_label"], "DE-Exit")
+
+    def test_registered_node_ssh_diagnostics_and_ui_wiring(self):
+        """Verifies test_registered_node_ssh latency/status telemetry (online, offline, missing) and Canvas/JS SSH test wiring."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_path = os.path.join(tmpdir, "nodes.json")
+            ssh_dir = os.path.join(tmpdir, "ssh")
+            os.makedirs(ssh_dir, exist_ok=True)
+            with open(os.path.join(ssh_dir, "id_ed25519"), "w", encoding="utf-8") as f:
+                f.write("MOCK_KEY")
+            with open(nodes_path, "w", encoding="utf-8") as f:
+                json.dump([{
+                    "id": "node-s3",
+                    "label": "S3",
+                    "host": "198.51.100.30",
+                    "port": 22,
+                    "username": "root",
+                    "auth_mode": "key",
+                    "key_enrolled": True,
+                    "status": "offline",
+                }], f)
+
+            # Unknown node returns 4-tuple cleanly without crashing
+            ok_miss, err_miss, node_miss, diag_miss = ssh_nodes.test_registered_node_ssh(
+                "no-such-node", nodes_path_override=nodes_path, ssh_dir_override=ssh_dir
+            )
+            self.assertFalse(ok_miss)
+            self.assertEqual(err_miss, "Node not found")
+            self.assertEqual(node_miss, {})
+            self.assertFalse(diag_miss["ok"])
+
+            # Online node updates nodes.json and measures latency + capabilities
+            with patch("core.ssh_nodes.probe_node_profile", return_value={
+                "ok": True,
+                "via_proxy": True,
+                "profile": {"cpu_cores": 4, "ram_mb": 8192, "wan_mtu": 1500, "has_root": True},
+            }):
+                ok_on, err_on, node_on, diag_on = ssh_nodes.test_registered_node_ssh(
+                    "node-s3", nodes_path_override=nodes_path, ssh_dir_override=ssh_dir
+                )
+            self.assertTrue(ok_on)
+            self.assertEqual(err_on, "")
+            self.assertEqual(node_on["status"], "online")
+            self.assertGreaterEqual(diag_on["latency_ms"], 0.0)
+            self.assertTrue(diag_on["via_proxy"])
+            self.assertTrue(diag_on["has_root"])
+            self.assertEqual(diag_on["auth_mode"], "enrolled_key")
+
+            # Unreachable node marks offline and surfaces error details
+            with patch("core.ssh_nodes.probe_node_profile", return_value={
+                "ok": False,
+                "error": "SSH connection timed out",
+            }):
+                ok_off, err_off, node_off, diag_off = ssh_nodes.test_registered_node_ssh(
+                    "node-s3", nodes_path_override=nodes_path, ssh_dir_override=ssh_dir
+                )
+            self.assertFalse(ok_off)
+            self.assertEqual(err_off, "SSH connection timed out")
+            self.assertEqual(node_off["status"], "offline")
+            self.assertFalse(diag_off["ok"])
+            self.assertEqual(diag_off["error"], "SSH connection timed out")
+
+            # Primary node returns local host diagnostics cleanly without touching nodes store
+            with patch("core.ssh_nodes.get_primary_node_record", return_value={
+                "id": "primary",
+                "label": "Primary",
+                "host": "198.51.100.1",
+                "port": 22,
+                "username": "root",
+                "is_primary": True,
+                "status": "online",
+                "profile": {"has_root": True},
+            }):
+                ok_pri, _, node_pri, diag_pri = ssh_nodes.test_registered_node_ssh("primary")
+            self.assertTrue(ok_pri)
+            self.assertTrue(node_pri["is_primary"])
+            self.assertEqual(diag_pri["auth_mode"], "local")
+            self.assertGreaterEqual(diag_pri["latency_ms"], 0.0)
+
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "tunnels_canvas.js"), "r", encoding="utf-8") as cf:
+            canvas_js = cf.read()
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "tunnels.js"), "r", encoding="utf-8") as tf:
+            tunnels_js = tf.read()
+        self.assertIn('data-act="test-node-ssh"', canvas_js)
+        self.assertIn("n8n-node-ssh-btn", canvas_js)
+        self.assertIn("actionHandlers.onTestNodeSsh?.(nodeId)", canvas_js)
+        self.assertIn("export function testNodeSsh(nodeId)", tunnels_js)
+        self.assertIn("/test-ssh", tunnels_js)
+        self.assertIn("data.node.id", tunnels_js)
 
 
 if __name__ == "__main__":

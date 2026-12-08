@@ -58,12 +58,16 @@ function setNodeVisualState(nodeId, stateCls, active) {
     });
 }
 
+/** Toggles busy/spinner state for a node's canvas card SSH button and inspector action buttons. */
 function setNodeActionButtonBusy(nodeId, actName, busy, busyLabel) {
     if (!nodeId) return;
     const escaped = CSS.escape(String(nodeId));
+    document.querySelectorAll(`.n8n-node-server[data-entity-id="${escaped}"] .n8n-node-ssh-btn`).forEach(btn => {
+        btn.disabled = Boolean(busy);
+    });
     const inspBar = document.getElementById("n8nInspectorBar");
     if (inspBar) {
-        const dataAct = actName === "delete" ? "delete-node" : "refresh-node";
+        const dataAct = actName === "delete" ? "delete-node" : (actName === "test-ssh" ? "test-node-ssh" : "refresh-node");
         inspBar.querySelectorAll(`button[data-node-id="${escaped}"]`).forEach(btn => {
             if (busy && btn.getAttribute("data-act") === dataAct) {
                 setButtonBusy(btn, true, busyLabel);
@@ -693,40 +697,79 @@ async function handleSaveNodeForm(e) {
     }
 }
 
-/** Re-probes a server node's SSH/hardware status and updates UI errors cleanly without looping rescans on failure. */
-export async function refreshNodeItem(nodeId) {
+/** Shared helper for live SSH probe (`test-ssh`) and full node refresh (`refresh`). */
+async function _probeExistingNode(nodeId, mode = "refresh") {
     if (!nodeId || pendingNodeOps.has(nodeId)) return;
+    const isSshTest = mode === "test-ssh";
     pendingNodeOps.add(nodeId);
     setNodeVisualState(nodeId, "is-busy", true);
-    setNodeActionButtonBusy(nodeId, "refresh", true, t("nodes.btn_testing", {}, "Testing..."));
-    showToast(t("nodes.refreshing", {}, "Checking SSH & hardware specs..."), "info");
+    setNodeActionButtonBusy(
+        nodeId,
+        isSshTest ? "test-ssh" : "refresh",
+        true,
+        isSshTest ? t("nodes.test_ssh_testing", {}, "Testing SSH...") : t("nodes.btn_testing", {}, "Testing...")
+    );
+    showToast(
+        isSshTest ? t("nodes.test_ssh_testing", {}, "Testing SSH...") : t("nodes.refreshing", {}, "Checking SSH & hardware specs..."),
+        "info"
+    );
     try {
-        const res = await fetch(`${API_BASE}/nodes/${encodeURIComponent(nodeId)}/refresh`, { method: "POST" });
+        const endpoint = isSshTest
+            ? `${API_BASE}/nodes/${encodeURIComponent(nodeId)}/test-ssh`
+            : `${API_BASE}/nodes/${encodeURIComponent(nodeId)}/refresh`;
+        const res = await fetch(endpoint, { method: "POST" });
         const data = await parseJsonSafe(res);
-        if (data.node && typeof data.node === "object") {
+        // Guard against empty placeholder objects (e.g., `{}` on HTTP 404) overwriting valid cached node metadata.
+        if (data.node && typeof data.node === "object" && data.node.id) {
             const idx = cachedNodes.findIndex(n => n.id === nodeId);
-            if (idx >= 0) cachedNodes[idx] = data.node;
+            const mergedNode = data.ssh_test ? { ...data.node, _last_ssh_test: data.ssh_test } : data.node;
+            if (idx >= 0) cachedNodes[idx] = mergedNode;
         }
+        const label = data.node?.label || getNodeById(nodeId)?.label || nodeId;
         if (!res.ok || !data.ok) {
             const errMsg = data.error || data.node?.last_error || "Node unreachable";
             cachedNodeErrors[nodeId] = errMsg;
-            showToast(errMsg, "warning");
+            showToast(
+                isSshTest ? t("nodes.test_ssh_fail", { name: label, error: errMsg }, `SSH Failed (${label}): ${errMsg}`) : errMsg,
+                "warning"
+            );
             renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
             return;
         }
         delete cachedNodeErrors[nodeId];
+        if (isSshTest) {
+            const diag = data.ssh_test || {};
+            const viaLabel = diag.via_proxy ? t("nodes.path_socks5", {}, "SOCKS5") : t("nodes.path_direct", {}, "Direct");
+            const msVal = Math.round(Number(diag.latency_ms) || 0);
+            showToast(
+                t("nodes.test_ssh_ok", { name: label, ms: msVal, via: viaLabel }, `SSH OK (${label}): ${msVal} ms · ${viaLabel}`),
+                "success"
+            );
+            renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
+            return;
+        }
         showToast(t("nodes.refreshed", {}, "Node status updated"), "success");
         await loadTunnelsWorkspace(false, { force: true });
     } catch (e) {
-        const errMsg = _formatNodeNetworkError(e, "Node refresh failed");
+        const errMsg = _formatNodeNetworkError(e, isSshTest ? "SSH test failed" : "Node refresh failed");
         cachedNodeErrors[nodeId] = errMsg;
         showToast(errMsg, "error");
         renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
     } finally {
         pendingNodeOps.delete(nodeId);
         setNodeVisualState(nodeId, "is-busy", false);
-        setNodeActionButtonBusy(nodeId, "refresh", false);
+        setNodeActionButtonBusy(nodeId, isSshTest ? "test-ssh" : "refresh", false);
     }
+}
+
+/** Re-probes a server node's SSH/hardware status and updates UI errors cleanly without looping rescans on failure. */
+export function refreshNodeItem(nodeId) {
+    return _probeExistingNode(nodeId, "refresh");
+}
+
+/** Runs an instant live SSH connectivity & RTT test against a saved server node. */
+export function testNodeSsh(nodeId) {
+    return _probeExistingNode(nodeId, "test-ssh");
 }
 
 export async function deleteNodeItem(nodeId) {
@@ -1982,7 +2025,9 @@ export function initTunnelsSection() {
         onAddNode: opts => openAddNodeModal(opts),
         onCreateTunnel: opts => openCreateTunnelModal(opts),
         onEditNode: nodeId => openEditNodeModal(nodeId),
+        onTestNodeSsh: nodeId => testNodeSsh(nodeId),
         onRefreshNode: nodeId => refreshNodeItem(nodeId),
+        onNodeOokla: nodeId => openTunnelSpeedTestModal({ tunnels: cachedTunnels, nodes: cachedNodes, tab: "ookla", nodeId }),
         onDeleteNode: nodeId => deleteNodeItem(nodeId),
         onTestTunnel: idx => runTunnelTest(idx),
         onSpeedTestTunnel: idx => openTunnelSpeedTestModal({ tunnels: cachedTunnels, nodes: cachedNodes, idx }),

@@ -1152,7 +1152,15 @@
 [dir="rtl"] .tun-speed-val,
 [dir="rtl"] .tun-speed-meta,
 [dir="rtl"] .tun-speed-rtt,
-[dir="rtl"] .tun-speed-verdict-path {
+[dir="rtl"] .tun-speed-verdict-path,
+[dir="rtl"] .ookla-gauge-val,
+[dir="rtl"] .ookla-isp-meta,
+[dir="rtl"] .ookla-metrics-row {
     direction: ltr !important;
     unicode-bidi: embed !important;
+}
+
+[dir="rtl"] .ookla-server-card,
+[dir="rtl"] .ookla-options-hint {
+    text-align: right !important;
 }

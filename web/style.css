@@ -11483,6 +11483,30 @@ input:-webkit-autofill:active {
     font-weight: 650;
 }
 
+.n8n-insp-pill.is-ok {
+    background: color-mix(in srgb, var(--good) 12%, var(--raise-2));
+    border-color: color-mix(in srgb, var(--good) 40%, var(--line));
+    color: var(--good);
+    font-weight: 650;
+}
+
+.n8n-insp-pill.is-err {
+    background: color-mix(in srgb, var(--bad) 12%, var(--raise-2));
+    border-color: color-mix(in srgb, var(--bad) 40%, var(--line));
+    color: var(--bad);
+    font-weight: 650;
+}
+
+.n8n-node-ssh-btn.is-ssh-ok {
+    border-color: color-mix(in srgb, var(--good) 45%, var(--line));
+    color: var(--good);
+}
+
+.n8n-node-ssh-btn.is-ssh-fail {
+    border-color: color-mix(in srgb, var(--bad) 45%, var(--line));
+    color: var(--bad);
+}
+
 .n8n-insp-actions {
     display: flex;
     align-items: center;
@@ -16807,6 +16831,296 @@ input#formCategory::-webkit-list-button {
     }
 }
 
+/* Segmented Scope Tabs & Official Ookla Server Speedtest Cards */
+.spd-mode-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    padding: 5px;
+    border-radius: 12px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    margin-bottom: 10px;
+}
+
+.spd-mode-tab {
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+    text-align: center;
+    transition: background var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+
+.spd-mode-tab:hover {
+    color: var(--text-primary);
+}
+
+.spd-mode-tab.is-active {
+    background: var(--accent-wash);
+    border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+    color: var(--accent-text);
+}
+
+.ookla-options-box {
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    margin-bottom: 4px;
+}
+
+.ookla-options-hint {
+    font-size: 0.76rem;
+    line-height: 1.5;
+    color: var(--text-secondary);
+}
+
+.ookla-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+
+.ookla-section-title-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.ookla-brand-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #35e0b0, #5b8cff);
+    box-shadow: 0 0 10px rgba(53, 224, 176, 0.55);
+}
+
+.ookla-section-title {
+    margin: 0;
+    font-size: 0.86rem;
+    font-weight: 750;
+    color: var(--text-primary);
+}
+
+.ookla-cards-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.ookla-cards-grid.is-single {
+    grid-template-columns: 1fr;
+}
+
+.ookla-server-card {
+    padding: 14px;
+    border-radius: 14px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+}
+
+.ookla-server-card.is-ok {
+    border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+}
+
+.ookla-server-card.is-fail {
+    border-color: rgba(255, 107, 87, 0.45);
+    background: rgba(255, 107, 87, 0.06);
+}
+
+.ookla-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.ookla-head-info {
+    min-width: 0;
+    flex: 1;
+}
+
+.ookla-head-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.ookla-role-pill {
+    font-size: 0.66rem;
+    font-weight: 800;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--accent-wash);
+    border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+    color: var(--accent-text);
+    white-space: nowrap;
+}
+
+.ookla-srv-title {
+    font-size: 0.88rem;
+    font-weight: 750;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ookla-isp-meta {
+    margin-top: 3px;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ookla-gauges {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+}
+
+.ookla-gauge-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.ookla-gauge-label {
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+}
+
+.ookla-gauge-val {
+    font-size: 1.15rem;
+    font-weight: 800;
+    color: var(--text-primary);
+}
+
+.ookla-gauge-val small {
+    font-size: 0.70rem;
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+.ookla-bar-track {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--raise);
+    border: 1px solid var(--line);
+    overflow: hidden;
+}
+
+.ookla-bar-fill {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ookla-bar-fill.is-dl {
+    background: linear-gradient(90deg, #35e0b0, #5b8cff);
+}
+
+.ookla-bar-fill.is-ul {
+    background: linear-gradient(90deg, #8b74ff, #5b8cff);
+}
+
+.ookla-metrics-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.ookla-metric-chip {
+    font-size: 0.72rem;
+    padding: 4px 8px;
+    border-radius: 8px;
+    background: var(--raise);
+    border: 1px solid var(--line);
+    color: var(--text-secondary);
+}
+
+.ookla-metric-chip strong {
+    color: var(--text-primary);
+    font-weight: 700;
+    margin-inline-end: 3px;
+}
+
+.ookla-card-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+}
+
+.ookla-test-srv {
+    font-size: 0.71rem;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 190px;
+}
+
+.ookla-link-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.ookla-link-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--accent-wash);
+    border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+    color: var(--accent-text);
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-decoration: none;
+    transition: background var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+
+.ookla-link-pill:hover {
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    transform: translateY(-1px);
+}
+
+.ookla-err-msg {
+    font-size: 0.78rem;
+    color: var(--bad, #ff6b57);
+    line-height: 1.5;
+}
+
+@media (max-width: 640px) {
+    .spd-mode-tabs,
+    .ookla-cards-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
 /* ==========================================================================
    XForwarder - Persian (Farsi) & RTL Layout Styles
    Typography (Vazirmatn), BiDi Text Handling, & Directional Overrides
@@ -17961,7 +18275,15 @@ input#formCategory::-webkit-list-button {
 [dir="rtl"] .tun-speed-val,
 [dir="rtl"] .tun-speed-meta,
 [dir="rtl"] .tun-speed-rtt,
-[dir="rtl"] .tun-speed-verdict-path {
+[dir="rtl"] .tun-speed-verdict-path,
+[dir="rtl"] .ookla-gauge-val,
+[dir="rtl"] .ookla-isp-meta,
+[dir="rtl"] .ookla-metrics-row {
     direction: ltr !important;
     unicode-bidi: embed !important;
+}
+
+[dir="rtl"] .ookla-server-card,
+[dir="rtl"] .ookla-options-hint {
+    text-align: right !important;
 }

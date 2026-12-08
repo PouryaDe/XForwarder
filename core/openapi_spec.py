@@ -661,6 +661,9 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
             "/api/nodes/{id}/refresh": {
                 "post": {"tags": ["Nodes"], "summary": "Re-probe SSH reachability and hardware/kernel capabilities (admin scope)", "responses": {"200": {"description": "Node refreshed"}}},
             },
+            "/api/nodes/{id}/test-ssh": {
+                "post": {"tags": ["Nodes"], "summary": "Test live SSH connectivity, RTT latency, Direct/SOCKS5 path, and root access for a saved node (admin scope)", "responses": {"200": {"description": "SSH diagnostic test result"}}},
+            },
             "/api/tunnels": {
                 "get": {"tags": ["Tunnels"], "summary": "Discover and pair managed & pre-existing tunnels across all nodes (read scope)", "responses": {"200": {"description": "Discovered tunnels & node status"}}},
                 "post": {"tags": ["Tunnels"], "summary": "Queue asynchronous two-node tunnel deployment with automatic rollback (write scope)", "responses": {"202": {"description": "Deployment job started"}}},
@@ -679,6 +682,9 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
             },
             "/api/tunnels/speedtest": {
                 "post": {"tags": ["Tunnels"], "summary": "Queue asynchronous bidirectional TCP & UDP throughput, jitter, and packet-loss benchmark between two servers (write scope)", "responses": {"202": {"description": "Speed test job started"}}},
+            },
+            "/api/tunnels/ookla": {
+                "post": {"tags": ["Tunnels"], "summary": "Queue official Ookla Speedtest CLI benchmark on 1 or 2 server nodes (Download, Upload, Ping, Jitter & result URL) (write scope)", "responses": {"202": {"description": "Ookla speed test job started"}}},
             },
             "/api/tunnels/xhttp-link": {
                 "post": {"tags": ["Tunnels"], "summary": "Build VLESS/XHTTP split-upload URI and Xray JSON client profile (read scope)", "responses": {"200": {"description": "Generated client URI and JSON profile"}}},

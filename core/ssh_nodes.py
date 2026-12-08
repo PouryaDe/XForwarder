@@ -1096,6 +1096,46 @@ def refresh_node_status(
     return bool(res.get("ok")), res.get("error", ""), sanitize_node_for_api(node)
 
 
+def test_registered_node_ssh(
+    node_id: str,
+    *,
+    nodes_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+    runner: Optional[Callable] = None,
+) -> Tuple[bool, str, Dict[str, Any], Dict[str, Any]]:
+    """Tests live SSH connectivity & root capability for a saved node, returning diagnostic telemetry."""
+    t0 = time.perf_counter()
+    ok, err, node_obj = refresh_node_status(
+        node_id,
+        nodes_path_override=nodes_path_override,
+        ssh_dir_override=ssh_dir_override,
+        runner=runner,
+    )
+    latency_ms = round(max(0.0, (time.perf_counter() - t0) * 1000.0), 1)
+    prof = node_obj.get("profile") if isinstance(node_obj.get("profile"), dict) else {}
+    auth_mode = (
+        "local"
+        if node_obj.get("is_primary")
+        else ("enrolled_key" if node_obj.get("key_enrolled") else str(node_obj.get("auth_mode") or "password"))
+    )
+    ssh_test = {
+        "ok": bool(ok),
+        "node_id": str(node_id),
+        "label": str(node_obj.get("label") or node_id),
+        "host": str(node_obj.get("host") or ""),
+        "port": int(node_obj.get("port") or 22),
+        "username": str(node_obj.get("username") or "root"),
+        "is_primary": bool(node_obj.get("is_primary", False)),
+        "status": str(node_obj.get("status") or ("online" if ok else "offline")),
+        "latency_ms": latency_ms,
+        "via_proxy": bool(node_obj.get("last_via_proxy", False)),
+        "auth_mode": auth_mode,
+        "has_root": bool(prof.get("has_root", False)),
+        "error": str(err or node_obj.get("last_error") or ""),
+    }
+    return bool(ok), str(err or ""), node_obj, ssh_test
+
+
 def delete_node_record(
     node_id: str,
     *,

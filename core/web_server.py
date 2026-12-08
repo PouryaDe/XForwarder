@@ -172,6 +172,7 @@ try:
         connect_and_enroll_node,
         update_node_record,
         refresh_node_status,
+        test_registered_node_ssh,
         delete_node_record,
     )
     from core.tunnel_manager import (
@@ -189,6 +190,7 @@ try:
         build_xhttp_split_client_profile,
     )
     from core.tunnel_speedtest import start_tunnel_speedtest_job
+    from core.ookla_speedtest import start_ookla_speedtest_job
 except ImportError:
     from ssh_nodes import (
         list_all_nodes,
@@ -196,6 +198,7 @@ except ImportError:
         connect_and_enroll_node,
         update_node_record,
         refresh_node_status,
+        test_registered_node_ssh,
         delete_node_record,
     )
     from tunnel_manager import (
@@ -213,6 +216,7 @@ except ImportError:
         build_xhttp_split_client_profile,
     )
     from tunnel_speedtest import start_tunnel_speedtest_job
+    from ookla_speedtest import start_ookla_speedtest_job
 
 WEB_DIR = os.path.join(BASE_DIR, "web")
 _STATIC_CACHE: Dict[str, dict] = {}
@@ -2560,20 +2564,21 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "error": err_add, **res_add}, 400)
             return
 
-        elif subpath.startswith("/api/nodes/") and subpath.endswith("/refresh"):
+        elif subpath.startswith("/api/nodes/") and (subpath.endswith("/refresh") or subpath.endswith("/test-ssh")):
             if not _require_scope(self, "admin"):
                 return
-            node_id = unquote(subpath[len("/api/nodes/"):-len("/refresh")]).strip().strip("/")
+            suffix = "/test-ssh" if subpath.endswith("/test-ssh") else "/refresh"
+            node_id = unquote(subpath[len("/api/nodes/"):-len(suffix)]).strip().strip("/")
             if not node_id or "/" in node_id:
                 self.send_json({"ok": False, "error": "Node ID required"}, 400)
                 return
-            ok_ref, err_ref, node_obj = refresh_node_status(node_id)
+            ok_ref, err_ref, node_obj, ssh_diag = test_registered_node_ssh(node_id)
             if ok_ref:
                 invalidate_tunnel_discovery_cache()
-                self.send_json({"ok": True, "node": node_obj})
+                self.send_json({"ok": True, "node": node_obj, "ssh_test": ssh_diag})
             else:
                 status_code = 404 if err_ref == "Node not found" else 200
-                self.send_json({"ok": False, "error": err_ref, "node": node_obj}, status_code)
+                self.send_json({"ok": False, "error": err_ref, "node": node_obj, "ssh_test": ssh_diag}, status_code)
             return
 
         elif subpath == "/api/tunnels/recommend":
@@ -2662,6 +2667,16 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
             if not _require_scope(self, "write"):
                 return
             ok_job, err_job, job_res = start_tunnel_speedtest_job(body)
+            if ok_job:
+                self.send_json({"ok": True, **job_res}, 202)
+            else:
+                self.send_json({"ok": False, "error": err_job}, 400)
+            return
+
+        elif subpath == "/api/tunnels/ookla":
+            if not _require_scope(self, "write"):
+                return
+            ok_job, err_job, job_res = start_ookla_speedtest_job(body)
             if ok_job:
                 self.send_json({"ok": True, **job_res}, 202)
             else:

@@ -1,15 +1,13 @@
 {
-  "last_updated": "2026-12-08T06:10:00+03:30",
-  "active_task": "Tunnel Bidirectional TCP/UDP Speed Test & Canvas-Only Fast Workspace (v1.26.0)",
+  "last_updated": "2026-12-08T06:40:00+03:30",
+  "active_task": "1-Click Live SSH Connectivity Test for Server Nodes (v1.27.0)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Implemented zero-dependency Python 3 stdlib bidirectional TCP/UDP speed test orchestrator in core/tunnel_speedtest.py with Through-Tunnel & Direct-WAN modes, RFC-3550 jitter, MTU-safe UDP payloads, quality grading, and guaranteed cleanup",
-    "Added POST /api/tunnels/speedtest (write scope) in core/web_server.py and OpenAPI docs in core/openapi_spec.py",
-    "Built modular Speed Test modal UI in web/js/modules/tunnel_speedtest.js, web/index.html, web/css/modals.css, web/css/rtl.css, and EN/FA translations in web/js/modules/i18n.js",
-    "Removed Tunnels Cards View (#tunnelsCardsPane, view switcher, grid renderers) and optimized Tunnels load speed via ?fast=1 bootstrap, single-flight SSH sync, boot pre-warm, and smoother GPU-composited loading indicators",
-    "Synchronized SemVer v1.26.0 across core/service_manager.py, xforwarder.sh, web/index.html, README.md, and tests"
+    "Implemented core/ookla_speedtest.py with official Ookla CLI detection, auto-install + peer SSH relay fallback, parallel execution, strict speedtest.net URL XSS validation, and POST /api/tunnels/ookla",
+    "Built polished user-friendly Ookla server comparison cards (Download/Upload progress bars, Ping, Jitter, Loss, ISP, clickable Result Link + Copy Link) in web/js/modules/ookla_speedtest.js and unified 3-tab modal in web/js/modules/tunnel_speedtest.js",
+    "Added 1-click live SSH connectivity & RTT test (test_registered_node_ssh + POST /api/nodes/{id}/test-ssh + Canvas card button + Inspector button/pill + EN/FA i18n + unit/API tests)"
   ],
   "next_steps": [],
-  "notes": "Audited for logic/structural/security edge cases, verified via python .agents/scripts/verify-all.py and graphify update ."
+  "notes": "Verified via python .agents/scripts/verify-all.py and graphify update ."
 }

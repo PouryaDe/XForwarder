@@ -1,16 +1,19 @@
 // ============================================================================
-// XForwarder Web UI - Tunnel TCP & UDP Speed Test Modal (Native ES Module)
+// XForwarder Web UI - Unified Tunnel & Server Speed Test Modal (Native ES Module)
 // ============================================================================
 
 import { API_BASE } from "./api.js";
 import { showToast, escapeHtml, copyJsonToClipboard, formatBytes } from "./utils.js";
 import { t, onLanguageChanged } from "./i18n.js";
+import { runOoklaSpeedtestJob, renderOoklaResults } from "./ookla_speedtest.js";
 
 let stateTunnels = [];
 let stateNodes = [];
 let activeJobTimer = null;
 let activePollToken = "";
+let activeSuiteTab = "path"; // "path" | "ookla" | "both"
 let lastSpeedTestResult = null;
+let lastOoklaResult = null;
 let initialized = false;
 
 function isTransientPollError(err, res = null, data = null) {
@@ -49,6 +52,22 @@ function hasValidL3TunnelIps(tun) {
     return Boolean(irIp && khIp);
 }
 
+function setSuiteTab(nextTab) {
+    activeSuiteTab = ["path", "ookla", "both"].includes(nextTab) ? nextTab : "path";
+    document.querySelectorAll("[data-spd-tab]").forEach(btn => {
+        const isAct = btn.getAttribute("data-spd-tab") === activeSuiteTab;
+        btn.classList.toggle("is-active", isAct);
+        btn.setAttribute("aria-selected", isAct ? "true" : "false");
+    });
+
+    const pathWrap = document.getElementById("spdPathOptionsWrap");
+    const ooklaWrap = document.getElementById("spdOoklaOptionsWrap");
+    if (pathWrap) pathWrap.style.display = activeSuiteTab === "ookla" ? "none" : "block";
+    if (ooklaWrap) ooklaWrap.style.display = activeSuiteTab === "path" ? "none" : "block";
+
+    syncSpeedTestControls();
+}
+
 function syncSpeedTestControls() {
     const picked = getSelectedTunnel();
     const customRow = document.getElementById("spdCustomNodesRow");
@@ -57,23 +76,48 @@ function syncSpeedTestControls() {
     const modeTunRadio = document.getElementById("spdModeTunnel");
     const modeWanRadio = document.getElementById("spdModeWan");
     const runBtn = document.getElementById("btnRunSpeedTest");
+    const dstSel = document.getElementById("spdTargetNode");
 
     if (errBox) errBox.style.display = "none";
+
+    // Allow single-server testing in Ookla-only tab by exposing an optional "None" target option
+    if (dstSel) {
+        const noneOpt = dstSel.querySelector('option[value=""]');
+        if (activeSuiteTab === "ookla") {
+            if (!noneOpt) {
+                const opt = document.createElement("option");
+                opt.value = "";
+                opt.textContent = t("tunnels.ookla_single_none", {}, "— Single Server Only —");
+                dstSel.insertBefore(opt, dstSel.firstChild);
+            }
+        } else if (noneOpt) {
+            if (dstSel.value === "") {
+                const srcVal = document.getElementById("spdSourceNode")?.value || "";
+                const alt = stateNodes.find(n => n.id !== srcVal) || stateNodes[0];
+                if (alt) dstSel.value = alt.id;
+            }
+            noneOpt.remove();
+        }
+    }
 
     if (!picked) {
         if (customRow) customRow.style.display = "grid";
         if (modeTunRadio) modeTunRadio.disabled = true;
         if (modeWanRadio) modeWanRadio.checked = true;
         if (routeHint) {
-            routeHint.textContent = t("tunnels.speed_custom_hint", {}, "Benchmarks direct WAN throughput, RTT, and UDP loss between any two registered SSH servers.");
+            routeHint.textContent = activeSuiteTab === "ookla"
+                ? t("tunnels.ookla_custom_hint", {}, "Tests real internet Download, Upload, Ping, Jitter & result URL via official Ookla CLI.")
+                : t("tunnels.speed_custom_hint", {}, "Benchmarks direct WAN throughput, RTT, and UDP loss between any two registered SSH servers.");
         }
-        if (runBtn) runBtn.disabled = stateNodes.length < 2;
+        const minNodes = activeSuiteTab === "ookla" ? 1 : 2;
+        if (runBtn) runBtn.disabled = stateNodes.length < minNodes;
         return;
     }
 
     if (customRow) customRow.style.display = "none";
     const { tun } = picked;
     const bothRegistered = Boolean(tun.iran?.node_id && tun.kharej?.node_id);
+    const anyRegistered = Boolean(tun.iran?.node_id || tun.kharej?.node_id);
     const canTunnel = bothRegistered && hasValidL3TunnelIps(tun);
 
     if (modeTunRadio) {
@@ -82,7 +126,11 @@ function syncSpeedTestControls() {
     }
 
     if (routeHint) {
-        if (!bothRegistered) {
+        if (activeSuiteTab === "ookla" && anyRegistered) {
+            const irLabel = tun.iran?.node_id ? getNodeLabel(tun.iran.node_id) : "--";
+            const khLabel = tun.kharej?.node_id ? getNodeLabel(tun.kharej.node_id) : "--";
+            routeHint.textContent = `${irLabel} & ${khLabel} · Ookla Speedtest`;
+        } else if (!bothRegistered) {
             routeHint.textContent = t("tunnels.speed_need_both_nodes", {}, "Both endpoints must be registered via SSH before running a remote speed test.");
         } else if (tun.protocol === "xhttp_split") {
             routeHint.textContent = t("tunnels.speed_xhttp_wan_note", {}, "XHTTP-Split is an L7 HTTP/2 tunnel without an L3 interface — running Direct WAN benchmark between both servers.");
@@ -94,20 +142,20 @@ function syncSpeedTestControls() {
             routeHint.textContent = `${irLabel} (${irIp || tun.iran.local_real || "--"}) ↔ ${khLabel} (${khIp || tun.kharej.local_real || "--"})`;
         }
     }
-    if (runBtn) runBtn.disabled = !bothRegistered;
+    if (runBtn) runBtn.disabled = activeSuiteTab === "ookla" ? !anyRegistered : !bothRegistered;
 }
 
-function populateSelectors(preferredIdx = -1) {
+function populateSelectors({ idx = -1, nodeId = "" } = {}) {
     const targetSel = document.getElementById("spdTargetSelect");
     const srcSel = document.getElementById("spdSourceNode");
     const dstSel = document.getElementById("spdTargetNode");
     if (!targetSel || !srcSel || !dstSel) return;
 
-    const tunOpts = stateTunnels.map((tun, idx) => {
+    const tunOpts = stateTunnels.map((tun, i) => {
         const bothReg = Boolean(tun.iran?.node_id && tun.kharej?.node_id);
         const protoTag = tun.protocol_name || tun.protocol || "Tunnel";
         const suffix = bothReg ? "" : ` (${t("tunnels.unreg_badge", {}, "Unregistered")})`;
-        return `<option value="${idx}">${escapeHtml(`${tun.label || `#${idx + 1}`} · ${protoTag}${suffix}`)}</option>`;
+        return `<option value="${i}">${escapeHtml(`${tun.label || `#${i + 1}`} · ${protoTag}${suffix}`)}</option>`;
     });
     tunOpts.push(`<option value="__custom__">${escapeHtml(t("tunnels.speed_custom_pair", {}, "Custom Server Pair (Direct WAN)"))}</option>`);
     targetSel.innerHTML = tunOpts.join("");
@@ -122,8 +170,10 @@ function populateSelectors(preferredIdx = -1) {
     if (alt) dstSel.value = alt.id;
 
     let initialVal = "__custom__";
-    if (preferredIdx >= 0 && stateTunnels[preferredIdx]) {
-        initialVal = String(preferredIdx);
+    if (nodeId) {
+        srcSel.value = nodeId;
+    } else if (idx >= 0 && stateTunnels[idx]) {
+        initialVal = String(idx);
     } else {
         const firstReadyIdx = stateTunnels.findIndex(tun => tun.iran?.node_id && tun.kharej?.node_id);
         if (firstReadyIdx >= 0) initialVal = String(firstReadyIdx);
@@ -140,6 +190,9 @@ function populateSelectors(preferredIdx = -1) {
     }
 
     syncSpeedTestControls();
+    if (nodeId && activeSuiteTab === "ookla" && dstSel) {
+        dstSel.value = "";
+    }
 }
 
 function getGradeLabel(grade) {
@@ -251,75 +304,71 @@ function renderSpeedTestResults(res) {
     });
 }
 
-async function pollSpeedTestJob(jobId, pollToken, retryCount = 0) {
-    const maxRetries = 12;
-    if (!document.documentElement.classList.contains("pre-auth")) return;
-    const modal = document.getElementById("tunnelSpeedTestModal");
-    if (!modal || !modal.classList.contains("show") || activePollToken !== pollToken) return;
+function pollPathJobAsync(jobId, pollToken) {
+    return new Promise((resolve, reject) => {
+        const stepEl = document.getElementById("spdJobStep");
+        const logEl = document.getElementById("spdJobLogs");
+        const modal = document.getElementById("tunnelSpeedTestModal");
 
-    const stepEl = document.getElementById("spdJobStep");
-    const logEl = document.getElementById("spdJobLogs");
-    const runBtn = document.getElementById("btnRunSpeedTest");
-
-    try {
-        const res = await fetch(`${API_BASE}/tunnels/jobs/${encodeURIComponent(jobId)}`);
-        if (res.status === 401 || !document.documentElement.classList.contains("pre-auth")) return;
-        if (!modal.classList.contains("show") || activePollToken !== pollToken) return;
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.ok || !data.job) {
-            const err = new Error(data.error || `Job lookup failed (HTTP ${res.status})`);
-            err.retryable = isTransientPollError(err, res, data);
-            throw err;
-        }
-        const job = data.job;
-        if (logEl) {
-            logEl.innerHTML = (job.logs || []).map(l => `<div>&rsaquo; ${escapeHtml(l.msg)}</div>`).join("");
-            logEl.scrollTop = logEl.scrollHeight;
-        }
-
-        if (job.status === "running") {
-            if (stepEl) {
-                stepEl.className = "wiz-job-status is-run";
-                stepEl.innerHTML = `<span class="btn-spinner wiz-step-spinner"></span><span>${escapeHtml(`${t("tunnels.speed_running", {}, "Running benchmark")}: ${job.step}`)}</span>`;
+        const tick = async (retryCount = 0) => {
+            if (!document.documentElement.classList.contains("pre-auth")) return resolve({ authExpired: true });
+            if (!modal || !modal.classList.contains("show") || activePollToken !== pollToken) return resolve({ cancelled: true });
+            try {
+                const res = await fetch(`${API_BASE}/tunnels/jobs/${encodeURIComponent(jobId)}`);
+                if (res.status === 401 || !document.documentElement.classList.contains("pre-auth")) return resolve({ authExpired: true });
+                if (!modal.classList.contains("show") || activePollToken !== pollToken) return resolve({ cancelled: true });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.ok || !data.job) {
+                    const err = new Error(data.error || `Job lookup failed (HTTP ${res.status})`);
+                    err.retryable = isTransientPollError(err, res, data);
+                    throw err;
+                }
+                const job = data.job;
+                if (logEl) {
+                    logEl.innerHTML = (job.logs || []).map(l => `<div>&rsaquo; ${escapeHtml(l.msg)}</div>`).join("");
+                    logEl.scrollTop = logEl.scrollHeight;
+                }
+                if (job.status === "running") {
+                    if (stepEl) {
+                        stepEl.className = "wiz-job-status is-run";
+                        stepEl.innerHTML = `<span class="btn-spinner wiz-step-spinner"></span><span>${escapeHtml(`${t("tunnels.speed_running", {}, "Running benchmark")}: ${job.step}`)}</span>`;
+                    }
+                    activeJobTimer = setTimeout(() => tick(0), 750);
+                    return;
+                }
+                if (job.status === "succeeded" && job.result) {
+                    return resolve({ ok: true, result: job.result });
+                }
+                return reject(new Error(job.error || "Speed test failed"));
+            } catch (err) {
+                if (!document.documentElement.classList.contains("pre-auth")) return resolve({ authExpired: true });
+                if (!modal.classList.contains("show") || activePollToken !== pollToken) return resolve({ cancelled: true });
+                if (isTransientPollError(err) && retryCount < 12) {
+                    activeJobTimer = setTimeout(() => tick(retryCount + 1), Math.min(3000, 900 + retryCount * 250));
+                    return;
+                }
+                return reject(err);
             }
-            activeJobTimer = setTimeout(() => pollSpeedTestJob(jobId, pollToken, 0), 750);
-            return;
-        }
+        };
+        tick(0);
+    });
+}
 
-        activePollToken = "";
-        if (runBtn) {
-            runBtn.disabled = false;
-            runBtn.textContent = t("tunnels.speed_rerun_btn", {}, "Run Again");
-        }
-        if (job.status === "succeeded" && job.result) {
-            if (stepEl) {
-                stepEl.className = "wiz-job-status is-ok";
-                stepEl.innerHTML = `<span>${escapeHtml(t("tunnels.speed_done", {}, "Speed test completed"))}</span>`;
-            }
-            renderSpeedTestResults(job.result);
-        } else {
-            if (stepEl) {
-                stepEl.className = "wiz-job-status is-err";
-                stepEl.innerHTML = `<span>${escapeHtml(`${t("tunnels.speed_failed", {}, "Speed test failed")}: ${job.error || "Unknown error"}`)}</span>`;
-            }
-        }
-    } catch (err) {
-        if (!document.documentElement.classList.contains("pre-auth")) return;
-        if (!modal.classList.contains("show") || activePollToken !== pollToken) return;
-        if (isTransientPollError(err) && retryCount < maxRetries) {
-            activeJobTimer = setTimeout(() => pollSpeedTestJob(jobId, pollToken, retryCount + 1), Math.min(3000, 900 + retryCount * 250));
-            return;
-        }
-        activePollToken = "";
-        if (runBtn) {
-            runBtn.disabled = false;
-            runBtn.textContent = t("tunnels.speed_run_btn", {}, "Start Speed Test");
-        }
-        if (stepEl) {
-            stepEl.className = "wiz-job-status is-err";
-            stepEl.innerHTML = `<span>${escapeHtml(err.message || "Speed test polling failed")}</span>`;
-        }
+function buildOoklaPayload(picked) {
+    const rawSrv = String(document.getElementById("spdOoklaServerId")?.value || "").trim();
+    const serverId = rawSrv ? (parseInt(rawSrv, 10) || 0) : 0;
+    if (picked) {
+        const { tun } = picked;
+        return {
+            iran: tun.iran,
+            kharej: tun.kharej,
+            server_id: serverId,
+        };
     }
+    const srcId = document.getElementById("spdSourceNode")?.value || "";
+    const dstId = document.getElementById("spdTargetNode")?.value || "";
+    const nodeIds = dstId && dstId !== srcId ? [srcId, dstId] : [srcId];
+    return { node_ids: nodeIds, server_id: serverId };
 }
 
 async function handleSpeedTestSubmit(e) {
@@ -327,6 +376,7 @@ async function handleSpeedTestSubmit(e) {
     const errBox = document.getElementById("spdErrorBox");
     const progPane = document.getElementById("spdProgressPane");
     const resPane = document.getElementById("spdResultsPane");
+    const ooklaPane = document.getElementById("spdOoklaResultsPane");
     const stepEl = document.getElementById("spdJobStep");
     const logEl = document.getElementById("spdJobLogs");
     const runBtn = document.getElementById("btnRunSpeedTest");
@@ -339,55 +389,55 @@ async function handleSpeedTestSubmit(e) {
     };
     if (errBox) errBox.style.display = "none";
 
-    const runTcp = Boolean(document.getElementById("spdRunTcp")?.checked);
-    const runUdp = Boolean(document.getElementById("spdRunUdp")?.checked);
-    if (!runTcp && !runUdp) {
-        showErr(t("tunnels.speed_err_proto", {}, "Select at least one protocol (TCP or UDP)."));
-        return;
-    }
-
-    const mode = document.getElementById("spdModeTunnel")?.checked ? "tunnel" : "wan";
-    const durationSec = parseInt(document.getElementById("spdDuration")?.value || "4", 10) || 4;
-    const tcpStreams = parseInt(document.getElementById("spdTcpStreams")?.value || "4", 10) || 4;
-    const udpMbps = parseInt(document.getElementById("spdUdpMbps")?.value || "50", 10) || 50;
-    const rawPort = String(document.getElementById("spdPort")?.value || "").trim();
-    const port = rawPort ? (parseInt(rawPort, 10) || 0) : 0;
-
-    const payload = {
-        mode,
-        run_tcp: runTcp,
-        run_udp: runUdp,
-        duration_sec: durationSec,
-        tcp_streams: tcpStreams,
-        udp_mbps: udpMbps,
-        port,
-    };
-
     const picked = getSelectedTunnel();
-    if (picked) {
-        const { tun } = picked;
-        payload.protocol = tun.protocol;
-        payload.label = tun.label;
-        payload.mtu = tun.mtu;
-        payload.iran = tun.iran;
-        payload.kharej = tun.kharej;
-    } else {
-        const srcId = document.getElementById("spdSourceNode")?.value || "";
-        const dstId = document.getElementById("spdTargetNode")?.value || "";
-        if (!srcId || !dstId || srcId === dstId) {
-            showErr(t("tunnels.speed_err_nodes", {}, "Choose two different registered servers."));
+    const needPath = activeSuiteTab === "path" || activeSuiteTab === "both";
+    const needOokla = activeSuiteTab === "ookla" || activeSuiteTab === "both";
+
+    let pathPayload = null;
+    if (needPath) {
+        const runTcp = Boolean(document.getElementById("spdRunTcp")?.checked);
+        const runUdp = Boolean(document.getElementById("spdRunUdp")?.checked);
+        if (!runTcp && !runUdp) {
+            showErr(t("tunnels.speed_err_proto", {}, "Select at least one protocol (TCP or UDP)."));
             return;
         }
-        payload.source_node_id = srcId;
-        payload.target_node_id = dstId;
+        const mode = document.getElementById("spdModeTunnel")?.checked ? "tunnel" : "wan";
+        const durationSec = parseInt(document.getElementById("spdDuration")?.value || "4", 10) || 4;
+        const tcpStreams = parseInt(document.getElementById("spdTcpStreams")?.value || "4", 10) || 4;
+        const udpMbps = parseInt(document.getElementById("spdUdpMbps")?.value || "50", 10) || 50;
+        const rawPort = String(document.getElementById("spdPort")?.value || "").trim();
+        const port = rawPort ? (parseInt(rawPort, 10) || 0) : 0;
+
+        pathPayload = { mode, run_tcp: runTcp, run_udp: runUdp, duration_sec: durationSec, tcp_streams: tcpStreams, udp_mbps: udpMbps, port };
+        if (picked) {
+            const { tun } = picked;
+            Object.assign(pathPayload, { protocol: tun.protocol, label: tun.label, mtu: tun.mtu, iran: tun.iran, kharej: tun.kharej });
+        } else {
+            const srcId = document.getElementById("spdSourceNode")?.value || "";
+            const dstId = document.getElementById("spdTargetNode")?.value || "";
+            if (!srcId || !dstId || srcId === dstId) {
+                showErr(t("tunnels.speed_err_nodes", {}, "Choose two different registered servers."));
+                return;
+            }
+            pathPayload.source_node_id = srcId;
+            pathPayload.target_node_id = dstId;
+        }
+    }
+
+    let ooklaPayload = null;
+    if (needOokla) {
+        ooklaPayload = buildOoklaPayload(picked);
+        if (!picked && (!ooklaPayload.node_ids || ooklaPayload.node_ids.length === 0 || !ooklaPayload.node_ids[0])) {
+            showErr(t("tunnels.ookla_err_node", {}, "Select at least one registered server."));
+            return;
+        }
     }
 
     stopActivePoll();
     lastSpeedTestResult = null;
-    if (resPane) {
-        resPane.innerHTML = "";
-        resPane.style.display = "none";
-    }
+    lastOoklaResult = null;
+    if (resPane) { resPane.innerHTML = ""; resPane.style.display = "none"; }
+    if (ooklaPane) { ooklaPane.innerHTML = ""; ooklaPane.style.display = "none"; }
     if (progPane) progPane.style.display = "block";
     if (logEl) logEl.innerHTML = "";
     if (stepEl) {
@@ -399,26 +449,83 @@ async function handleSpeedTestSubmit(e) {
         runBtn.textContent = t("tunnels.speed_running_btn", {}, "Testing...");
     }
 
+    const tok = `spd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    activePollToken = tok;
+    const isCancelled = () => activePollToken !== tok || !document.getElementById("tunnelSpeedTestModal")?.classList.contains("show");
+    const errors = [];
+
     try {
-        const res = await fetch(`${API_BASE}/tunnels/speedtest`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.ok || !data.job_id) {
-            throw new Error(data.error || "Failed to start speed test");
+        // Run Path benchmark before Ookla so WAN saturation does not skew tunnel measurements.
+        if (needPath && !isCancelled()) {
+            try {
+                const res = await fetch(`${API_BASE}/tunnels/speedtest`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(pathPayload),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.ok || !data.job_id) throw new Error(data.error || "Failed to start speed test");
+                const out = await pollPathJobAsync(data.job_id, tok);
+                if (out?.authExpired || out?.cancelled) return;
+                if (out?.result) renderSpeedTestResults(out.result);
+            } catch (err) {
+                errors.push(err.message || "Path speed test failed");
+            }
         }
-        const tok = `spd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        activePollToken = tok;
-        pollSpeedTestJob(data.job_id, tok, 0);
+
+        if (needOokla && !isCancelled()) {
+            try {
+                if (stepEl) {
+                    stepEl.className = "wiz-job-status is-run";
+                    stepEl.innerHTML = `<span class="btn-spinner wiz-step-spinner"></span><span>${escapeHtml(t("tunnels.ookla_running", {}, "Running official Ookla Speedtest on servers..."))}</span>`;
+                }
+                const out = await runOoklaSpeedtestJob(ooklaPayload, {
+                    isCancelled,
+                    onProgress: job => {
+                        if (logEl) {
+                            const extra = (job.logs || []).map(l => `<div>&rsaquo; ${escapeHtml(l.msg)}</div>`).join("");
+                            logEl.innerHTML = extra;
+                            logEl.scrollTop = logEl.scrollHeight;
+                        }
+                    },
+                });
+                if (out?.authExpired || out?.cancelled) return;
+                if (out?.result) {
+                    lastOoklaResult = out.result;
+                    renderOoklaResults(ooklaPane, out.result);
+                }
+            } catch (err) {
+                errors.push(err.message || "Ookla Speedtest failed");
+            }
+        }
+
+        if (isCancelled()) return;
+        if (errors.length > 0 && !lastSpeedTestResult && !lastOoklaResult) {
+            throw new Error(errors.join(" · "));
+        }
+        if (stepEl) {
+            if (errors.length > 0) {
+                stepEl.className = "wiz-job-status is-warn";
+                stepEl.innerHTML = `<span>${escapeHtml(errors.join(" · "))}</span>`;
+            } else {
+                stepEl.className = "wiz-job-status is-ok";
+                stepEl.innerHTML = `<span>${escapeHtml(t("tunnels.speed_done", {}, "Speed test completed"))}</span>`;
+            }
+        }
     } catch (err) {
-        if (progPane) progPane.style.display = "none";
+        if (stepEl) {
+            stepEl.className = "wiz-job-status is-err";
+            stepEl.innerHTML = `<span>${escapeHtml(`${t("tunnels.speed_failed", {}, "Speed test failed")}: ${err.message || "Unknown error"}`)}</span>`;
+        }
+        showErr(err.message || "Speed test failed");
+    } finally {
+        if (activePollToken === tok) activePollToken = "";
         if (runBtn) {
             runBtn.disabled = false;
-            runBtn.textContent = t("tunnels.speed_run_btn", {}, "Start Speed Test");
+            runBtn.textContent = (lastSpeedTestResult || lastOoklaResult)
+                ? t("tunnels.speed_rerun_btn", {}, "Run Again")
+                : t("tunnels.speed_run_btn", {}, "Start Speed Test");
         }
-        showErr(err.message || "Failed to start speed test");
     }
 }
 
@@ -430,43 +537,49 @@ export function initTunnelSpeedTestModal() {
     document.getElementById("btnCancelTunnelSpeedTest")?.addEventListener("click", closeTunnelSpeedTestModal);
     document.getElementById("spdTargetSelect")?.addEventListener("change", syncSpeedTestControls);
     document.getElementById("tunnelSpeedTestForm")?.addEventListener("submit", handleSpeedTestSubmit);
+    document.querySelectorAll("[data-spd-tab]").forEach(btn => {
+        btn.addEventListener("click", () => setSuiteTab(btn.getAttribute("data-spd-tab")));
+    });
 
     if (typeof window !== "undefined") {
         window.addEventListener("xfwd:auth-expired", stopActivePoll);
     }
     onLanguageChanged(() => {
-        if (lastSpeedTestResult && document.getElementById("tunnelSpeedTestModal")?.classList.contains("show")) {
-            renderSpeedTestResults(lastSpeedTestResult);
-        }
+        if (!document.getElementById("tunnelSpeedTestModal")?.classList.contains("show")) return;
+        if (lastSpeedTestResult) renderSpeedTestResults(lastSpeedTestResult);
+        if (lastOoklaResult) renderOoklaResults(document.getElementById("spdOoklaResultsPane"), lastOoklaResult);
         syncSpeedTestControls();
     });
 }
 
-export function openTunnelSpeedTestModal({ tunnels = [], nodes = [], idx = -1 } = {}) {
+export function openTunnelSpeedTestModal({ tunnels = [], nodes = [], idx = -1, tab = "", nodeId = "" } = {}) {
     initTunnelSpeedTestModal();
     stateTunnels = Array.isArray(tunnels) ? tunnels : [];
     stateNodes = Array.isArray(nodes) ? nodes : [];
 
-    if (stateNodes.length < 2) {
+    const initialTab = tab || (nodeId ? "ookla" : "path");
+    const minNodes = initialTab === "ookla" ? 1 : 2;
+    if (stateNodes.length < minNodes) {
         showToast(t("tunnels.speed_need_two_nodes", {}, "At least 2 registered server nodes are required to run a speed test."), "warning");
         return;
     }
 
     stopActivePoll();
     lastSpeedTestResult = null;
+    lastOoklaResult = null;
     const progPane = document.getElementById("spdProgressPane");
     const resPane = document.getElementById("spdResultsPane");
+    const ooklaPane = document.getElementById("spdOoklaResultsPane");
     const errBox = document.getElementById("spdErrorBox");
     const runBtn = document.getElementById("btnRunSpeedTest");
     if (progPane) progPane.style.display = "none";
-    if (resPane) {
-        resPane.innerHTML = "";
-        resPane.style.display = "none";
-    }
+    if (resPane) { resPane.innerHTML = ""; resPane.style.display = "none"; }
+    if (ooklaPane) { ooklaPane.innerHTML = ""; ooklaPane.style.display = "none"; }
     if (errBox) errBox.style.display = "none";
     if (runBtn) runBtn.textContent = t("tunnels.speed_run_btn", {}, "Start Speed Test");
 
-    populateSelectors(idx);
+    setSuiteTab(initialTab);
+    populateSelectors({ idx, nodeId });
     document.getElementById("tunnelSpeedTestModal")?.classList.add("show");
 }
 

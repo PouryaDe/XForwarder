@@ -28,6 +28,7 @@ const UNREG_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" 
 const PLUS_ICON_SM = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
 const PLUS_ICON_MD = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
 const SPECS_ICON_SM = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`;
+const SSH_ICON_SM = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`;
 
 /** Recursively strips sensitive credentials (PSK, shared secrets, private keys) before UI export. */
 function stripSecretFields(value) {
@@ -589,13 +590,18 @@ function ensureValidSelection(layout) {
     }
 }
 
+/** Renders a server card node in the workflow canvas with hardware summary and quick SSH test trigger. */
 function renderServerCanvasNode(node, columnKind, layout, enteringNodeIds = null) {
     const prof = node.profile || {};
     const isOnline = node.status === "online";
     const isSel = selectedItem?.kind === "node" && selectedItem.id === node.id;
     const isEntering = Boolean(enteringNodeIds && enteringNodeIds.has(node.id));
     const ramShort = prof.ram_mb ? (prof.ram_mb >= 1024 ? `${(prof.ram_mb / 1024).toFixed(0)}G` : `${prof.ram_mb}M`) : "--";
-    const hwSummary = `${prof.cpu_cores || "--"} vCPU · ${ramShort} · MTU ${prof.wan_mtu || "--"}`;
+    const sshMeta = node._last_ssh_test
+        ? (node._last_ssh_test.ok ? ` · SSH ${Math.round(Number(node._last_ssh_test.latency_ms) || 0)}ms` : " · SSH Fail")
+        : "";
+    const hwSummary = `${prof.cpu_cores || "--"} vCPU · ${ramShort} · MTU ${prof.wan_mtu || "--"}${sshMeta}`;
+    const sshBtnCls = node._last_ssh_test ? (node._last_ssh_test.ok ? "is-ssh-ok" : "is-ssh-fail") : "";
     const roleTag = node.is_primary
         ? t("nodes.badge_local", {}, "LOCAL HOST")
         : (node.key_enrolled ? t("nodes.badge_key", {}, "SSH Key") : t("nodes.badge_pwd", {}, "Password"));
@@ -613,7 +619,14 @@ function renderServerCanvasNode(node, columnKind, layout, enteringNodeIds = null
         <div class="n8n-node-body">
             <div class="n8n-node-top">
                 <span class="n8n-node-title" title="${escapeHtml(node.label || node.host)}">${escapeHtml(node.label || node.host)}</span>
-                <span class="n8n-node-badge">${escapeHtml(roleTag)}</span>
+                <div class="n8n-node-top-right">
+                    <span class="n8n-node-badge">${escapeHtml(roleTag)}</span>
+                    ${!node.is_primary ? `<button type="button" class="n8n-node-spec-btn n8n-node-ssh-btn ${sshBtnCls}" data-act="test-node-ssh" data-node-id="${escapeHtml(node.id)}"
+                            title="${escapeHtml(t("nodes.test_ssh_hint", {}, "Test live SSH connection & latency"))}"
+                            aria-label="${escapeHtml(t("nodes.test_ssh_btn", {}, "Test SSH"))}">
+                        ${SSH_ICON_SM}
+                    </button>` : ""}
+                </div>
             </div>
             <div class="n8n-node-sub font-mono ltr-mono">${escapeHtml(node.username || "root")}@${escapeHtml(node.host)}:${node.port || 22}</div>
             <div class="n8n-node-meta font-mono ltr-mono">${escapeHtml(hwSummary)}</div>
@@ -777,6 +790,14 @@ function renderInspector(layout) {
         const isInExits = layout.exits.some(n => n.id === node.id);
         const defaultConnectRole = (!isInSources && isInExits) ? "kharej" : (isInSources ? "iran" : (node.is_primary ? "iran" : "kharej"));
 
+        const sshRes = node._last_ssh_test || null;
+        const sshPathLabel = sshRes?.via_proxy ? t("nodes.path_socks5", {}, "SOCKS5") : t("nodes.path_direct", {}, "Direct");
+        const sshPill = sshRes
+            ? (sshRes.ok
+                ? `<span class="n8n-insp-pill is-ok font-mono ltr-mono">SSH OK &middot; ${Math.round(Number(sshRes.latency_ms) || 0)} ms &middot; ${escapeHtml(sshPathLabel)}</span>`
+                : `<span class="n8n-insp-pill is-err font-mono ltr-mono">SSH Down</span>`)
+            : "";
+
         bar.innerHTML = `
         <div class="n8n-insp-info">
             <div class="n8n-insp-head">
@@ -785,6 +806,7 @@ function renderInspector(layout) {
                 <span class="n8n-insp-host font-mono ltr-mono">${escapeHtml(node.username || "root")}@${escapeHtml(node.host)}:${node.port || 22}</span>
             </div>
             <div class="n8n-insp-route">
+                ${sshPill}
                 <span class="n8n-insp-pill font-mono ltr-mono">${escapeHtml(String(prof.cpu_cores || "--"))} vCPU</span>
                 <span class="n8n-insp-pill font-mono ltr-mono">${escapeHtml(ramText)} RAM</span>
                 <span class="n8n-insp-pill font-mono ltr-mono">MTU ${escapeHtml(String(prof.wan_mtu || "--"))}</span>
@@ -798,6 +820,8 @@ function renderInspector(layout) {
         </div>
         <div class="n8n-insp-actions">
             <button type="button" class="btn btn-primary btn-xs" data-act="connect-node" data-node-id="${escapeHtml(node.id)}" data-is-primary="${node.is_primary ? "1" : "0"}" data-default-role="${defaultConnectRole}">${PLUS_ICON_SM}<span>${escapeHtml(t("tunnels.connect_from_btn", {}, "Connect Tunnel"))}</span></button>
+            ${!node.is_primary ? `<button type="button" class="btn btn-secondary btn-xs" data-act="test-node-ssh" data-node-id="${escapeHtml(node.id)}"><span>${escapeHtml(t("nodes.test_ssh_btn", {}, "Test SSH"))}</span></button>` : ""}
+            <button type="button" class="btn btn-secondary btn-xs" data-act="node-ookla" data-node-id="${escapeHtml(node.id)}"><span>${escapeHtml(t("tunnels.ookla_btn", {}, "Ookla Test"))}</span></button>
             <button type="button" class="btn btn-secondary btn-xs" data-act="refresh-node" data-node-id="${escapeHtml(node.id)}"><span>${escapeHtml(t("nodes.refresh", {}, "Refresh"))}</span></button>
             ${!node.is_primary ? `<button type="button" class="btn btn-ghost-subtle btn-xs" data-act="edit-node" data-node-id="${escapeHtml(node.id)}"><span>${escapeHtml(t("nodes.edit", {}, "Edit"))}</span></button>` : ""}
             ${!node.is_primary ? `<button type="button" class="btn btn-danger-soft btn-xs" data-act="delete-node" data-node-id="${escapeHtml(node.id)}"><span>${escapeHtml(t("nodes.remove", {}, "Remove"))}</span></button>` : ""}
@@ -1036,6 +1060,17 @@ export function initTunnelsCanvas(handlers) {
         }
 
         stage.addEventListener("click", e => {
+            const sshBtn = e.target.closest("button[data-act='test-node-ssh']");
+            if (sshBtn) {
+                e.stopPropagation();
+                const nodeId = sshBtn.getAttribute("data-node-id") || "";
+                if (nodeId && (selectedItem?.kind !== "node" || selectedItem?.id !== nodeId)) {
+                    selectedItem = { kind: "node", id: nodeId };
+                    renderTunnelsCanvas(lastState.nodes, lastState.tunnels, lastState.nodeErrors, lastState.protoMeta);
+                }
+                if (nodeId) actionHandlers.onTestNodeSsh?.(nodeId);
+                return;
+            }
             const specBtn = e.target.closest("button[data-act='tunnel-details']");
             if (specBtn) {
                 e.stopPropagation();
@@ -1109,7 +1144,9 @@ export function initTunnelsCanvas(handlers) {
         if (act === "use-rule" && idx >= 0) actionHandlers.onUseTunnelRule?.(idx);
         if (act === "rebuild-tunnel" && idx >= 0) actionHandlers.onRebuildTunnel?.(idx);
         if (act === "tunnel-op" && idx >= 0) actionHandlers.onTunnelAction?.(idx, btn.getAttribute("data-op"));
+        if (act === "test-node-ssh" && nodeId) actionHandlers.onTestNodeSsh?.(nodeId);
         if (act === "refresh-node" && nodeId) actionHandlers.onRefreshNode?.(nodeId);
+        if (act === "node-ookla" && nodeId) actionHandlers.onNodeOokla?.(nodeId);
         if (act === "edit-node" && nodeId) actionHandlers.onEditNode?.(nodeId);
         if (act === "delete-node" && nodeId) actionHandlers.onDeleteNode?.(nodeId);
         if (act === "connect-node" && nodeId) {
