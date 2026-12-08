@@ -4577,10 +4577,53 @@ process.exit(0);
                     self.assertEqual(code3, 201, f"Unexpected status {code3}: {body3}")
                     self.assertTrue(body3.get("ok"))
 
+                    # Stale auto-generated rule ID on a different port (e.g. rule-500 edited to port 1701)
+                    # must auto-disambiguate rather than blocking new rule creation on port 500.
+                    cfg_now = load_config()
+                    cfg_now["rules"].append({
+                        "id": "rule-500",
+                        "port": 1701,
+                        "protocol": "udp",
+                        "name": "Port 1701",
+                        "active_priority": 1,
+                        "destinations": [{"priority": 1, "type": "nftables", "target": "10.87.1.2", "port": 1701, "enabled": True}],
+                    })
+                    with open(cfg_path, "w", encoding="utf-8") as cf:
+                        json.dump(cfg_now, cf)
+
+                    code4, body4 = post_rule("/api/v1/rules", {
+                        "port": 500,
+                        "protocol": "udp",
+                        "name": "Port 500",
+                        "destinations": [{"priority": 1, "type": "nftables", "target": "10.87.1.2", "port": 500}],
+                    })
+                    self.assertEqual(code4, 201, f"Unexpected status {code4}: {body4}")
+                    self.assertTrue(body4.get("ok"))
+
+                    # Re-posting port 500 again must still reject 409 due to port overlap with rule-500-2,
+                    # and explicit duplicate ID must reject 409 as "already exists".
+                    code5, body5 = post_rule("/api/v1/rules", {
+                        "port": 500,
+                        "protocol": "udp",
+                        "destinations": [{"priority": 1, "type": "nftables", "target": "10.87.1.2", "port": 500}],
+                    })
+                    self.assertEqual(code5, 409, f"Unexpected status {code5}: {body5}")
+                    self.assertIn("overlaps", body5.get("error", ""))
+
+                    code6, body6 = post_rule("/api/v1/rules", {
+                        "id": "rule-500",
+                        "port": 501,
+                        "protocol": "udp",
+                        "destinations": [{"priority": 1, "type": "nftables", "target": "10.87.1.2", "port": 501}],
+                    })
+                    self.assertEqual(code6, 409, f"Unexpected status {code6}: {body6}")
+                    self.assertIn("already exists", body6.get("error", ""))
+
                     saved = load_config()
                     r443 = next(r for r in saved["rules"] if r["id"] == "rule-443")
                     self.assertEqual(r443["name"], "Existing 443")
-                    self.assertEqual(len(saved["rules"]), 2)
+                    self.assertTrue(any(r["id"] == "rule-500-2" and r["port"] == 500 for r in saved["rules"]))
+                    self.assertEqual(len(saved["rules"]), 4)
                 finally:
                     server.shutdown()
                     server.server_close()

@@ -1220,15 +1220,26 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
             f"!={','.join(str(p) for p in payload['excluded_ports'])}"
             if payload.get("excluded_ports") else (payload.get("port_range") or payload["port"])
         )
-        rule_id = str(
-            payload.get("id")
-            or (f"rule-excl-{'-'.join(str(p) for p in payload['excluded_ports'][:5])}" if payload.get("excluded_ports") else f"rule-{rule_label}")
+        explicit_id = str(payload.get("id") or "").strip()
+        base_rule_id = explicit_id or (
+            f"rule-excl-{'-'.join(str(p) for p in payload['excluded_ports'][:5])}"
+            if payload.get("excluded_ports")
+            else f"rule-{rule_label}"
         )
-        payload["id"] = rule_id
+        rule_id = base_rule_id
+        existing_ids = {r.get("id") for r in rules if isinstance(r, dict)}
 
-        if create_only and any(r.get("id") == rule_id for r in rules if isinstance(r, dict)):
-            self.send_json({"ok": False, "error": f"Port {rule_label} already exists (rule '{rule_id}')"}, 409)
-            return
+        if create_only and rule_id in existing_ids:
+            holder = next((r for r in rules if isinstance(r, dict) and r.get("id") == rule_id), None)
+            # Only fail 409 on stale auto-generated ID if caller pinned that ID or the port actually collides.
+            if explicit_id or (holder is not None and rules_ports_overlap(payload, holder)):
+                self.send_json({"ok": False, "error": f"Port {rule_label} already exists (rule '{rule_id}')"}, 409)
+                return
+            suffix_num = 2
+            while f"{base_rule_id}-{suffix_num}" in existing_ids:
+                suffix_num += 1
+            rule_id = f"{base_rule_id}-{suffix_num}"
+        payload["id"] = rule_id
 
         new_start, new_end, _ = get_rule_port_bounds(payload)
         web_port = int(cfg.get("web", {}).get("port", 8090) or 8090)
