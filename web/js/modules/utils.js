@@ -118,7 +118,7 @@ export function formatLatencyBadge(statOrMs, maybeLoss = 0) {
     let cls = "latency-good";
     if (isCritical || ms > 250) {
         cls = "latency-bad";
-    } else if (isDegraded || ms > 150 || (jitter !== null && jitter > 30)) {
+    } else if (ms >= 110 && (isDegraded || ms > 150 || (jitter !== null && jitter > 30))) {
         cls = "latency-medium";
     }
 
