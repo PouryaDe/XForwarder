@@ -74,6 +74,7 @@ def init_traffic_db(db_path: Optional[str] = None) -> None:
                     rx_bytes INTEGER DEFAULT 0,
                     tx_bytes INTEGER DEFAULT 0,
                     total_bytes INTEGER DEFAULT 0,
+                    overhead_bytes INTEGER DEFAULT 0,
                     PRIMARY KEY (entity_type, entity_id, period_start)
                 );
             """)
@@ -86,16 +87,25 @@ def init_traffic_db(db_path: Optional[str] = None) -> None:
                     reset_timestamp REAL NOT NULL,
                     reset_offset_rx INTEGER DEFAULT 0,
                     reset_offset_tx INTEGER DEFAULT 0,
+                    reset_offset_overhead INTEGER DEFAULT 0,
                     PRIMARY KEY (entity_type, entity_id)
                 );
             """)
 
+            try:
+                cursor.execute("ALTER TABLE traffic_hourly ADD COLUMN overhead_bytes INTEGER DEFAULT 0;")
+            except Exception:
+                pass
             try:
                 cursor.execute("ALTER TABLE traffic_resets ADD COLUMN reset_offset_rx INTEGER DEFAULT 0;")
             except Exception:
                 pass
             try:
                 cursor.execute("ALTER TABLE traffic_resets ADD COLUMN reset_offset_tx INTEGER DEFAULT 0;")
+            except Exception:
+                pass
+            try:
+                cursor.execute("ALTER TABLE traffic_resets ADD COLUMN reset_offset_overhead INTEGER DEFAULT 0;")
             except Exception:
                 pass
 
@@ -195,6 +205,35 @@ TUNNEL_TYPE_LABELS: Dict[str, str] = {
     "vxlan": "VXLAN Overlay (vxlan*)",
     "tunnel_other": "Other Tunnel Interfaces"
 }
+
+TUNNEL_OVERHEAD_BYTES_PER_PKT: Dict[str, int] = {
+    "ipsec_esp": 56,
+    "wireguard": 60,
+    "vxlan": 50,
+    "faketcp": 40,
+    "backhaul": 40,
+    "gre": 24,
+    "ipip": 20,
+    "6to4": 20,
+    "tunnel_other": 24,
+    "xhttp_split": 0,
+    "direct_ipv6": 0,
+    "tunnel_dnat": 0,
+}
+
+
+def get_tunnel_overhead_bytes_per_packet(iface_or_type: str) -> int:
+    """
+    Returns estimated per-packet tunnel encapsulation overhead in bytes.
+    Excludes physical NICs and loopback devices so non-tunnel egress stays at 0.
+    """
+    raw = (iface_or_type or "").lower().strip()
+    if not raw or raw in ("lo", "none") or raw.startswith(("eth", "ens", "enp", "eno", "em", "wl", "docker", "veth", "virbr", "br-")):
+        return 0
+    if raw in TUNNEL_OVERHEAD_BYTES_PER_PKT:
+        return TUNNEL_OVERHEAD_BYTES_PER_PKT[raw]
+    ttype = classify_tunnel_type(raw)
+    return TUNNEL_OVERHEAD_BYTES_PER_PKT.get(ttype, 0)
 
 
 def read_xhttp_tunnel_stats(env_dir: str = "/etc/xhttp-split") -> Dict[str, Dict[str, int]]:
@@ -374,15 +413,22 @@ def read_haproxy_port_stats(sock_path: str = "/run/haproxy/admin.sock") -> Dict[
         return {}
 
 
-def parse_nftables_counters_json(json_text: str) -> Dict[int, Dict[str, int]]:
+def parse_nftables_counters_json(json_text: str, include_packets: bool = False) -> Dict[int, Dict[str, int]]:
     """
     Parses 'nft -j list counters' JSON output.
     Looks for named counters 'cnt_in_<port>' (RX) and 'cnt_out_<port>' (TX).
-    Returns: {port: {'rx_bytes': int, 'tx_bytes': int}}
+    Returns: {port: {'rx_bytes': int, 'tx_bytes': int}} (or with 'rx_packets'/'tx_packets' when include_packets=True).
     """
     port_stats: Dict[int, Dict[str, int]] = {}
     if not json_text or not json_text.strip():
         return port_stats
+
+    def _init_entry() -> Dict[str, int]:
+        entry = {"rx_bytes": 0, "tx_bytes": 0}
+        if include_packets:
+            entry["rx_packets"] = 0
+            entry["tx_packets"] = 0
+        return entry
 
     try:
         data = json.loads(json_text)
@@ -392,15 +438,21 @@ def parse_nftables_counters_json(json_text: str) -> Dict[int, Dict[str, int]]:
             if not isinstance(c, dict):
                 continue
             name = c.get("name", "")
-            bytes_cnt = int(c.get("bytes", 0))
+            try:
+                bytes_cnt = max(0, int(c.get("bytes") or 0))
+                pkts_cnt = max(0, int(c.get("packets") or 0))
+            except (TypeError, ValueError):
+                continue
 
             if name.startswith("cnt_in_"):
                 try:
                     suffix = name.split("cnt_in_", 1)[1]
                     port = int(suffix.split("_", 1)[0])
                     if port not in port_stats:
-                        port_stats[port] = {"rx_bytes": 0, "tx_bytes": 0}
+                        port_stats[port] = _init_entry()
                     port_stats[port]["rx_bytes"] += bytes_cnt
+                    if include_packets:
+                        port_stats[port]["rx_packets"] += pkts_cnt
                 except ValueError:
                     pass
             elif name.startswith("cnt_out_"):
@@ -408,8 +460,10 @@ def parse_nftables_counters_json(json_text: str) -> Dict[int, Dict[str, int]]:
                     suffix = name.split("cnt_out_", 1)[1]
                     port = int(suffix.split("_", 1)[0])
                     if port not in port_stats:
-                        port_stats[port] = {"rx_bytes": 0, "tx_bytes": 0}
+                        port_stats[port] = _init_entry()
                     port_stats[port]["tx_bytes"] += bytes_cnt
+                    if include_packets:
+                        port_stats[port]["tx_packets"] += pkts_cnt
                 except ValueError:
                     pass
     except Exception:
@@ -428,12 +482,14 @@ def read_nftables_port_stats() -> Dict[int, Dict[str, int]]:
             cmd = ["nft", "-j", "list", "counters", "table", table_family, "xfwd_orchestrator"]
             res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=1.5)
             if res.returncode == 0 and res.stdout:
-                parsed = parse_nftables_counters_json(res.stdout)
+                parsed = parse_nftables_counters_json(res.stdout, include_packets=True)
                 for port, stats in parsed.items():
                     if port not in combined:
-                        combined[port] = {"rx_bytes": 0, "tx_bytes": 0}
+                        combined[port] = {"rx_bytes": 0, "tx_bytes": 0, "rx_packets": 0, "tx_packets": 0}
                     combined[port]["rx_bytes"] += stats["rx_bytes"]
                     combined[port]["tx_bytes"] += stats["tx_bytes"]
+                    combined[port]["rx_packets"] += stats.get("rx_packets", 0)
+                    combined[port]["tx_packets"] += stats.get("tx_packets", 0)
         except Exception:
             pass
     return combined
@@ -464,12 +520,13 @@ class TrafficCollector:
         haproxy_sock: str = "/run/haproxy/admin.sock",
         port_range_map: Optional[Dict[int, int]] = None,
         port_method_map: Optional[Dict[int, str]] = None,
-        xhttp_stats: Optional[Dict[str, Dict[str, int]]] = None
+        xhttp_stats: Optional[Dict[str, Dict[str, int]]] = None,
+        port_tunnel_map: Optional[Dict[int, str]] = None
     ) -> Dict[str, Any]:
         """
         Executes one collection cycle:
         1. Reads current raw counters from HAProxy, NFTables, /proc/net/dev, and L7 XHTTP relays.
-        2. Calculates delta bytes for each entity source since the previous cycle.
+        2. Calculates delta bytes and tunnel encapsulation overhead for each entity source since the previous cycle.
         3. Upserts deltas into SQLite traffic_hourly table.
         Returns a summary dictionary of recorded deltas.
         """
@@ -484,31 +541,45 @@ class TrafficCollector:
 
         deltas: Dict[Tuple[str, str], Dict[str, int]] = {}
 
-        def _record_delta(etype: str, eid: str, rx_d: int, tx_d: int) -> None:
-            if rx_d <= 0 and tx_d <= 0:
+        def _record_delta(etype: str, eid: str, rx_d: int, tx_d: int, ovh_d: int = 0) -> None:
+            if rx_d <= 0 and tx_d <= 0 and ovh_d <= 0:
                 return
             ekey = (etype, str(eid))
             if ekey not in deltas:
-                deltas[ekey] = {"rx": 0, "tx": 0}
+                deltas[ekey] = {"rx": 0, "tx": 0, "ovh": 0}
             deltas[ekey]["rx"] += max(0, rx_d)
             deltas[ekey]["tx"] += max(0, tx_d)
+            deltas[ekey]["ovh"] += max(0, ovh_d)
+
+        def _compute_counter_deltas(key: str, stats: Dict[str, Any]) -> Tuple[int, int, int, int]:
+            rx_val = int(stats.get("rx_bytes") or 0)
+            tx_val = int(stats.get("tx_bytes") or 0)
+            rx_pkts = int(stats.get("rx_packets") or 0)
+            tx_pkts = int(stats.get("tx_packets") or 0)
+            prev = self._last_counters.get(key)
+            if prev is None:
+                rx_d = tx_d = rx_pd = tx_pd = 0
+            else:
+                rx_d = rx_val - prev["rx_bytes"] if rx_val >= prev["rx_bytes"] else rx_val
+                tx_d = tx_val - prev["tx_bytes"] if tx_val >= prev["tx_bytes"] else tx_val
+                prev_rp = int(prev.get("rx_packets") or 0)
+                prev_tp = int(prev.get("tx_packets") or 0)
+                rx_pd = rx_pkts - prev_rp if rx_pkts >= prev_rp else rx_pkts
+                tx_pd = tx_pkts - prev_tp if tx_pkts >= prev_tp else tx_pkts
+            self._last_counters[key] = {
+                "rx_bytes": rx_val,
+                "tx_bytes": tx_val,
+                "rx_packets": rx_pkts,
+                "tx_packets": tx_pkts,
+            }
+            return rx_d, tx_d, rx_pd, tx_pd
 
         with self.lock:
             # 1. Process Ports (HAProxy source - Direct IPv6 Relay)
             for port, stats in raw_haproxy.items():
                 if ports is not None and port not in ports:
                     continue
-                key = f"port:{port}:haproxy"
-                prev = self._last_counters.get(key)
-                rx_delta = stats["rx_bytes"] - prev["rx_bytes"] if prev and stats["rx_bytes"] >= prev["rx_bytes"] else stats["rx_bytes"]
-                tx_delta = stats["tx_bytes"] - prev["tx_bytes"] if prev and stats["tx_bytes"] >= prev["tx_bytes"] else stats["tx_bytes"]
-
-                # If first sampling ever, set baseline without inflating delta
-                if prev is None:
-                    rx_delta = 0
-                    tx_delta = 0
-
-                self._last_counters[key] = {"rx_bytes": stats["rx_bytes"], "tx_bytes": stats["tx_bytes"]}
+                rx_delta, tx_delta, _, _ = _compute_counter_deltas(f"port:{port}:haproxy", stats)
 
                 _record_delta("port", str(port), rx_delta, tx_delta)
                 _record_delta("port_path", f"{port}:haproxy", rx_delta, tx_delta)
@@ -520,24 +591,19 @@ class TrafficCollector:
                 target_port = (port_range_map or {}).get(raw_port, raw_port)
                 if ports is not None and target_port not in ports and raw_port not in ports:
                     continue
-                key = f"port:{raw_port}:nftables"
-                prev = self._last_counters.get(key)
-                rx_delta = stats["rx_bytes"] - prev["rx_bytes"] if prev and stats["rx_bytes"] >= prev["rx_bytes"] else stats["rx_bytes"]
-                tx_delta = stats["tx_bytes"] - prev["tx_bytes"] if prev and stats["tx_bytes"] >= prev["tx_bytes"] else stats["tx_bytes"]
+                rx_delta, tx_delta, rx_pkt_delta, tx_pkt_delta = _compute_counter_deltas(f"port:{raw_port}:nftables", stats)
 
-                if prev is None:
-                    rx_delta = 0
-                    tx_delta = 0
-
-                self._last_counters[key] = {"rx_bytes": stats["rx_bytes"], "tx_bytes": stats["tx_bytes"]}
+                iface = (port_tunnel_map or {}).get(target_port) or (port_tunnel_map or {}).get(raw_port) or ""
+                ovh_per_pkt = get_tunnel_overhead_bytes_per_packet(iface)
+                ovh_delta = (rx_pkt_delta + tx_pkt_delta) * ovh_per_pkt
 
                 nft_method = (port_method_map or {}).get(target_port) or (port_method_map or {}).get(raw_port) or "nftables"
                 if nft_method not in ("nftables", "nftables_dsr", "nftables_dsr_relay", "nftables_dsr_synack", "nftables_dsr_direct"):
                     nft_method = "nftables"
-                _record_delta("port", str(target_port), rx_delta, tx_delta)
-                _record_delta("port_path", f"{target_port}:{nft_method}", rx_delta, tx_delta)
-                _record_delta("method", nft_method, rx_delta, tx_delta)
-                _record_delta("tunnel_type", "tunnel_dnat", rx_delta, tx_delta)
+                _record_delta("port", str(target_port), rx_delta, tx_delta, ovh_delta)
+                _record_delta("port_path", f"{target_port}:{nft_method}", rx_delta, tx_delta, ovh_delta)
+                _record_delta("method", nft_method, rx_delta, tx_delta, ovh_delta)
+                _record_delta("tunnel_type", "tunnel_dnat", rx_delta, tx_delta, ovh_delta)
 
             # 3. Process Tunnels from /proc/net/dev
             for iface, stats in raw_net_dev.items():
@@ -552,37 +618,19 @@ class TrafficCollector:
                     if os.path.exists(f"/sys/class/net/{iface}/device"):
                         continue
 
-                key = f"tunnel:{iface}"
-                prev = self._last_counters.get(key)
-                rx_delta = stats["rx_bytes"] - prev["rx_bytes"] if prev and stats["rx_bytes"] >= prev["rx_bytes"] else stats["rx_bytes"]
-                tx_delta = stats["tx_bytes"] - prev["tx_bytes"] if prev and stats["tx_bytes"] >= prev["tx_bytes"] else stats["tx_bytes"]
+                rx_delta, tx_delta, rx_pkt_delta, tx_pkt_delta = _compute_counter_deltas(f"tunnel:{iface}", stats)
+                ovh_per_pkt = get_tunnel_overhead_bytes_per_packet(iface)
+                ovh_delta = (rx_pkt_delta + tx_pkt_delta) * ovh_per_pkt
 
-                if prev is None:
-                    rx_delta = 0
-                    tx_delta = 0
-
-                self._last_counters[key] = {"rx_bytes": stats["rx_bytes"], "tx_bytes": stats["tx_bytes"]}
-
-                _record_delta("tunnel", iface, rx_delta, tx_delta)
+                _record_delta("tunnel", iface, rx_delta, tx_delta, ovh_delta)
                 ttype = classify_tunnel_type(iface)
-                _record_delta("tunnel_type", ttype, rx_delta, tx_delta)
+                _record_delta("tunnel_type", ttype, rx_delta, tx_delta, ovh_delta)
 
             # 4. Process L7 XHTTP-SPLIT relays (upload -> rx_bytes, download -> tx_bytes)
             for iface, stats in (raw_xhttp or {}).items():
                 if tunnel_ifaces is not None and iface not in tunnel_ifaces:
                     continue
-                key = f"tunnel:{iface}"
-                prev = self._last_counters.get(key)
-                rx_val = int(stats.get("rx_bytes") or 0)
-                tx_val = int(stats.get("tx_bytes") or 0)
-                rx_delta = rx_val - prev["rx_bytes"] if prev and rx_val >= prev["rx_bytes"] else rx_val
-                tx_delta = tx_val - prev["tx_bytes"] if prev and tx_val >= prev["tx_bytes"] else tx_val
-
-                if prev is None:
-                    rx_delta = 0
-                    tx_delta = 0
-
-                self._last_counters[key] = {"rx_bytes": rx_val, "tx_bytes": tx_val}
+                rx_delta, tx_delta, _, _ = _compute_counter_deltas(f"tunnel:{iface}", stats)
                 _record_delta("tunnel", iface, rx_delta, tx_delta)
                 _record_delta("tunnel_type", "xhttp_split", rx_delta, tx_delta)
 
@@ -626,17 +674,19 @@ class TrafficCollector:
                     for (etype, eid), d in deltas.items():
                         rx_val = d["rx"]
                         tx_val = d["tx"]
+                        ovh_val = d["ovh"]
                         total_val = rx_val + tx_val
-                        if total_val <= 0:
+                        if total_val <= 0 and ovh_val <= 0:
                             continue
                         cursor.execute("""
-                            INSERT INTO traffic_hourly (entity_type, entity_id, period_start, rx_bytes, tx_bytes, total_bytes)
-                            VALUES (?, ?, ?, ?, ?, ?)
+                            INSERT INTO traffic_hourly (entity_type, entity_id, period_start, rx_bytes, tx_bytes, total_bytes, overhead_bytes)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
                             ON CONFLICT(entity_type, entity_id, period_start) DO UPDATE SET
                                 rx_bytes = rx_bytes + excluded.rx_bytes,
                                 tx_bytes = tx_bytes + excluded.tx_bytes,
-                                total_bytes = total_bytes + excluded.total_bytes;
-                        """, (etype, eid, hour_start, rx_val, tx_val, total_val))
+                                total_bytes = total_bytes + excluded.total_bytes,
+                                overhead_bytes = COALESCE(overhead_bytes, 0) + excluded.overhead_bytes;
+                        """, (etype, eid, hour_start, rx_val, tx_val, total_val, ovh_val))
                         recorded_count += 1
                     conn.commit()
                 finally:
@@ -648,7 +698,14 @@ class TrafficCollector:
             "timestamp": now,
             "period_start": hour_start,
             "entities_updated": recorded_count,
-            "deltas": {f"{k[0]}:{k[1]}": v for k, v in deltas.items()}
+            "deltas": {
+                f"{k[0]}:{k[1]}": (
+                    {"rx": v["rx"], "tx": v["tx"], "ovh": v["ovh"]}
+                    if v.get("ovh", 0) > 0
+                    else {"rx": v["rx"], "tx": v["tx"]}
+                )
+                for k, v in deltas.items()
+            },
         }
 
     def reset_port_blackhole(self, port: int) -> None:
@@ -705,8 +762,22 @@ class TrafficCollector:
             return False, ""
 
 
+def _ensure_traffic_columns(conn: sqlite3.Connection) -> None:
+    """Idempotently adds overhead columns to legacy SQLite databases on demand."""
+    cur = conn.cursor()
+    for ddl in (
+        "ALTER TABLE traffic_hourly ADD COLUMN overhead_bytes INTEGER DEFAULT 0;",
+        "ALTER TABLE traffic_resets ADD COLUMN reset_offset_overhead INTEGER DEFAULT 0;",
+    ):
+        try:
+            cur.execute(ddl)
+        except Exception:
+            pass
+    conn.commit()
+
+
 def get_traffic_resets(db_path: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
-    """Returns a map of { 'entity_type:entity_id': {'reset_timestamp': float, 'offset_rx': int, 'offset_tx': int} }."""
+    """Returns a map of { 'entity_type:entity_id': {'reset_timestamp': float, 'offset_rx': int, 'offset_tx': int, 'offset_overhead': int} }."""
     path = db_path or get_traffic_db_path()
     resets: Dict[str, Dict[str, Any]] = {}
     if not os.path.exists(path):
@@ -715,12 +786,17 @@ def get_traffic_resets(db_path: Optional[str] = None) -> Dict[str, Dict[str, Any
         conn = sqlite3.connect(path, timeout=5.0)
         try:
             cursor = conn.cursor()
-            cursor.execute("SELECT entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx FROM traffic_resets;")
-            for etype, eid, r_ts, off_rx, off_tx in cursor.fetchall():
+            try:
+                cursor.execute("SELECT entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx, COALESCE(reset_offset_overhead, 0) FROM traffic_resets;")
+            except sqlite3.OperationalError:
+                _ensure_traffic_columns(conn)
+                cursor.execute("SELECT entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx, COALESCE(reset_offset_overhead, 0) FROM traffic_resets;")
+            for etype, eid, r_ts, off_rx, off_tx, off_ovh in cursor.fetchall():
                 resets[f"{etype}:{eid}"] = {
                     "reset_timestamp": float(r_ts or 0.0),
                     "offset_rx": int(off_rx or 0),
-                    "offset_tx": int(off_tx or 0)
+                    "offset_tx": int(off_tx or 0),
+                    "offset_overhead": int(off_ovh or 0),
                 }
         finally:
             conn.close()
@@ -769,91 +845,100 @@ def reset_traffic_counter(
 
             if clean_id.lower() == "all" or clean_type == "all":
                 if clean_type == "all":
-                    cursor.execute("SELECT sum(rx_bytes), sum(tx_bytes) FROM traffic_hourly;")
+                    cursor.execute("SELECT sum(rx_bytes), sum(tx_bytes), sum(COALESCE(overhead_bytes, 0)) FROM traffic_hourly;")
                     row = cursor.fetchone()
                     tot_rx = int(row[0] or 0) if row else 0
                     tot_tx = int(row[1] or 0) if row else 0
+                    tot_ovh = int(row[2] or 0) if row else 0
 
                     cursor.execute("DELETE FROM traffic_resets;")
                     if wipe_history:
                         cursor.execute("DELETE FROM traffic_hourly;")
                         cursor.execute("""
-                            INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx)
-                            VALUES ('all', 'all', ?, 0, 0);
+                            INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx, reset_offset_overhead)
+                            VALUES ('all', 'all', ?, 0, 0, 0);
                         """, (now,))
                     else:
                         cursor.execute("""
-                            INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx)
-                            VALUES ('all', 'all', ?, ?, ?);
-                        """, (now, tot_rx, tot_tx))
+                            INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx, reset_offset_overhead)
+                            VALUES ('all', 'all', ?, ?, ?, ?);
+                        """, (now, tot_rx, tot_tx, tot_ovh))
                         # Record individual baseline offsets so single entity queries remain accurate
-                        cursor.execute("SELECT entity_type, entity_id, sum(rx_bytes), sum(tx_bytes) FROM traffic_hourly GROUP BY entity_type, entity_id;")
-                        for et, ei, erx, etx in cursor.fetchall():
+                        cursor.execute("SELECT entity_type, entity_id, sum(rx_bytes), sum(tx_bytes), sum(COALESCE(overhead_bytes, 0)) FROM traffic_hourly GROUP BY entity_type, entity_id;")
+                        for et, ei, erx, etx, eovh in cursor.fetchall():
                             cursor.execute("""
-                                INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx)
-                                VALUES (?, ?, ?, ?, ?)
+                                INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx, reset_offset_overhead)
+                                VALUES (?, ?, ?, ?, ?, ?)
                                 ON CONFLICT(entity_type, entity_id) DO UPDATE SET
                                     reset_timestamp = excluded.reset_timestamp,
                                     reset_offset_rx = excluded.reset_offset_rx,
-                                    reset_offset_tx = excluded.reset_offset_tx;
-                            """, (et, ei, now, int(erx or 0), int(etx or 0)))
+                                    reset_offset_tx = excluded.reset_offset_tx,
+                                    reset_offset_overhead = excluded.reset_offset_overhead;
+                            """, (et, ei, now, int(erx or 0), int(etx or 0), int(eovh or 0)))
                 else:
-                    cursor.execute("SELECT sum(rx_bytes), sum(tx_bytes) FROM traffic_hourly WHERE entity_type = ?;", (clean_type,))
+                    cursor.execute("SELECT sum(rx_bytes), sum(tx_bytes), sum(COALESCE(overhead_bytes, 0)) FROM traffic_hourly WHERE entity_type = ?;", (clean_type,))
                     row = cursor.fetchone()
                     tot_rx = int(row[0] or 0) if row else 0
                     tot_tx = int(row[1] or 0) if row else 0
+                    tot_ovh = int(row[2] or 0) if row else 0
 
                     cursor.execute("DELETE FROM traffic_resets WHERE entity_type = ?;", (clean_type,))
                     if wipe_history:
                         cursor.execute("DELETE FROM traffic_hourly WHERE entity_type = ?;", (clean_type,))
                         cursor.execute("""
-                            INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx)
-                            VALUES (?, 'all', ?, 0, 0);
+                            INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx, reset_offset_overhead)
+                            VALUES (?, 'all', ?, 0, 0, 0);
                         """, (clean_type, now))
                     else:
                         cursor.execute("""
-                            INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx)
-                            VALUES (?, 'all', ?, ?, ?);
-                        """, (clean_type, now, tot_rx, tot_tx))
-                        cursor.execute("SELECT entity_id, sum(rx_bytes), sum(tx_bytes) FROM traffic_hourly WHERE entity_type = ? GROUP BY entity_id;", (clean_type,))
-                        for ei, erx, etx in cursor.fetchall():
+                            INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx, reset_offset_overhead)
+                            VALUES (?, 'all', ?, ?, ?, ?);
+                        """, (clean_type, now, tot_rx, tot_tx, tot_ovh))
+                        cursor.execute("SELECT entity_id, sum(rx_bytes), sum(tx_bytes), sum(COALESCE(overhead_bytes, 0)) FROM traffic_hourly WHERE entity_type = ? GROUP BY entity_id;", (clean_type,))
+                        for ei, erx, etx, eovh in cursor.fetchall():
                             cursor.execute("""
-                                INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx)
-                                VALUES (?, ?, ?, ?, ?)
+                                INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx, reset_offset_overhead)
+                                VALUES (?, ?, ?, ?, ?, ?)
                                 ON CONFLICT(entity_type, entity_id) DO UPDATE SET
                                     reset_timestamp = excluded.reset_timestamp,
                                     reset_offset_rx = excluded.reset_offset_rx,
-                                    reset_offset_tx = excluded.reset_offset_tx;
-                            """, (clean_type, ei, now, int(erx or 0), int(etx or 0)))
+                                    reset_offset_tx = excluded.reset_offset_tx,
+                                    reset_offset_overhead = excluded.reset_offset_overhead;
+                            """, (clean_type, ei, now, int(erx or 0), int(etx or 0), int(eovh or 0)))
             else:
-                cursor.execute("SELECT sum(rx_bytes), sum(tx_bytes) FROM traffic_hourly WHERE entity_type = ? AND entity_id = ?;", (clean_type, clean_id))
+                cursor.execute("SELECT sum(rx_bytes), sum(tx_bytes), sum(COALESCE(overhead_bytes, 0)) FROM traffic_hourly WHERE entity_type = ? AND entity_id = ?;", (clean_type, clean_id))
                 row = cursor.fetchone()
                 tot_rx = int(row[0] or 0) if row else 0
                 tot_tx = int(row[1] or 0) if row else 0
+                tot_ovh = int(row[2] or 0) if row else 0
                 off_rx = 0 if wipe_history else tot_rx
                 off_tx = 0 if wipe_history else tot_tx
+                off_ovh = 0 if wipe_history else tot_ovh
 
                 cursor.execute("""
-                    INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx, reset_offset_overhead)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(entity_type, entity_id) DO UPDATE SET
                         reset_timestamp = excluded.reset_timestamp,
                         reset_offset_rx = excluded.reset_offset_rx,
-                        reset_offset_tx = excluded.reset_offset_tx;
-                """, (clean_type, clean_id, now, off_rx, off_tx))
+                        reset_offset_tx = excluded.reset_offset_tx,
+                        reset_offset_overhead = excluded.reset_offset_overhead;
+                """, (clean_type, clean_id, now, off_rx, off_tx, off_ovh))
                 if clean_type == "port":
-                    cursor.execute("SELECT entity_id, sum(rx_bytes), sum(tx_bytes) FROM traffic_hourly WHERE entity_type = 'port_path' AND entity_id LIKE ? GROUP BY entity_id;", (f"{clean_id}:%",))
-                    for sub_eid, s_rx, s_tx in cursor.fetchall():
+                    cursor.execute("SELECT entity_id, sum(rx_bytes), sum(tx_bytes), sum(COALESCE(overhead_bytes, 0)) FROM traffic_hourly WHERE entity_type = 'port_path' AND entity_id LIKE ? GROUP BY entity_id;", (f"{clean_id}:%",))
+                    for sub_eid, s_rx, s_tx, s_ovh in cursor.fetchall():
                         s_off_rx = 0 if wipe_history else int(s_rx or 0)
                         s_off_tx = 0 if wipe_history else int(s_tx or 0)
+                        s_off_ovh = 0 if wipe_history else int(s_ovh or 0)
                         cursor.execute("""
-                            INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx)
-                            VALUES ('port_path', ?, ?, ?, ?)
+                            INSERT INTO traffic_resets (entity_type, entity_id, reset_timestamp, reset_offset_rx, reset_offset_tx, reset_offset_overhead)
+                            VALUES ('port_path', ?, ?, ?, ?, ?)
                             ON CONFLICT(entity_type, entity_id) DO UPDATE SET
                                 reset_timestamp = excluded.reset_timestamp,
                                 reset_offset_rx = excluded.reset_offset_rx,
-                                reset_offset_tx = excluded.reset_offset_tx;
-                        """, (sub_eid, now, s_off_rx, s_off_tx))
+                                reset_offset_tx = excluded.reset_offset_tx,
+                                reset_offset_overhead = excluded.reset_offset_overhead;
+                        """, (sub_eid, now, s_off_rx, s_off_tx, s_off_ovh))
                     if wipe_history:
                         cursor.execute("DELETE FROM traffic_hourly WHERE entity_type = 'port_path' AND entity_id LIKE ?;", (f"{clean_id}:%",))
 
@@ -916,6 +1001,11 @@ def get_traffic_summary(
         "cycle_rx": 0,
         "cycle_tx": 0,
         "cycle_bytes": 0,
+        "total_overhead_bytes": 0,
+        "cycle_overhead_bytes": 0,
+        "wire_total_bytes": 0,
+        "cycle_wire_bytes": 0,
+        "overhead_pct": 0.0,
         "entities": {}
     }
 
@@ -928,7 +1018,7 @@ def get_traffic_summary(
             cursor = conn.cursor()
 
             query = """
-                SELECT entity_type, entity_id, period_start, rx_bytes, tx_bytes, total_bytes
+                SELECT entity_type, entity_id, period_start, rx_bytes, tx_bytes, total_bytes, COALESCE(overhead_bytes, 0)
                 FROM traffic_hourly
                 WHERE period_start >= ?
             """
@@ -950,17 +1040,24 @@ def get_traffic_summary(
 
             query += " ORDER BY period_start ASC;"
 
-            cursor.execute(query, params)
+            try:
+                cursor.execute(query, params)
+            except sqlite3.OperationalError:
+                _ensure_traffic_columns(conn)
+                cursor.execute(query, params)
             rows = cursor.fetchall()
 
             summary["total_port_rx"] = 0
             summary["total_port_tx"] = 0
             summary["total_port_bytes"] = 0
+            summary["total_port_overhead_bytes"] = 0
             summary["total_tunnel_rx"] = 0
             summary["total_tunnel_tx"] = 0
             summary["total_tunnel_bytes"] = 0
+            summary["total_tunnel_overhead_bytes"] = 0
 
-            for etype, eid, p_start, rx, tx, tot in rows:
+            for etype, eid, p_start, rx, tx, tot, ovh in rows:
+                ovh = int(ovh or 0)
                 key = f"{etype}:{eid}"
 
                 if key not in summary["entities"]:
@@ -968,6 +1065,7 @@ def get_traffic_summary(
                     r_ts = e_reset_info.get("reset_timestamp", 0.0) if isinstance(e_reset_info, dict) else float(e_reset_info or 0.0)
                     off_rx = e_reset_info.get("offset_rx", 0) if isinstance(e_reset_info, dict) else 0
                     off_tx = e_reset_info.get("offset_tx", 0) if isinstance(e_reset_info, dict) else 0
+                    off_ovh = e_reset_info.get("offset_overhead", 0) if isinstance(e_reset_info, dict) else 0
 
                     summary["entities"][key] = {
                         "entity_type": etype,
@@ -975,19 +1073,26 @@ def get_traffic_summary(
                         "rx_bytes": 0,
                         "tx_bytes": 0,
                         "total_bytes": 0,
+                        "overhead_bytes": 0,
                         "cycle_rx": 0,
                         "cycle_tx": 0,
                         "cycle_bytes": 0,
                         "cycle_total": 0,
+                        "cycle_overhead_bytes": 0,
+                        "wire_total_bytes": 0,
+                        "cycle_wire_bytes": 0,
+                        "overhead_pct": 0.0,
                         "reset_timestamp": r_ts,
                         "_offset_rx": off_rx,
-                        "_offset_tx": off_tx
+                        "_offset_tx": off_tx,
+                        "_offset_overhead": off_ovh,
                     }
 
                 e_entry = summary["entities"][key]
                 e_entry["rx_bytes"] += rx
                 e_entry["tx_bytes"] += tx
                 e_entry["total_bytes"] += tot
+                e_entry["overhead_bytes"] += ovh
 
                 summary["total_rx"] += rx
                 summary["total_tx"] += tx
@@ -997,25 +1102,41 @@ def get_traffic_summary(
                     summary["total_port_rx"] += rx
                     summary["total_port_tx"] += tx
                     summary["total_port_bytes"] += tot
+                    summary["total_port_overhead_bytes"] += ovh
                 elif etype == "tunnel":
                     summary["total_tunnel_rx"] += rx
                     summary["total_tunnel_tx"] += tx
                     summary["total_tunnel_bytes"] += tot
+                    summary["total_tunnel_overhead_bytes"] += ovh
+
+            tunnel_cycle_overhead = 0
+            port_cycle_overhead = 0
 
             # Compute cycle values after all bucket rows are aggregated
             for key, e_entry in summary["entities"].items():
                 c_rx = max(0, e_entry["rx_bytes"] - e_entry["_offset_rx"])
                 c_tx = max(0, e_entry["tx_bytes"] - e_entry["_offset_tx"])
+                c_ovh = max(0, e_entry["overhead_bytes"] - e_entry["_offset_overhead"])
                 e_entry["cycle_rx"] = c_rx
                 e_entry["cycle_tx"] = c_tx
                 e_entry["cycle_bytes"] = c_rx + c_tx
                 e_entry["cycle_total"] = c_rx + c_tx
+                e_entry["cycle_overhead_bytes"] = c_ovh
+                e_entry["wire_total_bytes"] = e_entry["total_bytes"] + e_entry["overhead_bytes"]
+                e_entry["cycle_wire_bytes"] = e_entry["cycle_bytes"] + c_ovh
+                e_entry["overhead_pct"] = round((e_entry["overhead_bytes"] / e_entry["total_bytes"]) * 100.0, 1) if e_entry["total_bytes"] > 0 else 0.0
                 del e_entry["_offset_rx"]
                 del e_entry["_offset_tx"]
+                del e_entry["_offset_overhead"]
 
                 summary["cycle_rx"] += c_rx
                 summary["cycle_tx"] += c_tx
                 summary["cycle_bytes"] += (c_rx + c_tx)
+
+                if e_entry["entity_type"] == "tunnel":
+                    tunnel_cycle_overhead += c_ovh
+                elif e_entry["entity_type"] == "port":
+                    port_cycle_overhead += c_ovh
 
             # Populate convenience lookup dictionaries for ports and tunnels
             summary["ports"] = {}
@@ -1038,15 +1159,45 @@ def get_traffic_summary(
                     summary["total_rx"] = ent["rx_bytes"]
                     summary["total_tx"] = ent["tx_bytes"]
                     summary["total_bytes"] = ent["total_bytes"]
+                    summary["total_overhead_bytes"] = ent["overhead_bytes"]
+                    summary["cycle_overhead_bytes"] = ent["cycle_overhead_bytes"]
+                    summary["wire_total_bytes"] = ent["wire_total_bytes"]
+                    summary["cycle_wire_bytes"] = ent["cycle_wire_bytes"]
+                    summary["overhead_pct"] = ent["overhead_pct"]
                     summary["reset_timestamp"] = ent.get("reset_timestamp", 0.0)
             else:
                 summary["cycle_total"] = summary["cycle_bytes"]
                 summary["reset_timestamp"] = global_reset.get("reset_timestamp", 0.0) if isinstance(global_reset, dict) else float(global_reset or 0.0)
+                if clean_etype and clean_etype not in ("all", "port", "tunnel"):
+                    # Aggregate directly across matched non-port/non-tunnel entity types (e.g. 'method', 'tunnel_type')
+                    summary["total_overhead_bytes"] = sum(int(e.get("overhead_bytes") or 0) for e in summary["entities"].values())
+                    summary["cycle_overhead_bytes"] = sum(int(e.get("cycle_overhead_bytes") or 0) for e in summary["entities"].values())
+                    base_for_pct = summary["total_bytes"]
+                else:
+                    # Prefer tunnel overhead over port overhead on global view to prevent double counting
+                    summary["total_overhead_bytes"] = (
+                        summary["total_tunnel_overhead_bytes"]
+                        if summary["total_tunnel_overhead_bytes"] > 0
+                        else summary["total_port_overhead_bytes"]
+                    )
+                    summary["cycle_overhead_bytes"] = (
+                        tunnel_cycle_overhead
+                        if tunnel_cycle_overhead > 0
+                        else port_cycle_overhead
+                    )
+                    base_for_pct = (
+                        summary["total_tunnel_bytes"]
+                        if summary["total_tunnel_overhead_bytes"] > 0
+                        else (summary["total_port_bytes"] or summary["total_bytes"])
+                    )
+                summary["wire_total_bytes"] = summary["total_bytes"] + summary["total_overhead_bytes"]
+                summary["cycle_wire_bytes"] = summary["cycle_bytes"] + summary["cycle_overhead_bytes"]
+                summary["overhead_pct"] = round((summary["total_overhead_bytes"] / base_for_pct) * 100.0, 1) if base_for_pct > 0 else 0.0
 
             # 1. Path breakdown for a specific port (HAProxy vs NFTables)
             if clean_etype == "port" and clean_eid and clean_eid != "all":
                 cursor.execute("""
-                    SELECT entity_id, sum(rx_bytes), sum(tx_bytes), sum(total_bytes)
+                    SELECT entity_id, sum(rx_bytes), sum(tx_bytes), sum(total_bytes), sum(COALESCE(overhead_bytes, 0))
                     FROM traffic_hourly
                     WHERE entity_type = 'port_path' AND entity_id LIKE ? AND period_start >= ?
                     GROUP BY entity_id;
@@ -1061,16 +1212,21 @@ def get_traffic_summary(
                     "nftables_dsr_synack": "NFTables DSR (SYN-ACK · Iran)",
                     "nftables_dsr_direct": "NFTables DSR (Direct · Outside)",
                 }
-                for peid, prx, ptx, ptot in cursor.fetchall():
+                for peid, prx, ptx, ptot, povh in cursor.fetchall():
                     sub_key = peid.split(":", 1)[1] if ":" in peid else peid
                     lbl = method_labels.get(sub_key, sub_key)
-                    pct = round((float(ptot) / p_tot_sum * 100.0), 1) if p_tot_sum > 0 else 0.0
+                    ptot_int = int(ptot or 0)
+                    povh_int = int(povh or 0)
+                    pct = round((float(ptot_int) / p_tot_sum * 100.0), 1) if p_tot_sum > 0 else 0.0
+                    ovh_pct = round((float(povh_int) / ptot_int * 100.0), 1) if ptot_int > 0 else 0.0
                     path_list.append({
                         "key": sub_key,
                         "label": lbl,
                         "rx_bytes": int(prx or 0),
                         "tx_bytes": int(ptx or 0),
-                        "total_bytes": int(ptot or 0),
+                        "total_bytes": ptot_int,
+                        "overhead_bytes": povh_int,
+                        "overhead_pct": ovh_pct,
                         "percentage": pct
                     })
                 summary["path_breakdown"] = path_list
@@ -1080,7 +1236,7 @@ def get_traffic_summary(
                 type_breakdown = []
                 port_sum = sum(e["total_bytes"] for k, e in summary["entities"].items() if e["entity_type"] == "port")
                 cursor.execute("""
-                    SELECT entity_id, sum(rx_bytes), sum(tx_bytes), sum(total_bytes)
+                    SELECT entity_id, sum(rx_bytes), sum(tx_bytes), sum(total_bytes), sum(COALESCE(overhead_bytes, 0))
                     FROM traffic_hourly
                     WHERE entity_type = 'method' AND period_start >= ?
                     GROUP BY entity_id;
@@ -1093,34 +1249,44 @@ def get_traffic_summary(
                     "nftables_dsr_synack": "NFTables DSR (SYN-ACK · Iran)",
                     "nftables_dsr_direct": "NFTables DSR (Direct · Outside)",
                 }
-                for meid, mrx, mtx, mtot in cursor.fetchall():
+                for meid, mrx, mtx, mtot, movh in cursor.fetchall():
                     lbl = global_method_labels.get(meid, meid)
-                    pct = round((float(mtot) / port_sum * 100.0), 1) if port_sum > 0 else 0.0
+                    mtot_int = int(mtot or 0)
+                    movh_int = int(movh or 0)
+                    pct = round((float(mtot_int) / port_sum * 100.0), 1) if port_sum > 0 else 0.0
+                    ovh_pct = round((float(movh_int) / mtot_int * 100.0), 1) if mtot_int > 0 else 0.0
                     type_breakdown.append({
                         "key": f"method:{meid}",
                         "label": lbl,
                         "rx_bytes": int(mrx or 0),
                         "tx_bytes": int(mtx or 0),
-                        "total_bytes": int(mtot or 0),
+                        "total_bytes": mtot_int,
+                        "overhead_bytes": movh_int,
+                        "overhead_pct": ovh_pct,
                         "percentage": pct
                     })
 
                 cursor.execute("""
-                    SELECT entity_id, sum(rx_bytes), sum(tx_bytes), sum(total_bytes)
+                    SELECT entity_id, sum(rx_bytes), sum(tx_bytes), sum(total_bytes), sum(COALESCE(overhead_bytes, 0))
                     FROM traffic_hourly
                     WHERE entity_type = 'tunnel_type' AND entity_id NOT IN ('direct_ipv6', 'tunnel_dnat') AND period_start >= ?
                     GROUP BY entity_id;
                 """, (cutoff_ts,))
                 tunnel_sum = sum(e["total_bytes"] for k, e in summary["entities"].items() if e["entity_type"] == "tunnel")
-                for teid, trx, ttx, ttot in cursor.fetchall():
+                for teid, trx, ttx, ttot, tovh in cursor.fetchall():
                     lbl = TUNNEL_TYPE_LABELS.get(teid, f"Tunnel ({teid})")
-                    pct = round((float(ttot) / tunnel_sum * 100.0), 1) if tunnel_sum > 0 else 0.0
+                    ttot_int = int(ttot or 0)
+                    tovh_int = int(tovh or 0)
+                    pct = round((float(ttot_int) / tunnel_sum * 100.0), 1) if tunnel_sum > 0 else 0.0
+                    ovh_pct = round((float(tovh_int) / ttot_int * 100.0), 1) if ttot_int > 0 else 0.0
                     type_breakdown.append({
                         "key": f"tunnel_type:{teid}",
                         "label": lbl,
                         "rx_bytes": int(trx or 0),
                         "tx_bytes": int(ttx or 0),
-                        "total_bytes": int(ttot or 0),
+                        "total_bytes": ttot_int,
+                        "overhead_bytes": tovh_int,
+                        "overhead_pct": ovh_pct,
                         "percentage": pct
                     })
                 summary["type_breakdown"] = type_breakdown
@@ -1181,7 +1347,8 @@ def get_traffic_timeseries(
                     min(period_start) AS bucket_start,
                     sum(rx_bytes) AS rx,
                     sum(tx_bytes) AS tx,
-                    sum(total_bytes) AS tot
+                    sum(total_bytes) AS tot,
+                    sum(COALESCE(overhead_bytes, 0)) AS ovh
                 FROM traffic_hourly
                 WHERE period_start >= ?
             """
@@ -1208,15 +1375,23 @@ def get_traffic_timeseries(
 
             query += f" GROUP BY strftime('{group_fmt}', period_start, 'unixepoch', 'localtime') ORDER BY bucket_start ASC;"
 
-            cursor.execute(query, params)
-            for label, b_start, rx, tx, tot in cursor.fetchall():
+            try:
+                cursor.execute(query, params)
+            except sqlite3.OperationalError:
+                _ensure_traffic_columns(conn)
+                cursor.execute(query, params)
+            for label, b_start, rx, tx, tot, ovh in cursor.fetchall():
+                tot_int = int(tot or 0)
+                ovh_int = int(ovh or 0)
                 timeseries.append({
                     "label": label,
                     "period": label,
                     "timestamp": b_start,
                     "rx_bytes": int(rx or 0),
                     "tx_bytes": int(tx or 0),
-                    "total_bytes": int(tot or 0)
+                    "total_bytes": tot_int,
+                    "overhead_bytes": ovh_int,
+                    "wire_total_bytes": tot_int + ovh_int,
                 })
         finally:
             conn.close()

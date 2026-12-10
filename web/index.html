@@ -324,7 +324,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.27.1</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.28.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -975,6 +975,7 @@
                                 <span class="kpi-label" data-i18n="overview.traffic_total">24h Total Traffic</span>
                                 <span class="kpi-value text-cyan font-mono" id="ovTrafficCardTotal">0 B</span>
                                 <span class="kpi-sub" id="ovTrafficCardSub" data-i18n="overview.traffic_total_sub">All active ports &amp; tunnels</span>
+                                <span class="ov-overhead-pill ltr-mono" id="ovTrafficOverheadPill" style="display:none;"></span>
                             </div>
                             <div class="metrics-kpi-card">
                                 <span class="kpi-label" data-i18n="overview.download_rx">Download (RX)</span>
@@ -997,9 +998,10 @@
                         <div class="ov-traffic-chart-section" style="margin-top: 18px;">
                             <div class="ov-traffic-chart-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
                                 <span class="timeline-title" style="font-size:0.82rem; font-weight:600; color:var(--text-primary);"><span data-i18n="overview.chart_title">Hourly Bandwidth Distribution</span> (<span id="ovTrafficChartRangeTitle">Past 24 Hours</span>)</span>
-                                <div class="timeline-legend" style="display:flex; gap:12px; font-size:0.75rem; color:var(--text-muted);">
+                                <div class="timeline-legend" style="display:flex; gap:12px; font-size:0.75rem; color:var(--text-muted); flex-wrap:wrap;">
                                     <span class="legend-item" style="display:inline-flex; align-items:center; gap:4px;"><span class="legend-dot" style="width:8px; height:8px; border-radius:2px; background:var(--accent-mint); display:inline-block;"></span> <span data-i18n="overview.legend_tx">Upload (TX)</span></span>
                                     <span class="legend-item" style="display:inline-flex; align-items:center; gap:4px;"><span class="legend-dot" style="width:8px; height:8px; border-radius:2px; background:var(--accent-cyan); display:inline-block;"></span> <span data-i18n="overview.legend_rx">Download (RX)</span></span>
+                                    <span class="legend-item" id="ovTrafficOverheadLegend" style="display:none; align-items:center; gap:4px;"><span class="legend-dot" style="width:8px; height:8px; border-radius:2px; background:var(--accent-amber); display:inline-block;"></span> <span data-i18n="traffic_modal.overhead_short">Overhead</span></span>
                                 </div>
                             </div>
                             <div class="ov-traffic-bars-container" id="ovTrafficBarsContainer">
@@ -2160,7 +2162,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.27.1</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.28.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -2955,7 +2957,7 @@
                 </div>
 
                 <!-- KPI Cards Grid (Fully Responsive) -->
-                <div class="traffic-kpi-grid">
+                <div class="traffic-kpi-grid" id="trafficKpiGrid">
                     <div class="traffic-kpi-card card-cycle-highlight">
                         <div class="kpi-top">
                             <span class="kpi-title" data-i18n="traffic_modal.billing_cycle">Billing Cycle</span>
@@ -2994,6 +2996,15 @@
                         <div class="kpi-value text-violet" id="kpiTotalBytes">0 B</div>
                         <div class="kpi-meta" id="kpiPeriodMeta" data-i18n="traffic_modal.period_meta">Across selected period</div>
                     </div>
+
+                    <div class="traffic-kpi-card card-overhead-highlight" id="kpiOverheadCard" style="display:none;">
+                        <div class="kpi-top">
+                            <span class="kpi-title" data-i18n="traffic_modal.overhead_title">Tunnel Overhead</span>
+                            <span class="kpi-badge badge-amber ltr-mono" id="kpiOverheadBadge">+0%</span>
+                        </div>
+                        <div class="kpi-value kpi-val-amber ltr-mono" id="kpiOverheadBytes">0 B</div>
+                        <div class="kpi-meta" id="kpiOverheadMeta" data-i18n="traffic_modal.overhead_meta">Encapsulation headers</div>
+                    </div>
                 </div>
 
                 <!-- Forwarding Path & Tunnel Breakdown Section -->
@@ -3022,6 +3033,7 @@
                         <div class="chart-legend">
                             <span class="legend-item"><span class="legend-dot dot-mint"></span> <span data-i18n="overview.legend_tx">Download (TX)</span></span>
                             <span class="legend-item"><span class="legend-dot dot-cyan"></span> <span data-i18n="overview.legend_rx">Upload (RX)</span></span>
+                            <span class="legend-item" id="trafficModalOverheadLegend" style="display:none;"><span class="legend-dot dot-amber"></span> <span data-i18n="traffic_modal.overhead_short">Overhead</span></span>
                         </div>
                     </div>
                     <div class="traffic-chart-canvas-wrap" id="trafficChartWrap">

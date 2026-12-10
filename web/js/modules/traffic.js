@@ -152,6 +152,31 @@ export function handleTrafficPeriodChange(period) {
     loadTrafficModalData();
 }
 
+/**
+ * Computes CSS segment heights (summing to 100% of wire volume) and payload
+ * directional share percentages (summing to 100% of RX + TX) for stacked bars.
+ */
+function computeStackedBarSegments(tx, rx, ovh) {
+    const safeTx = Math.max(0, Number(tx) || 0);
+    const safeRx = Math.max(0, Number(rx) || 0);
+    const safeOvh = Math.max(0, Number(ovh) || 0);
+    const payload = safeTx + safeRx;
+    const wire = payload + safeOvh;
+    if (wire <= 0) {
+        return { wire: 0, barTxPct: 0, barRxPct: 0, barOvhPct: 0, txSharePct: 0, rxSharePct: 0, ovhRatio: "0.0" };
+    }
+    const txSharePct = payload > 0 ? Math.round((safeTx / payload) * 100) : 0;
+    const rxSharePct = payload > 0 ? (100 - txSharePct) : 0;
+    const rawOvhPct = safeOvh > 0 ? Math.max(2, Math.round((safeOvh / wire) * 100)) : 0;
+    const barOvhPct = payload > 0 ? Math.min(96, rawOvhPct) : rawOvhPct;
+    const payloadPct = Math.max(0, 100 - barOvhPct);
+    const barTxPct = payload > 0 ? Math.round((safeTx / payload) * payloadPct) : 0;
+    const barRxPct = Math.max(0, payloadPct - barTxPct);
+    const ovhRatio = payload > 0 ? ((safeOvh / payload) * 100).toFixed(1) : "0.0";
+    return { wire, barTxPct, barRxPct, barOvhPct, txSharePct, rxSharePct, ovhRatio };
+}
+
+
 export function renderTrafficBreakdown(summary, entityType, entityId) {
     const section = document.getElementById("trafficBreakdownSection");
     const grid = document.getElementById("trafficBreakdownGrid");
@@ -192,6 +217,13 @@ export function renderTrafficBreakdown(summary, entityType, entityId) {
         const total = it.total_bytes || 0;
         const tx = it.tx_bytes || 0;
         const rx = it.rx_bytes || 0;
+        const ovh = it.overhead_bytes || 0;
+        const ovhPct = it.overhead_pct || 0;
+        const ovhTip = t("overview.overhead_tooltip", {
+            ovh: formatBytes(ovh),
+            pct: ovhPct,
+            wire: formatBytes(total + ovh)
+        }, `Tunnel encapsulation overhead: +${formatBytes(ovh)} (+${ovhPct}%) · Wire total: ${formatBytes(total + ovh)}`);
 
         return `
             <div class="breakdown-card">
@@ -206,6 +238,7 @@ export function renderTrafficBreakdown(summary, entityType, entityId) {
                     <span style="font-weight:700; color:var(--text-primary);">${formatBytes(total)}</span>
                     <span>↑ ${formatBytes(rx)} · ↓ ${formatBytes(tx)}</span>
                 </div>
+                ${ovh > 0 ? `<div class="breakdown-overhead-row"><span class="breakdown-overhead-chip ltr-mono" title="${escapeHtml(ovhTip)}">⚡ +${formatBytes(ovh)} (+${ovhPct}%)</span></div>` : ""}
             </div>
         `;
     }).join("");
@@ -224,21 +257,24 @@ export function renderTrafficBarsChart(rows) {
         return;
     }
 
-    const maxVal = Math.max(...rows.map(r => r.total_bytes || 0), 1);
+    const maxVal = Math.max(...rows.map(r => r.wire_total_bytes || ((r.total_bytes || 0) + (r.overhead_bytes || 0))), 1);
     const totalBars = rows.length;
     const labelStep = totalBars > 12 ? Math.ceil(totalBars / 8) : 1;
+    const hasAnyOverhead = rows.some(r => (r.overhead_bytes || 0) > 0);
+    const legendOvh = document.getElementById("trafficModalOverheadLegend");
+    if (legendOvh) legendOvh.style.display = hasAnyOverhead ? "inline-flex" : "none";
 
     container.innerHTML = rows.map((r, idx) => {
         const total = r.total_bytes || 0;
         const tx = r.tx_bytes || 0;
         const rx = r.rx_bytes || 0;
+        const ovh = r.overhead_bytes || 0;
+        const { wire, barTxPct, barRxPct, barOvhPct, txSharePct, rxSharePct, ovhRatio } = computeStackedBarSegments(tx, rx, ovh);
 
-        const stackHeightPct = total > 0 ? Math.min(100, Math.max(4, Math.round((total / maxVal) * 100))) : 2;
-        const txPct = total > 0 ? Math.round((tx / total) * 100) : 0;
-        const rxPct = total > 0 ? (100 - txPct) : 0;
+        const stackHeightPct = wire > 0 ? Math.min(100, Math.max(4, Math.round((wire / maxVal) * 100))) : 2;
 
         const { shortLabel: label, fullLabel: fullTime } = formatTrafficBucket(r, currentTrafficPeriod);
-        const isPeak = total === maxVal && total > 0;
+        const isPeak = wire === maxVal && wire > 0;
         const showLabel = (idx === 0) || (idx === totalBars - 1) || (idx % labelStep === 0 && (totalBars - 1 - idx) >= Math.ceil(labelStep / 2));
 
         let posClass = "pos-center";
@@ -254,13 +290,16 @@ export function renderTrafficBarsChart(rows) {
                     </div>
                     <div style="font-weight:700; color:var(--text-primary);">Total: <span style="color:var(--accent-cyan); font-weight:800;">${formatBytes(total)}</span></div>
                     <div style="display:flex; flex-direction:column; gap:2px; font-size:0.68rem; margin-top:2px;">
-                        <span style="color:var(--accent-cyan); display:inline-flex; align-items:center; gap:4px;"><span style="width:6px;height:6px;border-radius:1px;background:var(--accent-cyan);display:inline-block;"></span>↑ RX: <b>${formatBytes(rx)}</b> (${rxPct}%)</span>
-                        <span style="color:var(--accent-mint); display:inline-flex; align-items:center; gap:4px;"><span style="width:6px;height:6px;border-radius:1px;background:var(--accent-mint);display:inline-block;"></span>↓ TX: <b>${formatBytes(tx)}</b> (${txPct}%)</span>
+                        <span style="color:var(--accent-cyan); display:inline-flex; align-items:center; gap:4px;"><span style="width:6px;height:6px;border-radius:1px;background:var(--accent-cyan);display:inline-block;"></span>↑ RX: <b>${formatBytes(rx)}</b> (${rxSharePct}%)</span>
+                        <span style="color:var(--accent-mint); display:inline-flex; align-items:center; gap:4px;"><span style="width:6px;height:6px;border-radius:1px;background:var(--accent-mint);display:inline-block;"></span>↓ TX: <b>${formatBytes(tx)}</b> (${txSharePct}%)</span>
+                        ${ovh > 0 ? `<span style="color:var(--accent-amber); display:inline-flex; align-items:center; gap:4px;"><span style="width:6px;height:6px;border-radius:1px;background:var(--accent-amber);display:inline-block;"></span>⚡ ${escapeHtml(t("traffic_modal.overhead_short", {}, "Overhead"))}: <b>+${formatBytes(ovh)}</b> (+${ovhRatio}%)</span>` : ""}
+                        ${ovh > 0 ? `<span style="color:var(--text-secondary); font-size:0.65rem; border-top:1px dashed var(--line); padding-top:2px; margin-top:1px;">${escapeHtml(t("traffic_modal.wire_total", { wire: formatBytes(wire) }, `Wire Total: ${formatBytes(wire)}`))}</span>` : ""}
                     </div>
                 </div>
                 <div class="traffic-bar-stack" style="height:${stackHeightPct}%;">
-                    <div class="traffic-bar-segment segment-tx" style="height:${txPct}%;"></div>
-                    <div class="traffic-bar-segment segment-rx" style="height:${rxPct}%;"></div>
+                    <div class="traffic-bar-segment segment-tx" style="height:${barTxPct}%;"></div>
+                    <div class="traffic-bar-segment segment-rx" style="height:${barRxPct}%;"></div>
+                    ${ovh > 0 ? `<div class="traffic-bar-segment segment-overhead" style="height:${barOvhPct}%;"></div>` : ""}
                 </div>
                 ${showLabel ? `<span class="traffic-bar-label">${escapeHtml(label)}</span>` : ""}
             </div>
@@ -284,15 +323,26 @@ export function renderTrafficTable(rows) {
         const total = r.total_bytes || 0;
         const tx = r.tx_bytes || 0;
         const rx = r.rx_bytes || 0;
+        const ovh = r.overhead_bytes || 0;
+        const ovhPct = total > 0 ? ((ovh / total) * 100).toFixed(1) : "0.0";
+        const wire = r.wire_total_bytes || (total + ovh);
         const sharePct = Math.min(100, Math.round((total / totalSum) * 100));
         const { fullLabel: timeLabel } = formatTrafficBucket(r, currentTrafficPeriod);
+        const ovhTip = t("overview.overhead_tooltip", {
+            ovh: formatBytes(ovh),
+            pct: ovhPct,
+            wire: formatBytes(wire)
+        }, `Tunnel encapsulation overhead: +${formatBytes(ovh)} (+${ovhPct}%) · Wire total: ${formatBytes(wire)}`);
 
         return `
             <tr>
                 <td style="color:var(--text-primary); font-weight:600;">${escapeHtml(timeLabel)}</td>
                 <td><span class="text-cyan font-mono">↑ ${formatBytes(rx)}</span></td>
                 <td><span class="text-mint font-mono">↓ ${formatBytes(tx)}</span></td>
-                <td><span class="text-violet font-mono" style="font-weight:700;">${formatBytes(total)}</span></td>
+                <td>
+                    <span class="text-violet font-mono" style="font-weight:700;">${formatBytes(total)}</span>
+                    ${ovh > 0 ? `<span class="table-overhead-pill ltr-mono" title="${escapeHtml(ovhTip)}">⚡ +${formatBytes(ovh)} (+${ovhPct}%)</span>` : ""}
+                </td>
                 <td>
                     <div style="display:flex; align-items:center; gap:8px;">
                         <div style="flex:1; height:6px; background:rgba(255,255,255,0.08); border-radius:3px; overflow:hidden;">
@@ -406,6 +456,29 @@ export async function loadTrafficModalData() {
         if (txEl) txEl.textContent = formatBytes(totalTx);
         if (totalEl) totalEl.textContent = formatBytes(totalBytes);
         if (peakEl) peakEl.textContent = formatBytes(summary.peak_hour_bytes || 0);
+
+        const kpiGrid = document.getElementById("trafficKpiGrid");
+        const ovhCard = document.getElementById("kpiOverheadCard");
+        const ovhBytesEl = document.getElementById("kpiOverheadBytes");
+        const ovhBadgeEl = document.getElementById("kpiOverheadBadge");
+        const ovhMetaEl = document.getElementById("kpiOverheadMeta");
+        const overheadBytes = summary.total_overhead_bytes || 0;
+        const wireTotal = summary.wire_total_bytes || (totalBytes + overheadBytes);
+        const overheadPct = summary.overhead_pct || 0;
+        if (ovhCard) {
+            if (overheadBytes > 0) {
+                ovhCard.style.display = "flex";
+                if (kpiGrid) kpiGrid.classList.add("has-overhead");
+                if (ovhBytesEl) ovhBytesEl.textContent = `+${formatBytes(overheadBytes)}`;
+                if (ovhBadgeEl) ovhBadgeEl.textContent = `+${overheadPct}%`;
+                if (ovhMetaEl) {
+                    ovhMetaEl.textContent = t("traffic_modal.wire_total", { wire: formatBytes(wireTotal) }, `Wire Total: ${formatBytes(wireTotal)}`);
+                }
+            } else {
+                ovhCard.style.display = "none";
+                if (kpiGrid) kpiGrid.classList.remove("has-overhead");
+            }
+        }
 
         const cycleBytes = summary.cycle_bytes !== undefined ? summary.cycle_bytes : (summary.cycle_total !== undefined ? summary.cycle_total : 0);
         if (cycleTotalEl) cycleTotalEl.textContent = formatBytes(cycleBytes);
@@ -681,10 +754,28 @@ export async function loadOverviewTrafficChart(period = currentOverviewPeriod) {
         const totalRx = summary.total_rx_bytes !== undefined ? summary.total_rx_bytes : (summary.total_rx !== undefined ? summary.total_rx : (summary.rx_bytes || 0));
         const totalTx = summary.total_tx_bytes !== undefined ? summary.total_tx_bytes : (summary.total_tx !== undefined ? summary.total_tx : (summary.tx_bytes || 0));
         const totalBytes = summary.total_bytes || 0;
+        const totalOverhead = summary.total_overhead_bytes || 0;
+        const overheadPct = summary.overhead_pct || 0;
+        const wireTotal = summary.wire_total_bytes || (totalBytes + totalOverhead);
 
         if (kpiTotal) kpiTotal.textContent = formatBytes(totalBytes);
         if (kpiRx) kpiRx.textContent = `↑ ${formatBytes(totalRx)}`;
         if (kpiTx) kpiTx.textContent = `↓ ${formatBytes(totalTx)}`;
+
+        const ovhPill = document.getElementById("ovTrafficOverheadPill");
+        if (ovhPill) {
+            if (totalOverhead > 0) {
+                ovhPill.style.display = "inline-flex";
+                ovhPill.textContent = `⚡ +${formatBytes(totalOverhead)} (+${overheadPct}%)`;
+                ovhPill.title = t("overview.overhead_tooltip", {
+                    ovh: formatBytes(totalOverhead),
+                    pct: overheadPct,
+                    wire: formatBytes(wireTotal)
+                }, `Tunnel encapsulation overhead: +${formatBytes(totalOverhead)} (+${overheadPct}%) · Wire total: ${formatBytes(wireTotal)}`);
+            } else {
+                ovhPill.style.display = "none";
+            }
+        }
 
         // Peak computation
         if (rows.length > 0) {
@@ -731,8 +822,11 @@ export function renderOverviewTrafficBars(rows, period) {
         return;
     }
 
-    const maxVal = Math.max(...rows.map(r => r.total_bytes || 0), 1);
+    const maxVal = Math.max(...rows.map(r => r.wire_total_bytes || ((r.total_bytes || 0) + (r.overhead_bytes || 0))), 1);
     const midVal = maxVal / 2;
+    const hasAnyOverhead = rows.some(r => (r.overhead_bytes || 0) > 0);
+    const ovLegendOvh = document.getElementById("ovTrafficOverheadLegend");
+    if (ovLegendOvh) ovLegendOvh.style.display = hasAnyOverhead ? "inline-flex" : "none";
 
     const gridHtml = `
         <div class="ov-traffic-grid" aria-hidden="true">
@@ -748,13 +842,13 @@ export function renderOverviewTrafficBars(rows, period) {
         const total = r.total_bytes || 0;
         const tx = r.tx_bytes || 0;
         const rx = r.rx_bytes || 0;
+        const ovh = r.overhead_bytes || 0;
+        const { wire, barTxPct, barRxPct, barOvhPct, txSharePct, rxSharePct, ovhRatio } = computeStackedBarSegments(tx, rx, ovh);
 
-        const stackHeightPct = total > 0 ? Math.min(100, Math.max(6, Math.round((total / maxVal) * 100))) : 2;
-        const txPct = total > 0 ? Math.round((tx / total) * 100) : 0;
-        const rxPct = total > 0 ? (100 - txPct) : 0;
+        const stackHeightPct = wire > 0 ? Math.min(100, Math.max(6, Math.round((wire / maxVal) * 100))) : 2;
 
         const { shortLabel: label, fullLabel: fullTime } = formatTrafficBucket(r, period);
-        const isPeak = total === maxVal && total > 0;
+        const isPeak = wire === maxVal && wire > 0;
 
         // Smart position alignment to keep tooltip cleanly within viewport bounds
         let posClass = "pos-center";
@@ -770,13 +864,16 @@ export function renderOverviewTrafficBars(rows, period) {
                     </div>
                     <div style="font-weight:700; color:#fff;">Total: <span style="color:var(--accent-cyan); font-weight:800;">${formatBytes(total)}</span></div>
                     <div style="display:flex; flex-direction:column; gap:2px; font-size:0.68rem; margin-top:2px;">
-                        <span style="color:var(--accent-cyan); display:inline-flex; align-items:center; gap:4px;"><span style="width:6px;height:6px;border-radius:1px;background:var(--accent-cyan);display:inline-block;"></span>↑ RX: <b>${formatBytes(rx)}</b> (${rxPct}%)</span>
-                        <span style="color:var(--accent-mint); display:inline-flex; align-items:center; gap:4px;"><span style="width:6px;height:6px;border-radius:1px;background:var(--accent-mint);display:inline-block;"></span>↓ TX: <b>${formatBytes(tx)}</b> (${txPct}%)</span>
+                        <span style="color:var(--accent-cyan); display:inline-flex; align-items:center; gap:4px;"><span style="width:6px;height:6px;border-radius:1px;background:var(--accent-cyan);display:inline-block;"></span>↑ RX: <b>${formatBytes(rx)}</b> (${rxSharePct}%)</span>
+                        <span style="color:var(--accent-mint); display:inline-flex; align-items:center; gap:4px;"><span style="width:6px;height:6px;border-radius:1px;background:var(--accent-mint);display:inline-block;"></span>↓ TX: <b>${formatBytes(tx)}</b> (${txSharePct}%)</span>
+                        ${ovh > 0 ? `<span style="color:var(--accent-amber); display:inline-flex; align-items:center; gap:4px;"><span style="width:6px;height:6px;border-radius:1px;background:var(--accent-amber);display:inline-block;"></span>⚡ ${escapeHtml(t("traffic_modal.overhead_short", {}, "Overhead"))}: <b>+${formatBytes(ovh)}</b> (+${ovhRatio}%)</span>` : ""}
+                        ${ovh > 0 ? `<span style="color:var(--text-secondary); font-size:0.65rem; border-top:1px dashed var(--line); padding-top:2px; margin-top:1px;">${escapeHtml(t("traffic_modal.wire_total", { wire: formatBytes(wire) }, `Wire Total: ${formatBytes(wire)}`))}</span>` : ""}
                     </div>
                 </div>
                 <div class="traffic-bar-stack" style="height:${stackHeightPct}%;">
-                    <div class="traffic-bar-segment segment-tx" style="height:${txPct}%;"></div>
-                    <div class="traffic-bar-segment segment-rx" style="height:${rxPct}%;"></div>
+                    <div class="traffic-bar-segment segment-tx" style="height:${barTxPct}%;"></div>
+                    <div class="traffic-bar-segment segment-rx" style="height:${barRxPct}%;"></div>
+                    ${ovh > 0 ? `<div class="traffic-bar-segment segment-overhead" style="height:${barOvhPct}%;"></div>` : ""}
                 </div>
                 <span class="traffic-bar-label">${escapeHtml(label)}</span>
             </div>

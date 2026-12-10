@@ -261,9 +261,9 @@ class TestTrafficSubsystem(unittest.TestCase):
 
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
-        cursor.execute("INSERT INTO traffic_hourly VALUES ('port', '443', ?, 1000, 2000, 3000);", (hour_start,))
-        cursor.execute("INSERT INTO traffic_hourly VALUES ('port', '80', ?, 500, 500, 1000);", (hour_start,))
-        cursor.execute("INSERT INTO traffic_hourly VALUES ('tunnel', 'gre1', ?, 5000, 5000, 10000);", (hour_start,))
+        cursor.execute("INSERT INTO traffic_hourly (entity_type, entity_id, period_start, rx_bytes, tx_bytes, total_bytes) VALUES ('port', '443', ?, 1000, 2000, 3000);", (hour_start,))
+        cursor.execute("INSERT INTO traffic_hourly (entity_type, entity_id, period_start, rx_bytes, tx_bytes, total_bytes) VALUES ('port', '80', ?, 500, 500, 1000);", (hour_start,))
+        cursor.execute("INSERT INTO traffic_hourly (entity_type, entity_id, period_start, rx_bytes, tx_bytes, total_bytes) VALUES ('tunnel', 'gre1', ?, 5000, 5000, 10000);", (hour_start,))
         conn.commit()
         conn.close()
 
@@ -297,7 +297,7 @@ class TestTrafficSubsystem(unittest.TestCase):
 
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
-        cursor.execute("INSERT INTO traffic_hourly VALUES ('port', '8443', ?, 50000, 50000, 100000);", (hour_start,))
+        cursor.execute("INSERT INTO traffic_hourly (entity_type, entity_id, period_start, rx_bytes, tx_bytes, total_bytes) VALUES ('port', '8443', ?, 50000, 50000, 100000);", (hour_start,))
         conn.commit()
         conn.close()
 
@@ -308,7 +308,7 @@ class TestTrafficSubsystem(unittest.TestCase):
         # New traffic arrives after wipe
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
-        cursor.execute("INSERT INTO traffic_hourly VALUES ('port', '8443', ?, 300, 400, 700);", (hour_start,))
+        cursor.execute("INSERT INTO traffic_hourly (entity_type, entity_id, period_start, rx_bytes, tx_bytes, total_bytes) VALUES ('port', '8443', ?, 300, 400, 700);", (hour_start,))
         conn.commit()
         conn.close()
 
@@ -575,6 +575,216 @@ class TestTrafficSubsystem(unittest.TestCase):
         self.assertEqual(summary["ports"]["1"]["rx_bytes"], 5000)
         self.assertEqual(summary["ports"]["1"]["tx_bytes"], 5000)
         self.assertEqual(summary["ports"]["1"]["total_bytes"], 10000)
+
+    def test_parse_nftables_counters_extracts_packets(self):
+        """parse_nftables_counters_json extracts rx_packets and tx_packets alongside bytes."""
+        stats = parse_nftables_counters_json(SAMPLE_NFTABLES_COUNTERS_JSON, include_packets=True)
+        self.assertEqual(stats[443]["rx_packets"], 5000)
+        self.assertEqual(stats[443]["tx_packets"], 9000)
+        self.assertEqual(stats[9090]["rx_packets"], 800)
+        self.assertEqual(stats[9090]["tx_packets"], 1200)
+
+    def test_get_tunnel_overhead_bytes_per_packet(self):
+        """Validates per-packet overhead lookup across tunnel protocols and physical NICs."""
+        from core.traffic import get_tunnel_overhead_bytes_per_packet
+        self.assertEqual(get_tunnel_overhead_bytes_per_packet("esp1"), 56)
+        self.assertEqual(get_tunnel_overhead_bytes_per_packet("gre16"), 24)
+        self.assertEqual(get_tunnel_overhead_bytes_per_packet("ipip1"), 20)
+        self.assertEqual(get_tunnel_overhead_bytes_per_packet("awg0"), 60)
+        self.assertEqual(get_tunnel_overhead_bytes_per_packet("bh2"), 40)
+        self.assertEqual(get_tunnel_overhead_bytes_per_packet("xhttp1"), 0)
+        self.assertEqual(get_tunnel_overhead_bytes_per_packet("ens33"), 0)
+        self.assertEqual(get_tunnel_overhead_bytes_per_packet(""), 0)
+
+    def test_tunnel_overhead_accounting_summary_timeseries_and_reset(self):
+        """Tests per-port and per-tunnel overhead accumulation, global non-double-counting, timeseries, and resets."""
+        collector = TrafficCollector(db_path=self.db_path)
+
+        # Cycle 1: Baseline
+        with patch("core.traffic.read_haproxy_port_stats", return_value={}), \
+             patch("core.traffic.read_nftables_port_stats", return_value={
+                 9101: {"rx_bytes": 1000, "tx_bytes": 100, "rx_packets": 10, "tx_packets": 1},
+             }), \
+             patch("core.traffic.read_proc_net_dev", return_value={
+                 "esp1": {"rx_bytes": 100, "tx_bytes": 1000, "rx_packets": 1, "tx_packets": 10},
+             }):
+            collector.collect_cycle(
+                ports=[9101],
+                tunnel_ifaces=["esp1"],
+                port_method_map={9101: "nftables_dsr_synack"},
+                port_tunnel_map={9101: "esp1"},
+            )
+
+        # Cycle 2: +100 rx pkts / +10 tx pkts -> 110 pkts * 56 B = 6160 B overhead
+        with patch("core.traffic.read_haproxy_port_stats", return_value={}), \
+             patch("core.traffic.read_nftables_port_stats", return_value={
+                 9101: {"rx_bytes": 11000, "tx_bytes": 700, "rx_packets": 110, "tx_packets": 11},
+             }), \
+             patch("core.traffic.read_proc_net_dev", return_value={
+                 "esp1": {"rx_bytes": 700, "tx_bytes": 11000, "rx_packets": 11, "tx_packets": 110},
+             }):
+            collector.collect_cycle(
+                ports=[9101],
+                tunnel_ifaces=["esp1"],
+                port_method_map={9101: "nftables_dsr_synack"},
+                port_tunnel_map={9101: "esp1"},
+            )
+
+        # Port summary check
+        p_sum = get_traffic_summary(period="24h", entity_type="port", entity_id="9101", db_path=self.db_path)
+        self.assertEqual(p_sum["total_bytes"], 10600)
+        self.assertEqual(p_sum["total_overhead_bytes"], 6160)
+        self.assertEqual(p_sum["wire_total_bytes"], 16760)
+        self.assertAlmostEqual(p_sum["overhead_pct"], 58.1, places=1)
+        self.assertEqual(p_sum["path_breakdown"][0]["overhead_bytes"], 6160)
+
+        # Global summary check (uses tunnel overhead to avoid double counting port + tunnel)
+        g_sum = get_traffic_summary(period="24h", db_path=self.db_path)
+        self.assertEqual(g_sum["total_overhead_bytes"], 6160)
+        self.assertEqual(g_sum["cycle_overhead_bytes"], 6160)
+        self.assertTrue(any(it.get("overhead_bytes") == 6160 for it in g_sum["type_breakdown"]))
+
+        # Timeseries check
+        ts = get_traffic_timeseries(period="24h", entity_type="port", entity_id="9101", db_path=self.db_path)
+        self.assertEqual(len(ts), 1)
+        self.assertEqual(ts[0]["overhead_bytes"], 6160)
+        self.assertEqual(ts[0]["wire_total_bytes"], 16760)
+
+        # Reset billing cycle preserves historical overhead but clears cycle_overhead_bytes
+        reset_res = reset_traffic_counter(entity_type="port", entity_id="9101", wipe_history=False, db_path=self.db_path)
+        self.assertTrue(reset_res["success"])
+        p_after = get_traffic_summary(period="24h", entity_type="port", entity_id="9101", db_path=self.db_path)
+        self.assertEqual(p_after["cycle_overhead_bytes"], 0)
+        self.assertEqual(p_after["cycle_wire_bytes"], 0)
+        self.assertEqual(p_after["total_overhead_bytes"], 6160)
+
+    def test_legacy_sqlite_migration_adds_overhead_columns(self):
+        """Verifies idempotent schema migration when opening a legacy DB without overhead columns."""
+        legacy_db = os.path.join(self.temp_dir, "legacy.db")
+        conn = sqlite3.connect(legacy_db)
+        conn.execute("""
+            CREATE TABLE traffic_hourly (
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                period_start INTEGER NOT NULL,
+                rx_bytes INTEGER DEFAULT 0,
+                tx_bytes INTEGER DEFAULT 0,
+                total_bytes INTEGER DEFAULT 0,
+                PRIMARY KEY (entity_type, entity_id, period_start)
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE traffic_resets (
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                reset_timestamp REAL NOT NULL,
+                reset_offset_rx INTEGER DEFAULT 0,
+                reset_offset_tx INTEGER DEFAULT 0,
+                PRIMARY KEY (entity_type, entity_id)
+            );
+        """)
+        hour_start = int(time.time() // 3600) * 3600
+        conn.execute("INSERT INTO traffic_hourly VALUES ('port', '443', ?, 1000, 2000, 3000);", (hour_start,))
+        conn.commit()
+        conn.close()
+
+        # Querying directly on legacy DB should self-migrate cleanly
+        s = get_traffic_summary(period="24h", db_path=legacy_db)
+        self.assertEqual(s["total_bytes"], 3000)
+        self.assertEqual(s["total_overhead_bytes"], 0)
+        ts = get_traffic_timeseries(period="24h", db_path=legacy_db)
+        self.assertEqual(len(ts), 1)
+        self.assertEqual(ts[0]["overhead_bytes"], 0)
+
+    def test_parse_nftables_counters_malformed_and_negative_values(self):
+        """Malformed, null, or negative counter entries must not abort valid sibling counters."""
+        payload = json.dumps({
+            "nftables": [
+                {"counter": {"name": "cnt_in_443", "bytes": "bad_str", "packets": 10}},
+                {"counter": {"name": "cnt_out_443", "bytes": None, "packets": None}},
+                {"counter": {"name": "cnt_in_8080", "bytes": -500, "packets": -20}},
+                {"counter": {"name": "cnt_in_9101", "bytes": 4096, "packets": 100}},
+                {"counter": {"name": "cnt_out_9101", "bytes": 512, "packets": 8}},
+            ]
+        })
+        stats = parse_nftables_counters_json(payload, include_packets=True)
+        # 'bad_str' is skipped while None/negative normalize safely to 0 without aborting 9101
+        self.assertEqual(stats[443], {"rx_bytes": 0, "tx_bytes": 0, "rx_packets": 0, "tx_packets": 0})
+        self.assertEqual(stats[8080], {"rx_bytes": 0, "tx_bytes": 0, "rx_packets": 0, "tx_packets": 0})
+        self.assertEqual(stats[9101], {"rx_bytes": 4096, "tx_bytes": 512, "rx_packets": 100, "tx_packets": 8})
+
+    def test_summary_method_and_tunnel_type_all_overhead_aggregation(self):
+        """get_traffic_summary aggregates overhead cleanly when entity_type='method' or 'tunnel_type' with entity_id='all'."""
+        collector = TrafficCollector(db_path=self.db_path)
+
+        with patch("core.traffic.read_haproxy_port_stats", return_value={}), \
+             patch("core.traffic.read_nftables_port_stats", return_value={
+                 9101: {"rx_bytes": 1000, "tx_bytes": 100, "rx_packets": 10, "tx_packets": 1},
+             }), \
+             patch("core.traffic.read_proc_net_dev", return_value={
+                 "gre16": {"rx_bytes": 100, "tx_bytes": 1000, "rx_packets": 1, "tx_packets": 10},
+             }):
+            collector.collect_cycle(
+                ports=[9101],
+                tunnel_ifaces=["gre16"],
+                port_method_map={9101: "nftables_dsr"},
+                port_tunnel_map={9101: "gre16"},
+            )
+
+        with patch("core.traffic.read_haproxy_port_stats", return_value={}), \
+             patch("core.traffic.read_nftables_port_stats", return_value={
+                 9101: {"rx_bytes": 3000, "tx_bytes": 300, "rx_packets": 60, "tx_packets": 1},
+             }), \
+             patch("core.traffic.read_proc_net_dev", return_value={
+                 "gre16": {"rx_bytes": 300, "tx_bytes": 3000, "rx_packets": 1, "tx_packets": 60},
+             }):
+            collector.collect_cycle(
+                ports=[9101],
+                tunnel_ifaces=["gre16"],
+                port_method_map={9101: "nftables_dsr"},
+                port_tunnel_map={9101: "gre16"},
+            )
+
+        # 50 pkts * 24 B (GRE) = 1200 B overhead; payload = 2000 + 200 = 2200 B
+        m_sum = get_traffic_summary(period="24h", entity_type="method", entity_id="all", db_path=self.db_path)
+        self.assertEqual(m_sum["total_bytes"], 2200)
+        self.assertEqual(m_sum["total_overhead_bytes"], 1200)
+        self.assertEqual(m_sum["wire_total_bytes"], 3400)
+        self.assertAlmostEqual(m_sum["overhead_pct"], 54.5, places=1)
+
+        t_gre = get_traffic_summary(period="24h", entity_type="tunnel_type", entity_id="gre", db_path=self.db_path)
+        self.assertEqual(t_gre["total_overhead_bytes"], 1200)
+        t_all = get_traffic_summary(period="24h", entity_type="tunnel_type", entity_id="all", db_path=self.db_path)
+        self.assertEqual(t_all["total_overhead_bytes"], 2400)
+
+    def test_packet_counter_reset_never_produces_negative_overhead(self):
+        """When nftables or /proc/net/dev packet counters drop (reload/reboot), overhead delta stays non-negative."""
+        collector = TrafficCollector(db_path=self.db_path)
+
+        with patch("core.traffic.read_haproxy_port_stats", return_value={}), \
+             patch("core.traffic.read_nftables_port_stats", return_value={
+                 9101: {"rx_bytes": 50000, "tx_bytes": 5000, "rx_packets": 500, "tx_packets": 50},
+             }), \
+             patch("core.traffic.read_proc_net_dev", return_value={}):
+            collector.collect_cycle(
+                ports=[9101],
+                port_method_map={9101: "nftables_dsr"},
+                port_tunnel_map={9101: "esp1"},
+            )
+
+        # Counter resets to lower packet count (10 rx, 2 tx -> 12 * 56 = 672 B)
+        with patch("core.traffic.read_haproxy_port_stats", return_value={}), \
+             patch("core.traffic.read_nftables_port_stats", return_value={
+                 9101: {"rx_bytes": 1000, "tx_bytes": 100, "rx_packets": 10, "tx_packets": 2},
+             }), \
+             patch("core.traffic.read_proc_net_dev", return_value={}):
+            res = collector.collect_cycle(
+                ports=[9101],
+                port_method_map={9101: "nftables_dsr"},
+                port_tunnel_map={9101: "esp1"},
+            )
+            self.assertEqual(res["deltas"]["port:9101"]["ovh"], 672)
+            self.assertGreaterEqual(res["deltas"]["port:9101"]["ovh"], 0)
 
 
 if __name__ == "__main__":

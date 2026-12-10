@@ -1,12 +1,13 @@
 {
-  "last_updated": "2026-12-08T06:40:00+03:30",
-  "active_task": "1-Click Live SSH Connectivity Test for Server Nodes (v1.27.0)",
+  "last_updated": "2026-12-10T11:30:00+03:30",
+  "active_task": "Tunnel Encapsulation Overhead Accounting & UI Display (v1.28.0)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Implemented core/ookla_speedtest.py with official Ookla CLI detection, auto-install + peer SSH relay fallback, parallel execution, strict speedtest.net URL XSS validation, and POST /api/tunnels/ookla",
-    "Built polished user-friendly Ookla server comparison cards (Download/Upload progress bars, Ping, Jitter, Loss, ISP, clickable Result Link + Copy Link) in web/js/modules/ookla_speedtest.js and unified 3-tab modal in web/js/modules/tunnel_speedtest.js",
-    "Added 1-click live SSH connectivity & RTT test (test_registered_node_ssh + POST /api/nodes/{id}/test-ssh + Canvas card button + Inspector button/pill + EN/FA i18n + unit/API tests)"
+    "Added per-packet tunnel encapsulation overhead accounting (TUNNEL_OVERHEAD_BYTES_PER_PKT, packet extraction, SQLite overhead_bytes & reset_offset_overhead migrations, non-double-counting summary & timeseries) in core/traffic.py",
+    "Resolved per-port egress tunnel interface mapping (tunnel_iface, LB backends, cached get_route_interface fallback) in core/engine.py",
+    "Added user-friendly overhead KPI card, amber chart segments & tooltips, breakdown chips, table pills, and EN/FA i18n across web/index.html, web/js/modules/traffic.js, web/js/modules/i18n.js, web/css/components.css, and web/style.css",
+    "Hardened edge cases (malformed nftables counters, method/tunnel_type aggregation, packet counter wrap-around, tooltip payload shares) and bumped synchronized SemVer to v1.28.0"
   ],
   "next_steps": [],
   "notes": "Verified via python .agents/scripts/verify-all.py and graphify update ."

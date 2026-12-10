@@ -21,7 +21,7 @@ XForwarder/
 │   ├── auto_updater.py    # Unattended hourly auto-update scheduler, restart reconciliation & failure backoff
 │   ├── metrics.py         # 50-probe packet loss engine, 15m SQLite scheduler, target deduplicator & 30d retention
 │   ├── route_quality.py   # Two-tier quality scoring, sliding window, hysteresis, streak confirmation
-│   ├── traffic.py         # Kernel & proxy byte accounting, hourly rollups, SQLite persistence
+│   ├── traffic.py         # Kernel & proxy byte accounting, tunnel encapsulation overhead estimation, hourly rollups, SQLite persistence
 │   ├── haproxy_parser.py  # HAProxy configuration parser, backup locator, and rule importer
 │   ├── nftables_parser.py # Active kernel NFTables & iptables DNAT parser, backup creator & handle-based deconfliction
 │   ├── ssh_nodes.py       # Multi-node SSH orchestration (OpenSSH + SSH_ASKPASS, Ed25519 enrollment, SOCKS5 fallback) & hardware profiler

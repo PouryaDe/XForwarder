@@ -2634,6 +2634,14 @@ class XForwarderEngine:
                             web_port = int((self.config.get("web") or {}).get("port", 8090) or 8090)
                             port_range_map: Dict[int, int] = {}
                             port_method_map: Dict[int, str] = {}
+                            port_tunnel_map: Dict[int, str] = {}
+                            target_iface_cache: Dict[str, str] = {}
+                            for t_item in (self.runtime_state.get("tunnel_interfaces") or []):
+                                if isinstance(t_item, dict):
+                                    t_name = str(t_item.get("name") or "").strip()
+                                    p_ip = str(t_item.get("peer_ip") or "").strip()
+                                    if t_name and p_ip:
+                                        target_iface_cache[p_ip] = t_name
                             for r in rules:
                                 r_port = r.get("port")
                                 if not r_port:
@@ -2645,6 +2653,22 @@ class XForwarderEngine:
                                     act_d = next((d for d in r.get("destinations", []) if d.get("enabled", True)), None)
                                 if act_d and is_nftables_type(act_d.get("type")):
                                     port_method_map[r_port_int] = str(act_d.get("type")).lower().strip()
+                                    t_iface = str(act_d.get("tunnel_iface") or "").strip()
+                                    t_target = str(act_d.get("target") or "").strip().strip("[]")
+                                    if not t_iface or not t_target:
+                                        # Fall back to the first enabled LB backend when top-level target/iface is unset
+                                        lb_backends = get_destination_backends(act_d)
+                                        if lb_backends:
+                                            if not t_iface:
+                                                t_iface = str(lb_backends[0].get("tunnel_iface") or "").strip()
+                                            if not t_target:
+                                                t_target = str(lb_backends[0].get("target") or "").strip().strip("[]")
+                                    if not t_iface and t_target:
+                                        if t_target not in target_iface_cache:
+                                            target_iface_cache[t_target] = (get_route_interface(t_target) or "").strip()
+                                        t_iface = target_iface_cache[t_target]
+                                    if t_iface:
+                                        port_tunnel_map[r_port_int] = t_iface
                                 s_p, e_p, _ = get_rule_port_bounds(r)
                                 # Map wildcard exclusions or split sub-intervals to canonical rule port
                                 if self._build_nft_excl_expr(r, prot_ports):
@@ -2658,7 +2682,8 @@ class XForwarderEngine:
                             self._traffic_collector.collect_cycle(
                                 ports=rule_ports_list,
                                 port_range_map=port_range_map,
-                                port_method_map=port_method_map
+                                port_method_map=port_method_map,
+                                port_tunnel_map=port_tunnel_map
                             )
                             self._last_traffic_cycle = now_ts
                         except Exception:

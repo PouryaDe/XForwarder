@@ -163,6 +163,7 @@ export const TRANSLATIONS = {
         "overview.full_analytics": "Full Analytics",
         "overview.traffic_total": "24h Total Traffic",
         "overview.traffic_total_sub": "All active ports & tunnels",
+        "overview.overhead_tooltip": "Tunnel encapsulation overhead: +{ovh} (+{pct}%) · Wire total: {wire}",
         "overview.download_rx": "Download (RX)",
         "overview.download_rx_sub": "Client inbound stream",
         "overview.upload_tx": "Upload (TX)",
@@ -715,6 +716,10 @@ export const TRANSLATIONS = {
         "traffic_modal.col_share": "Share",
         "traffic_modal.wipe_history": "Wipe History",
         "traffic_modal.close": "Close",
+        "traffic_modal.overhead_title": "Tunnel Overhead",
+        "traffic_modal.overhead_meta": "Encapsulation headers",
+        "traffic_modal.wire_total": "Wire Total: {wire}",
+        "traffic_modal.overhead_short": "Overhead",
 
         // Modals: Switch Decision Logs
         "switch_logs.title": "Switch Decision Logs",
@@ -1414,6 +1419,7 @@ export const TRANSLATIONS = {
         "overview.full_analytics": "تحلیل کامل",
         "overview.traffic_total": "کل ترافیک ۲۴ ساعت",
         "overview.traffic_total_sub": "تمامی پورت‌ها و تونل‌های فعال",
+        "overview.overhead_tooltip": "سربار انکپسولیشن تونل: +{ovh} (+{pct}%) · مصرف واقعی روی سیم: {wire}",
         "overview.download_rx": "دانلود (ورودی)",
         "overview.download_rx_sub": "ترافیک ورودی کاربران",
         "overview.upload_tx": "آپلود (خروجی)",
@@ -1966,6 +1972,10 @@ export const TRANSLATIONS = {
         "traffic_modal.col_share": "سهم درصد",
         "traffic_modal.wipe_history": "حذف کامل سوابق",
         "traffic_modal.close": "بستن",
+        "traffic_modal.overhead_title": "سربار تونل",
+        "traffic_modal.overhead_meta": "هدرهای انکپسولیشن",
+        "traffic_modal.wire_total": "کل روی سیم: {wire}",
+        "traffic_modal.overhead_short": "سربار",
 
         // Modals: Switch Decision Logs
         "switch_logs.title": "لاگ‌های تصمیم‌گیری جابجایی مسیر",
