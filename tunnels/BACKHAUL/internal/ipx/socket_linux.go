@@ -12,19 +12,26 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
 type carrier struct {
-	codec           *Codec
-	rx, tx, wake    int
-	closed          atomic.Bool
-	readMu, writeMu sync.Mutex
-	destination     *unix.SockaddrInet4
-	sequence        uint32
-	rxBuf, txBuf    []byte
-	rxPoll, txPoll  [2]unix.PollFd
+	codec             *Codec
+	rx, tx, wake      int
+	closed            atomic.Bool
+	readMu, writeMu   sync.Mutex
+	destination       *unix.SockaddrInet4
+	isn               uint32
+	sequence          uint32
+	peerAck           atomic.Uint32
+	ipID              atomic.Uint32
+	lastRxUnix        atomic.Int64
+	lastCtrlReplyUnix atomic.Int64
+	handshakeDone     atomic.Bool
+	rxBuf, txBuf      []byte
+	rxPoll, txPoll    [2]unix.PollFd
 }
 
 func htons(v uint16) uint16 {
@@ -128,11 +135,14 @@ func openCarrier(s *settings) (*carrier, error) {
 	if err != nil {
 		return nil, err
 	}
-	var seed [4]byte
+	var seed [8]byte
 	if err = randomFull(seed[:]); err != nil {
 		return nil, err
 	}
-	c.sequence = binary.BigEndian.Uint32(seed[:])
+	c.isn = binary.BigEndian.Uint32(seed[:4])
+	c.sequence = c.isn + 1
+	c.ipID.Store(binary.BigEndian.Uint32(seed[4:8]))
+	c.lastRxUnix.Store(time.Now().Unix())
 	c.rxPoll = [2]unix.PollFd{{Fd: int32(c.rx), Events: unix.POLLIN}, {Fd: int32(c.wake), Events: unix.POLLIN}}
 	c.txPoll = [2]unix.PollFd{{Fd: int32(c.tx), Events: unix.POLLOUT}, {Fd: int32(c.wake), Events: unix.POLLIN}}
 	ok = true
@@ -164,6 +174,14 @@ func (c *carrier) wait(fds *[2]unix.PollFd) error {
 }
 
 func (c *carrier) ReadFrameInto() ([]byte, error) {
+	frame, _, _, err := c.ReadFrameWithMetaInto()
+	return frame, err
+}
+
+// ReadFrameWithMetaInto receives the next IPX payload frame (handling TCP
+// handshake control packets internally with strict role and rate limits).
+// Callers must invoke OnAuthenticatedTCP after AEAD authentication succeeds.
+func (c *carrier) ReadFrameWithMetaInto() ([]byte, uint32, uint32, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 	for !c.closed.Load() {
@@ -174,11 +192,11 @@ func (c *carrier) ReadFrameInto() ([]byte, error) {
 			}
 			if errors.Is(err, unix.EAGAIN) {
 				if werr := c.wait(&c.rxPoll); werr != nil {
-					return nil, werr
+					return nil, 0, 0, werr
 				}
 				continue
 			}
-			return nil, err
+			return nil, 0, 0, err
 		}
 		if n > c.codec.s.OuterMTU {
 			continue
@@ -187,13 +205,53 @@ func (c *carrier) ReadFrameInto() ([]byte, error) {
 		if !ok || link.Pkttype == unix.PACKET_OUTGOING {
 			continue
 		}
-		frame, err := c.codec.Decode(c.rxBuf[:n])
+		frame, flags, peerSeq, peerLen, tsVal, err := c.codec.DecodeTCPMeta(c.rxBuf[:n])
 		if err != nil {
 			continue
 		}
-		return frame, nil
+		if c.codec.s.Profile == "tcp" && len(frame) == 0 {
+			now := time.Now().Unix()
+			switch flags {
+			case 0x02: // SYN -> only server replies SYN-ACK (rate-limited to 1/s)
+				if c.codec.s.Role == "server" && c.allowCtrlReply(now) {
+					c.peerAck.Store(peerSeq + 1)
+					_ = c.sendTCPControl(0x12, peerSeq+1, true, tsVal)
+				}
+			case 0x12: // SYN-ACK -> only client replies ACK (rate-limited to 1/s)
+				if c.codec.s.Role == "client" && c.allowCtrlReply(now) {
+					c.peerAck.Store(peerSeq + 1)
+					c.handshakeDone.Store(true)
+					_ = c.sendTCPControl(0x10, peerSeq+1, false, 0)
+				}
+			case 0x10: // pure ACK
+				if c.codec.s.Role == "server" {
+					c.handshakeDone.Store(true)
+				}
+			}
+			continue
+		}
+		return frame, peerSeq, peerLen, nil
 	}
-	return nil, io.ErrClosedPipe
+	return nil, 0, 0, io.ErrClosedPipe
+}
+
+func (c *carrier) allowCtrlReply(now int64) bool {
+	prev := c.lastCtrlReplyUnix.Load()
+	if now-prev < 1 {
+		return false
+	}
+	return c.lastCtrlReplyUnix.CompareAndSwap(prev, now)
+}
+
+// OnAuthenticatedTCP advances peer TCP acknowledgement state only after a
+// received data frame passes AEAD authentication.
+func (c *carrier) OnAuthenticatedTCP(peerSeq, peerLen uint32) {
+	if c.codec.s.Profile != "tcp" || peerLen == 0 {
+		return
+	}
+	c.peerAck.Store(peerSeq + peerLen)
+	c.lastRxUnix.Store(time.Now().Unix())
+	c.handshakeDone.Store(true)
 }
 
 func (c *carrier) ReadFrame() ([]byte, error) {
@@ -204,20 +262,9 @@ func (c *carrier) ReadFrame() ([]byte, error) {
 	return append([]byte(nil), frame...), nil
 }
 
-func (c *carrier) WriteFrame(frame []byte) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if c.closed.Load() {
-		return io.ErrClosedPipe
-	}
-	c.sequence += uint32(len(frame))
-	packet, err := c.codec.EncodeInto(c.txBuf[:0], frame, c.sequence)
-	if err != nil {
-		return err
-	}
-	c.txBuf = packet
+func (c *carrier) sendRawPacket(packet []byte) error {
 	for !c.closed.Load() {
-		err = unix.Sendto(c.tx, packet, 0, c.destination)
+		err := unix.Sendto(c.tx, packet, 0, c.destination)
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
@@ -230,6 +277,68 @@ func (c *carrier) WriteFrame(frame []byte) error {
 		return err
 	}
 	return io.ErrClosedPipe
+}
+
+func (c *carrier) sendTCPControl(flags byte, ack uint32, withOptions bool, tsEcr uint32) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed.Load() {
+		return io.ErrClosedPipe
+	}
+	// SYN / SYN-ACK always advertise the fixed initial sequence number (c.isn)
+	// so retransmissions never drift c.sequence ahead of c.isn + 1.
+	seq := c.sequence
+	if flags == 0x02 || flags == 0x12 {
+		seq = c.isn
+	}
+	ipid := uint16(c.ipID.Add(1))
+	tsVal := uint32(time.Now().UnixMilli())
+	var buf [60]byte
+	pkt := c.codec.EncodeTCPControl(buf[:0], TCPMeta{
+		Seq:    seq,
+		Ack:    ack,
+		Flags:  flags,
+		Window: 64240,
+		IPID:   ipid,
+	}, withOptions, tsVal, tsEcr)
+	return c.sendRawPacket(pkt)
+}
+
+// SendSYN emits a 40-byte Linux-shaped TCP SYN to prime stateful firewalls.
+func (c *carrier) SendSYN() error {
+	return c.sendTCPControl(0x02, 0, true, 0)
+}
+
+func (c *carrier) WriteFrame(frame []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed.Load() {
+		return io.ErrClosedPipe
+	}
+	seq := c.sequence
+	c.sequence += uint32(len(frame))
+	ipid := uint16(c.ipID.Add(1))
+	ack := c.peerAck.Load()
+	if ack == 0 {
+		ack = 1
+	}
+	flags := byte(0x18)
+	if len(frame) >= 1000 {
+		flags = 0x10
+	}
+	win := uint16(501 + (ipid & 0x01ff))
+	packet, err := c.codec.EncodeWithMetaInto(c.txBuf[:0], frame, TCPMeta{
+		Seq:    seq,
+		Ack:    ack,
+		Flags:  flags,
+		Window: win,
+		IPID:   ipid,
+	})
+	if err != nil {
+		return err
+	}
+	c.txBuf = packet
+	return c.sendRawPacket(packet)
 }
 
 func (c *carrier) Close() error {

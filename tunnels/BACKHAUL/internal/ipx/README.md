@@ -5,8 +5,11 @@ This package creates an exclusive Linux TUN and carries its IP packets through
 one of six distinct IPv4 outer profiles: ICMP (1), IPIP (4), raw TCP (6), UDP
 (17), GRE (47) or BIP (58). BIP uses the number recovered from the supplied
 binary. It can also use an explicitly configured nonconflicting protocol number.
-TCP means a real 20-byte TCP header with PSH/ACK and a checksum, without a kernel
-TCP handshake or retransmission. UDP and ICMP have their own eight-byte headers;
+TCP means a real 20-byte (or 40-byte with MSS/SACK/Timestamps/WScale=7 options
+on `SYN`/`SYN-ACK`) TCP header with an initial 3-way handshake, advancing
+sequence/acknowledgement state (updated only after AEAD authentication),
+natural `ACK`/`PSH+ACK` flags, fluctuating receive window, and checksum, without
+kernel TCP stream retransmission. UDP and ICMP have their own eight-byte headers;
 GRE has the four-byte version-zero `0000 0800` header. These are packet carriers,
 not claims of interoperability with kernel IPIP/GRE tunnel devices when the
 payload contains encrypted application records.
@@ -46,9 +49,13 @@ spoof overrides do not change the key context. Keys are base64 encodings of
 16–128 secret bytes; 32 random bytes are recommended. The default iteration
 count is 100,000; accepted explicit counts are 10,000–1,000,000.
 
-Every fragment has an independent full random 96-bit AEAD nonce, random sender
-startup epoch and monotonically increasing authenticated sequence. The 64-byte
-header is authenticated as additional data:
+Every fragment has an independent 96-bit AEAD nonce (derived via an HKDF-keyed
+AES PRF in encrypted mode so no counter or prefix repeats on the wire), random
+sender startup epoch and monotonically increasing authenticated sequence. In
+encrypted mode, the 64-byte `BHX2` header is authenticated as additional data
+and its 52 non-nonce bytes (`[0:16]` and `[28:64]`) are XOR-masked with
+AES-CTR(`hdrMaskKey`, nonce) before transmission so zero plaintext magic or
+fixed identifiers appear on the wire:
 
 | Offset | Bytes | Field |
 | --- | --- | --- |

@@ -27,6 +27,9 @@ const plainFlag = 1
 type Session struct {
 	s             *settings
 	tx, rx        cipher.AEAD
+	txMask        cipher.Block
+	rxMask        cipher.Block
+	txNonce       cipher.Block
 	sid           [8]byte
 	epoch         [8]byte
 	noncePrefix   [4]byte
@@ -105,6 +108,24 @@ func NewSession(c Config) (*Session, error) {
 	if v.rx, err = makeCipher(s.direction ^ 1); err != nil {
 		return nil, err
 	}
+	makeMaskBlock := func(label string, direction byte) (cipher.Block, error) {
+		key := make([]byte, 32)
+		reader := hkdf.New(sha256.New, base, []byte(s.context), append([]byte(label), direction))
+		if _, e := io.ReadFull(reader, key); e != nil {
+			return nil, e
+		}
+		defer clear(key)
+		return aes.NewCipher(key)
+	}
+	if v.txMask, err = makeMaskBlock("IPX-v2-hdr-mask|", s.direction); err != nil {
+		return nil, err
+	}
+	if v.rxMask, err = makeMaskBlock("IPX-v2-hdr-mask|", s.direction^1); err != nil {
+		return nil, err
+	}
+	if v.txNonce, err = makeMaskBlock("IPX-v2-nonce-prf|", s.direction); err != nil {
+		return nil, err
+	}
 	return v, nil
 }
 
@@ -124,6 +145,42 @@ func ValidInnerPacket(packet []byte) bool {
 	}
 }
 
+// maskHeaderInPlace XOR-masks the non-nonce header bytes (h[0:16] and h[28:64])
+// using AES-CTR keyed by block and the 12-byte PRF nonce in h[16:28]. The
+// operation is self-inverse and zero-allocation, eliminating static wire magic.
+func maskHeaderInPlace(block cipher.Block, h []byte) {
+	if block == nil || len(h) < HeaderSize {
+		return
+	}
+	var ctr [16]byte
+	var ks [16]byte
+	copy(ctr[:12], h[16:28])
+
+	ctr[15] = 1
+	block.Encrypt(ks[:], ctr[:])
+	for i := 0; i < 16; i++ {
+		h[i] ^= ks[i]
+	}
+
+	ctr[15] = 2
+	block.Encrypt(ks[:], ctr[:])
+	for i := 0; i < 16; i++ {
+		h[28+i] ^= ks[i]
+	}
+
+	ctr[15] = 3
+	block.Encrypt(ks[:], ctr[:])
+	for i := 0; i < 16; i++ {
+		h[44+i] ^= ks[i]
+	}
+
+	ctr[15] = 4
+	block.Encrypt(ks[:], ctr[:])
+	for i := 0; i < 4; i++ {
+		h[60+i] ^= ks[i]
+	}
+}
+
 func (v *Session) writeHeader(h []byte, index, count, totalLen, partLen int) {
 	copy(h, "BHX2")
 	h[4] = 2
@@ -136,8 +193,17 @@ func (v *Session) writeHeader(h []byte, index, count, totalLen, partLen int) {
 	h[7] = v.s.direction
 	copy(h[8:16], v.sid[:])
 	v.sequence++
-	copy(h[16:20], v.noncePrefix[:])
-	binary.BigEndian.PutUint64(h[20:28], v.sequence)
+	if v.txNonce != nil {
+		var blk [16]byte
+		copy(blk[0:4], v.noncePrefix[:])
+		binary.BigEndian.PutUint64(blk[4:12], v.sequence)
+		copy(blk[12:16], v.epoch[:4])
+		v.txNonce.Encrypt(blk[:], blk[:])
+		copy(h[16:28], blk[:12])
+	} else {
+		copy(h[16:20], v.noncePrefix[:])
+		binary.BigEndian.PutUint64(h[20:28], v.sequence)
+	}
 	copy(h[28:36], v.epoch[:])
 	binary.BigEndian.PutUint64(h[36:44], v.sequence)
 	binary.BigEndian.PutUint64(h[44:52], v.idCounter)
@@ -177,7 +243,9 @@ func (v *Session) EncodeSingleInto(packet, dst []byte) ([]byte, bool, error) {
 	v.idCounter++
 	v.writeHeader(dst, 0, 1, len(packet), len(packet))
 	if v.tx != nil {
-		return v.tx.Seal(dst, dst[16:28], packet, dst[:HeaderSize]), true, nil
+		out := v.tx.Seal(dst, dst[16:28], packet, dst[:HeaderSize])
+		maskHeaderInPlace(v.txMask, out[:HeaderSize])
+		return out, true, nil
 	}
 	return append(dst, packet...), true, nil
 }
@@ -207,7 +275,9 @@ func (v *Session) EncodePacket(packet []byte) ([][]byte, error) {
 		h := make([]byte, HeaderSize, HeaderSize+len(part)+overhead)
 		v.writeHeader(h, index, count, len(packet), len(part))
 		if v.tx != nil {
-			frames = append(frames, v.tx.Seal(h, h[16:28], part, h))
+			sealed := v.tx.Seal(h, h[16:28], part, h)
+			maskHeaderInPlace(v.txMask, sealed[:HeaderSize])
+			frames = append(frames, sealed)
 		} else {
 			frames = append(frames, append(h, part...))
 		}
@@ -279,7 +349,12 @@ func (v *Session) DecodePacketInto(frame []byte, now time.Time, dst []byte) ([]b
 	if len(frame) < HeaderSize || len(frame) > v.s.OuterMTU-20-profileHeader(v.s.Profile) {
 		return nil, ErrPacket
 	}
-	h := frame[:HeaderSize]
+	var hdr [HeaderSize]byte
+	copy(hdr[:], frame[:HeaderSize])
+	if v.rxMask != nil {
+		maskHeaderInPlace(v.rxMask, hdr[:])
+	}
+	h := hdr[:]
 	if !bytes.Equal(h[:4], []byte("BHX2")) || h[4] != 2 || h[5]&^byte(plainFlag) != 0 || h[6] != v.s.protocol || h[7] != v.s.direction^1 || !hmac.Equal(h[8:16], v.sid[:]) || !bytes.Equal(h[60:64], []byte{0, 0, 0, 0}) {
 		return nil, ErrPacket
 	}

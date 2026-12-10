@@ -153,3 +153,85 @@ func TestExplicitICMPTypeCodeAndImmutablePointers(t *testing.T) {
 		t.Fatal("unexpected ICMP type/code admitted")
 	}
 }
+
+func TestTCPStealthFlagsAckAndHandshake(t *testing.T) {
+	a, b := pair("tcp", "aes256")
+	tx, err := NewCodec(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rx, err := NewCodec(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1. SYN with 40-byte Linux TCP options
+	syn := tx.EncodeTCPControl(nil, TCPMeta{Seq: 1000, Ack: 0, Flags: 0x02, Window: 64240, IPID: 42}, true, 123456, 0)
+	if len(syn) != 60 || syn[20+12] != 0xa0 || syn[20+13] != 0x02 {
+		t.Fatalf("unexpected SYN shape: len=%d doff=0x%x flags=0x%x", len(syn), syn[20+12], syn[20+13])
+	}
+	payload, flags, peerSeq, peerLen, tsVal, err := rx.DecodeTCPMeta(syn)
+	if err != nil || payload != nil || flags != 0x02 || peerSeq != 1000 || peerLen != 0 || tsVal != 123456 {
+		t.Fatalf("SYN decode failed: err=%v flags=0x%x seq=%d len=%d ts=%d", err, flags, peerSeq, peerLen, tsVal)
+	}
+	// 2. SYN-ACK reply echoing peer TSval
+	synAck := rx.EncodeTCPControl(nil, TCPMeta{Seq: 5000, Ack: peerSeq + 1, Flags: 0x12, Window: 65160, IPID: 7}, true, 7890, tsVal)
+	payload, flags, peerSeq, _, tsVal2, err := tx.DecodeTCPMeta(synAck)
+	if err != nil || payload != nil || flags != 0x12 || peerSeq != 5000 || tsVal2 != 7890 {
+		t.Fatalf("SYN-ACK decode failed: err=%v flags=0x%x seq=%d ts=%d", err, flags, peerSeq, tsVal2)
+	}
+	// 3. Data packets with pure ACK (0x10) and PSH+ACK (0x18), advancing Ack & custom Window
+	for _, f := range []byte{0x10, 0x18} {
+		data := bytes.Repeat([]byte{0xab}, 120)
+		pkt, perr := tx.EncodeWithMetaInto(nil, data, TCPMeta{Seq: 1001, Ack: 5001, Flags: f, Window: 502, IPID: 43})
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		if pkt[20+13] != f || binary.BigEndian.Uint32(pkt[20+8:20+12]) != 5001 || binary.BigEndian.Uint16(pkt[20+14:20+16]) != 502 {
+			t.Fatalf("TCP metadata mismatch for flags 0x%x", f)
+		}
+		out, dflags, dseq, dlen, _, derr := rx.DecodeTCPMeta(pkt)
+		if derr != nil || !bytes.Equal(out, data) || dflags != f || dseq != 1001 || dlen != 120 {
+			t.Fatalf("DecodeTCPMeta data failed: err=%v flags=0x%x seq=%d len=%d", derr, dflags, dseq, dlen)
+		}
+	}
+}
+
+func TestTCPMetaEdgeCasesAndFlagRejection(t *testing.T) {
+	a, b := pair("tcp", "aes256")
+	tx, _ := NewCodec(a)
+	rx, _ := NewCodec(b)
+	// Verify default zero-value normalization in EncodeWithMetaInto
+	data := bytes.Repeat([]byte{0x5a}, 80)
+	pkt, err := tx.EncodeWithMetaInto(nil, data, TCPMeta{Seq: 99})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pkt[20+13] != 0x18 || binary.BigEndian.Uint32(pkt[20+8:20+12]) != 1 || binary.BigEndian.Uint16(pkt[20+14:20+16]) != 29200 {
+		t.Fatal("EncodeWithMetaInto defaults not applied")
+	}
+	// Reject invalid TCP flags (RST, FIN, SYN+FIN, SYN with payload)
+	for _, badFlags := range []byte{0x04, 0x01, 0x03, 0x00, 0x20} {
+		bad := tx.EncodeTCPControl(nil, TCPMeta{Seq: 1, Ack: 1, Flags: badFlags, Window: 1024, IPID: 1}, false, 0, 0)
+		if _, _, _, _, _, err := rx.DecodeTCPMeta(bad); err == nil {
+			t.Fatalf("invalid control flag 0x%x admitted", badFlags)
+		}
+	}
+	// Reject data packet carrying SYN flag (0x02)
+	badData := append([]byte(nil), pkt...)
+	badData[20+13] = 0x02
+	badData[20+16], badData[20+17] = 0, 0
+	srcAddr := rx.s.expectedSource
+	dstAddr := rx.s.local
+	binary.BigEndian.PutUint16(badData[20+16:20+18], transportChecksum(srcAddr, dstAddr, 6, badData[20:]))
+	if _, _, _, _, _, err := rx.DecodeTCPMeta(badData); err == nil {
+		t.Fatal("SYN flag with payload admitted")
+	}
+	// Reject corrupted TCP data offset (< 5)
+	badOff := append([]byte(nil), pkt...)
+	badOff[20+12] = 0x40
+	badOff[20+16], badOff[20+17] = 0, 0
+	binary.BigEndian.PutUint16(badOff[20+16:20+18], transportChecksum(srcAddr, dstAddr, 6, badOff[20:]))
+	if _, _, _, _, _, err := rx.DecodeTCPMeta(badOff); err == nil {
+		t.Fatal("invalid TCP data offset < 20 admitted")
+	}
+}

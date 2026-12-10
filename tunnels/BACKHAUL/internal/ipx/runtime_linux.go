@@ -106,7 +106,7 @@ func Run(parent context.Context, config Config) error {
 	worker(func() error {
 		rxScratch := make([]byte, 0, MaximumPacket)
 		for ctx.Err() == nil {
-			frame, e := wire.ReadFrameInto()
+			frame, peerSeq, peerLen, e := wire.ReadFrameWithMetaInto()
 			if e != nil {
 				return e
 			}
@@ -118,6 +118,7 @@ func Run(parent context.Context, config Config) error {
 				}
 				continue
 			}
+			wire.OnAuthenticatedTCP(peerSeq, peerLen)
 			if packet == nil {
 				continue
 			}
@@ -139,12 +140,30 @@ func Run(parent context.Context, config Config) error {
 	if s.OnReady != nil {
 		s.OnReady(Info{TUNName: device.Name(), Profile: s.Profile, LocalTUN: s.LocalTUN, PeerTUN: s.PeerTUN, MTU: s.MTU, OuterMTU: s.OuterMTU})
 	}
+	lastSynUnix := time.Now().Unix()
+	if s.Profile == "tcp" && s.Role == "client" {
+		_ = wire.SendSYN()
+	}
+	synAttempts := 1
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:
+			if s.Profile == "tcp" && s.Role == "client" {
+				now := time.Now().Unix()
+				if !wire.handshakeDone.Load() && synAttempts < 4 {
+					_ = wire.SendSYN()
+					synAttempts++
+					lastSynUnix = now
+				} else if now-wire.lastRxUnix.Load() > 120 && now-lastSynUnix >= 60 {
+					wire.handshakeDone.Store(false)
+					synAttempts = 1
+					lastSynUnix = now
+					_ = wire.SendSYN()
+				}
+			}
 			if s.OnStats != nil {
 				s.OnStats(stats.snapshot())
 			}

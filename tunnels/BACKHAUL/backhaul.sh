@@ -140,7 +140,7 @@ validate_inputs() {
 }
 
 apply_ipx_nft_guard() {
-    local tid="$1" proto="$2" expected_src="$3" local_ip="$4" port="$5"
+    local tid="$1" proto="$2" expected_src="$3" local_ip="$4" local_port="$5" remote_port="${6:-$5}"
     local tbl="xfwd_bh_${tid}"
     command -v nft >/dev/null 2>&1 || return 0
     nft delete table ip "$tbl" 2>/dev/null || true
@@ -153,11 +153,11 @@ apply_ipx_nft_guard() {
 table ip $tbl {
     chain prerouting {
         type filter hook prerouting priority raw; policy accept;
-        ip saddr $expected_src ip daddr $local_ip $proto dport $port notrack
+        ip saddr $expected_src ip daddr $local_ip $proto sport $remote_port $proto dport $local_port notrack
     }
     chain input {
         type filter hook input priority filter - 10; policy accept;
-        ip saddr $expected_src ip daddr $local_ip $proto dport $port drop
+        ip saddr $expected_src ip daddr $local_ip $proto sport $remote_port $proto dport $local_port drop
     }
 }
 EOF
@@ -433,11 +433,33 @@ write_configs_and_unit() {
     local ipx_psk=""
     local bh_token=""
     local secret_file=""
+    local ipx_local_port="$PORT"
+    local ipx_peer_port="$PORT"
+    local client_port=""
     if [ "$is_ipx" -eq 1 ]; then
         ipx_psk="$(normalize_ipx_psk "$eff_psk")"
         secret_file="$SECRETS_DIR/$name.psk"
         printf '%s\n' "$ipx_psk" > "$secret_file"
         chmod 600 "$secret_file"
+        if [ "$IPX_PROFILE" = "tcp" ] || [ "$IPX_PROFILE" = "udp" ]; then
+            client_port="$(python3 - "$eff_psk" "$tid" "$PORT" <<'PY'
+import hashlib, sys
+psk, tid, srv = sys.argv[1].strip(), sys.argv[2].strip(), int(sys.argv[3])
+val = int.from_bytes(hashlib.sha256(f"{psk}:{tid}:ephemeral".encode("utf-8")).digest()[:4], "big")
+p = 49152 + (val % (60999 - 49152 + 1))
+if p == srv:
+    p = 49152 + ((val + 1) % (60999 - 49152 + 1))
+print(p)
+PY
+)"
+            if [ "$mode" = "server" ]; then
+                ipx_local_port="$PORT"
+                ipx_peer_port="$client_port"
+            else
+                ipx_local_port="$client_port"
+                ipx_peer_port="$PORT"
+            fi
+        fi
     else
         bh_token="$(normalize_token "$eff_psk")"
         secret_file="$SECRETS_DIR/$name.token"
@@ -481,8 +503,8 @@ write_configs_and_unit() {
             echo "profile = \"$IPX_PROFILE\""
             echo "listen_ip = \"$LOCAL_REAL\""
             echo "dst_ip = \"$REMOTE_REAL\""
-            echo "local_port = $PORT"
-            echo "peer_port = $PORT"
+            echo "local_port = $ipx_local_port"
+            echo "peer_port = $ipx_peer_port"
             echo "interface = \"$(toml_escape "$IF_WAN")\""
             if [ -n "$LOCAL_SPOOF" ]; then
                 echo "spoof_src_ip = \"$LOCAL_SPOOF\""
@@ -571,6 +593,7 @@ PY
         printf 'REMOTE_TUN=%q\n' "$remote_tun"
         printf 'MTU=%q\n' "$eff_mtu"
         printf 'PORT=%q\n' "$PORT"
+        printf 'CLIENT_PORT=%q\n' "$client_port"
         printf 'PSK=%q\n' "$eff_psk"
         printf 'LOCAL_SPOOF=%q\n' "$LOCAL_SPOOF"
         printf 'REMOTE_SPOOF=%q\n' "$REMOTE_SPOOF"
@@ -590,7 +613,7 @@ PY
 
     if [ "$is_ipx" -eq 1 ]; then
         local exp_src="${REMOTE_SPOOF:-$REMOTE_REAL}"
-        apply_ipx_nft_guard "$tid" "$IPX_PROFILE" "$exp_src" "$LOCAL_REAL" "$PORT"
+        apply_ipx_nft_guard "$tid" "$IPX_PROFILE" "$exp_src" "$LOCAL_REAL" "$ipx_local_port" "$ipx_peer_port"
     else
         remove_ipx_nft_guard "$tid"
     fi

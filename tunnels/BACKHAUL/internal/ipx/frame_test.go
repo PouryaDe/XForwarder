@@ -233,3 +233,84 @@ func TestPlaintextRequiresExplicitOptInAndCannotDowngrade(t *testing.T) {
 		t.Fatal("plaintext downgrade accepted")
 	}
 }
+
+func TestWireFrameHasNoPlaintextBHX2Signature(t *testing.T) {
+	a, b := pair("tcp", "aes256")
+	tx, err := NewSession(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rx, err := NewSession(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkt := inner(200)
+	f1, ok, err := tx.EncodeSingleInto(pkt, nil)
+	if err != nil || !ok {
+		t.Fatalf("EncodeSingleInto failed: ok=%v err=%v", ok, err)
+	}
+	f2, ok, err := tx.EncodeSingleInto(pkt, nil)
+	if err != nil || !ok {
+		t.Fatalf("EncodeSingleInto #2 failed: ok=%v err=%v", ok, err)
+	}
+	for _, f := range [][]byte{f1, f2} {
+		if bytes.Contains(f[:HeaderSize], []byte("BHX2")) {
+			t.Fatal("wire header leaked plaintext BHX2 magic")
+		}
+		if bytes.Contains(f[:HeaderSize], tx.sid[:]) {
+			t.Fatal("wire header leaked plaintext session ID")
+		}
+		if bytes.Contains(f[:HeaderSize], tx.epoch[:]) {
+			t.Fatal("wire header leaked plaintext sender epoch")
+		}
+		if bytes.Equal(f[60:64], []byte{0, 0, 0, 0}) {
+			t.Fatal("wire header leaked unmasked reserved zero bytes")
+		}
+		decoded, derr := rx.DecodePacket(f, time.Now())
+		if derr != nil || !bytes.Equal(decoded, pkt) {
+			t.Fatalf("masked frame roundtrip failed: %v", derr)
+		}
+	}
+	// Nonce prefix must not repeat statically across packets on the wire
+	if bytes.Equal(f1[16:20], f2[16:20]) {
+		t.Fatal("wire nonce prefix repeated statically")
+	}
+}
+
+func TestMaskHeaderInPlaceSelfInverseAndPlaintextUnmasked(t *testing.T) {
+	a, _ := pair("tcp", "aes256")
+	sess, err := NewSession(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := make([]byte, HeaderSize)
+	for i := range orig {
+		orig[i] = byte(i * 7)
+	}
+	buf := append([]byte(nil), orig...)
+	maskHeaderInPlace(sess.txMask, buf)
+	if bytes.Equal(buf[:16], orig[:16]) || bytes.Equal(buf[28:], orig[28:]) {
+		t.Fatal("maskHeaderInPlace did not mask header bytes")
+	}
+	if !bytes.Equal(buf[16:28], orig[16:28]) {
+		t.Fatal("maskHeaderInPlace modified nonce bytes")
+	}
+	maskHeaderInPlace(sess.txMask, buf)
+	if !bytes.Equal(buf, orig) {
+		t.Fatal("maskHeaderInPlace is not self-inverse")
+	}
+	// Plaintext opt-in mode keeps legacy unmasked header without panicking
+	pa, pb := pair("tcp", "aes256")
+	pa.AllowInsecurePlaintext = true
+	pb.AllowInsecurePlaintext = true
+	pa.Key, pb.Key = "", ""
+	ptx, _ := NewSession(pa)
+	prx, _ := NewSession(pb)
+	pf, ok, err := ptx.EncodeSingleInto(inner(80), nil)
+	if err != nil || !ok || !bytes.Equal(pf[:4], []byte("BHX2")) {
+		t.Fatalf("plaintext mode failed: ok=%v err=%v", ok, err)
+	}
+	if dec, derr := prx.DecodePacket(pf, time.Now()); derr != nil || !bytes.Equal(dec, inner(80)) {
+		t.Fatalf("plaintext decode failed: %v", derr)
+	}
+}
