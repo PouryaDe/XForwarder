@@ -354,13 +354,20 @@ for proto, prefix, default_mtu in (("gre_fou", "gre", 1392), ("ipip_fou", "ipip"
         ifn = f"{prefix}{tid}"
         up_ok, live_mtu = link_info(ifn)
         ltun = v.get("LOCAL_TUN", "")
+        cm = (v.get("CARRIER_MODE") or ("direct" if v.get("FOU_ENABLE", "yes").lower() == "no" else "fou")).lower()
+        if cm not in ("fou", "direct", "6to4", "4in6"):
+            cm = "fou"
+        raw_port = v.get("FOU_PORT", "")
+        port_val = int(raw_port) if (cm == "fou" and str(raw_port).isdigit()) else (4500 if cm == "fou" else 0)
         item = {
-            "id": tid, "protocol": proto, "ifname": ifn,
+            "id": tid, "protocol": proto, "carrier": cm, "ifname": ifn,
             "role": "kharej" if ltun.split("/")[0].endswith(".2") else "iran",
             "local_real": v.get("LOCAL_REAL", ""), "remote_real": v.get("REMOTE_REAL", ""),
+            "local_v6": v.get("LOCAL_V6", ""), "remote_v6": v.get("REMOTE_V6", ""),
+            "sit_if": v.get("SIT_IF", "") or (f"sit-{prefix}{tid}" if cm == "6to4" else ""),
             "if_wan": v.get("IF_WAN", ""),
             "local_tun": ltun, "remote_tun": derive_remote(ltun),
-            "mtu": int(v.get("TUN_MTU") or live_mtu or default_mtu), "port": int(v.get("FOU_PORT") or 4500),
+            "mtu": int(v.get("TUN_MTU") or live_mtu or default_mtu), "port": port_val,
             "local_spoof": v.get("LOCAL_SPOOF", ""), "remote_spoof": v.get("REMOTE_SPOOF", ""),
             "service": f"{prefix}-tunnel-{tid}.service", "status": svc_active(f"{prefix}-tunnel-{tid}.service"), "link_up": up_ok,
         }
@@ -876,8 +883,22 @@ def _attach_protocol_pair_fields(pair_rec: Dict[str, Any], ep: Dict[str, Any], m
             pair_rec["mode"] = ep.get("mode") or (mrec_row or {}).get("mode")
         if ep.get("if_id"):
             pair_rec["if_id"] = ep.get("if_id")
-    elif p == "gre_fou":
-        if ep.get("gre_key") or (mrec_row or {}).get("gre_key"):
+    elif p in ("gre_fou", "ipip_fou"):
+        cm = str(ep.get("carrier") or (mrec_row or {}).get("carrier") or "fou").lower()
+        if cm not in ("fou", "direct", "6to4", "4in6"):
+            cm = "fou"
+        pair_rec["carrier"] = cm
+        if cm != "fou":
+            pair_rec["port"] = 0
+        if ep.get("sit_if"):
+            pair_rec["sit_if"] = ep["sit_if"]
+        ir_v6 = ep.get("remote_v6") if is_kh_only else (ep.get("local_v6") or (mrec_row or {}).get("iran_public_ipv6"))
+        kh_v6 = ep.get("local_v6") if is_kh_only else (ep.get("remote_v6") or (mrec_row or {}).get("kharej_public_ipv6"))
+        if ir_v6:
+            pair_rec["iran_public_ipv6"] = ir_v6
+        if kh_v6:
+            pair_rec["kharej_public_ipv6"] = kh_v6
+        if p == "gre_fou" and (ep.get("gre_key") or (mrec_row or {}).get("gre_key")):
             pair_rec["gre_key"] = ep.get("gre_key") or (mrec_row or {}).get("gre_key")
     elif p == "tcp_tun":
         pair_rec["port_span"] = ep.get("port_span") or (mrec_row or {}).get("port_span") or 1

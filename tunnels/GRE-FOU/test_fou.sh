@@ -164,7 +164,7 @@ FOU_PORT="51826"
 EOF
 MOCK_SS_OUT=""
 MOCK_FOU_OUT=""
-assert_eq "$(get_default_fou_port 1 47)" "4500" "get_default_fou_port refuses WireGuard-range my_prev_port (51826)"
+assert_eq "$(get_default_fou_port 1 47)" "1194" "get_default_fou_port refuses WireGuard-range my_prev_port (51826)"
 rm -f "${SCRIPTS_DIR}/gre1-up.sh"
 
 echo "=== 4. Default Interface Detection (with & without via) ==="
@@ -219,9 +219,9 @@ eval_nft_from_up() {
     local up_file="$1"
     local runner="${TMP_ROOT}/nft_eval.sh"
     {
-        grep -E '^(IF_WAN|TUN_IF|LOCAL_REAL|REMOTE_REAL|LOCAL_SPOOF|REMOTE_SPOOF|FOU_ENABLE|FOU_PORT|NFT_TABLE)=' "$up_file"
+        grep -E '^(IF_WAN|TUN_IF|SIT_IF|CARRIER_MODE|LOCAL_REAL|REMOTE_REAL|LOCAL_V6|REMOTE_V6|LOCAL_SPOOF|REMOTE_SPOOF|FOU_ENABLE|FOU_PORT|NFT_TABLE)=' "$up_file"
         echo 'MTU=1392; MSS=1352'
-        sed -n '/^DO_IN_SPOOF=0/,/^} | nft -f -$/p' "$up_file" | sed 's/} | nft -f -$/}/'
+        sed -n '/^# Determine directional stateless IP spoofing/,/^} | nft -f -$/p' "$up_file" | sed 's/} | nft -f -$/}/'
     } > "$runner"
     bash "$runner"
 }
@@ -270,6 +270,117 @@ echo "=== 7. Live Dry-Run Execution of Queue Counters Under pipefail ==="
 RX_TEST_RES=$(bash -c 'set -euo pipefail; IF_WAN="nonexistent_vlan_if"; RX_QUEUES=$({ find "/sys/class/net/${IF_WAN}/queues" -maxdepth 1 -type d -name "rx-*" 2>/dev/null || true; } | wc -l | tr -d "[:space:]"); TX_QUEUES=$({ find "/sys/class/net/${IF_WAN}/queues" -maxdepth 1 -type d -name "tx-*" 2>/dev/null || true; } | wc -l | tr -d "[:space:]"); [ "${RX_QUEUES}" -eq 0 ] && [ "${TX_QUEUES}" -eq 0 ] && echo "OK"')
 assert_eq "${RX_TEST_RES}" "OK" "RX_QUEUES & TX_QUEUES yield clean integer 0 on missing sysfs path under pipefail"
 
-echo "=== 8. Summary ==="
+echo "=== 8. Multi-Carrier Kernel GRE v2.5.0 (direct / 6to4 / 4in6 / Path MTU / Rollback) ==="
+assert_ok "validate_ipv6 accepts public IPv6" validate_ipv6 "2001:db8:1::10"
+assert_fail "validate_ipv6 rejects loopback ::1" validate_ipv6 "::1"
+assert_fail "validate_ipv6 rejects link-local fe80::1" validate_ipv6 "fe80::1"
+assert_fail "validate_ipv6 rejects link-local febf::1 (fe80::/10)" validate_ipv6 "febf::1"
+assert_fail "validate_ipv6 rejects IPv4-mapped ::ffff:c000:201" validate_ipv6 "::ffff:c000:201"
+assert_fail "validate_ipv6 rejects trailing colon 2001:db8::1:" validate_ipv6 "2001:db8::1:"
+assert_fail "validate_ipv6 rejects CIDR" validate_ipv6 "2001:db8::1/64"
+
+assert_eq "$(resolve_carrier_mode "" "yes")" "fou" "v2.4.0 FOU_ENABLE=yes resolves to fou"
+assert_eq "$(resolve_carrier_mode "" "no")" "direct" "v2.4.0 FOU_ENABLE=no resolves to direct"
+assert_eq "$(resolve_carrier_mode "6to4" "no")" "6to4" "explicit CARRIER_MODE=6to4 overrides"
+
+ULA_PAIR=$(derive_6to4_ula_pair "10.80.5.1/30")
+ULA_PEER_PAIR=$(derive_6to4_ula_pair "10.80.5.2/30")
+assert_eq "$(echo "$ULA_PAIR" | awk '{print $1}')" "$(echo "$ULA_PEER_PAIR" | awk '{print $2}')" "6to4 ULA local/remote symmetry Iran<->Kharej"
+
+# Direct GRE generation
+CARRIER_MODE="direct"; TUNNEL_ID=11; TUN_IF="gre11"; IF_WAN="eth0"
+LOCAL_REAL="1.1.1.1"; REMOTE_REAL="2.2.2.2"
+LOCAL_SPOOF="1.1.1.1"; REMOTE_SPOOF="2.2.2.2"
+LOCAL_TUN="10.80.11.1/30"; REMOTE_TUN="10.80.11.2"
+GRE_KEY=11; FOU_ENABLE="no"; FOU_PORT=""; TUN_MTU=1400
+generate_gre_up "${TMP_ROOT}/up_direct.sh"
+generate_gre_down "${TMP_ROOT}/down_direct.sh"
+generate_watchdog "${TMP_ROOT}/wd_direct.sh"
+assert_ok "bash -n up_direct.sh" bash -n "${TMP_ROOT}/up_direct.sh"
+NFT_DIRECT=$(eval_nft_from_up "${TMP_ROOT}/up_direct.sh")
+assert_ok "up_direct emits table inet fw_gre_11" grep -q "table inet fw_gre_11" <<< "$NFT_DIRECT"
+assert_ok "up_direct matches ip protocol gre" grep -q "ip protocol gre" <<< "$NFT_DIRECT"
+assert_fail "wd_direct skips ip fou show check" grep -q 'if \[ "direct" = "fou" \]' "${TMP_ROOT}/wd_direct.sh"
+
+# 6to4 generation
+CARRIER_MODE="6to4"; TUNNEL_ID=12; TUN_IF="gre12"; IF_WAN="eth0"
+LOCAL_REAL="1.1.1.1"; REMOTE_REAL="2.2.2.2"
+LOCAL_SPOOF="1.1.1.1"; REMOTE_SPOOF="194.225.152.12"
+LOCAL_TUN="10.80.12.1/30"; REMOTE_TUN="10.80.12.2"
+GRE_KEY=12; FOU_ENABLE="no"; FOU_PORT=""; TUN_MTU=1380
+generate_gre_up "${TMP_ROOT}/up_6to4.sh"
+generate_gre_down "${TMP_ROOT}/down_6to4.sh"
+generate_watchdog "${TMP_ROOT}/wd_6to4.sh"
+assert_ok "bash -n up_6to4.sh" bash -n "${TMP_ROOT}/up_6to4.sh"
+assert_ok "up_6to4 creates sit-gre12 with nodad" grep -q 'nodad' "${TMP_ROOT}/up_6to4.sh"
+assert_ok "up_6to4 uses type ip6gre" grep -q 'type ip6gre' "${TMP_ROOT}/up_6to4.sh"
+assert_ok "down_6to4 deletes sit-gre12" grep -q 'SIT_IF="sit-gre12"' "${TMP_ROOT}/down_6to4.sh"
+assert_ok "wd_6to4 checks SIT_IF underlay" grep -q '6to4 underlay interface' "${TMP_ROOT}/wd_6to4.sh"
+NFT_6TO4=$(eval_nft_from_up "${TMP_ROOT}/up_6to4.sh")
+assert_ok "up_6to4 matches ip protocol 41 + spoof" grep -q "ip protocol 41 iifname \"eth0\" ip saddr 194.225.152.12 ip daddr 1.1.1.1 ip saddr set 2.2.2.2 notrack" <<< "$NFT_6TO4"
+
+# 4in6 generation
+CARRIER_MODE="4in6"; TUNNEL_ID=13; TUN_IF="gre13"; IF_WAN="eth0"
+LOCAL_REAL=""; REMOTE_REAL=""
+LOCAL_V6="2001:db8:1::1"; REMOTE_V6="2001:db8:2::2"
+LOCAL_SPOOF=""; REMOTE_SPOOF=""
+LOCAL_TUN="10.80.13.1/30"; REMOTE_TUN="10.80.13.2"
+GRE_KEY=13; FOU_ENABLE="no"; FOU_PORT=""; TUN_MTU=1380
+generate_gre_up "${TMP_ROOT}/up_4in6.sh"
+generate_gre_down "${TMP_ROOT}/down_4in6.sh"
+generate_watchdog "${TMP_ROOT}/wd_4in6.sh"
+assert_ok "bash -n up_4in6.sh" bash -n "${TMP_ROOT}/up_4in6.sh"
+NFT_4IN6=$(eval_nft_from_up "${TMP_ROOT}/up_4in6.sh")
+assert_ok "up_4in6 matches ip6 nexthdr 47" grep -q "ip6 nexthdr 47 iifname \"eth0\" ip6 saddr 2001:db8:2::2 ip6 daddr 2001:db8:1::1 notrack" <<< "$NFT_4IN6"
+
+# Mock ping for probe_path_mtu & apply_with_rollback
+cat > "${MOCK_BIN}/ping" << 'EOF'
+#!/usr/bin/env bash
+if [ -n "${MOCK_PING_FAIL:-}" ]; then
+    exit 1
+fi
+for arg in "$@"; do
+    if [ "${prev:-}" = "-s" ] && [ -n "${MOCK_PING_MAX_PAYLOAD:-}" ]; then
+        if [ "$arg" -gt "$MOCK_PING_MAX_PAYLOAD" ]; then
+            exit 1
+        fi
+    fi
+    prev="$arg"
+done
+exit 0
+EOF
+cat > "${MOCK_BIN}/systemctl" << 'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "${MOCK_BIN}/ping" "${MOCK_BIN}/systemctl"
+
+export MOCK_PING_FAIL="" MOCK_PING_MAX_PAYLOAD="1420"
+assert_eq "$(probe_path_mtu "fou" "2.2.2.2")" "1408" "probe_path_mtu calculates 1420+28-40=1408 for fou"
+export MOCK_PING_MAX_PAYLOAD="1400"
+assert_eq "$(probe_path_mtu "4in6" "2001:db8::2")" "1392" "probe_path_mtu calculates 1400+48-56=1392 for 4in6"
+export MOCK_PING_FAIL="1"
+assert_eq "$(probe_path_mtu "6to4" "2.2.2.2")" "1380" "probe_path_mtu falls back safely when ICMP blocked"
+
+# apply_with_rollback commit & rollback tests
+TUNNEL_ID=99; TUN_IF="gre99"; IF_WAN="eth0"; CARRIER_MODE="fou"
+LOCAL_REAL="1.1.1.1"; REMOTE_REAL="2.2.2.2"; LOCAL_SPOOF="1.1.1.1"; REMOTE_SPOOF="2.2.2.2"
+LOCAL_TUN="10.80.99.1/30"; REMOTE_TUN="10.80.99.2"; GRE_KEY=99; FOU_ENABLE="yes"; FOU_PORT=4500; TUN_MTU=1392
+generate_gre_up "${SCRIPTS_DIR}/gre99-up.sh"
+generate_gre_down "${SCRIPTS_DIR}/gre99-down.sh"
+generate_watchdog "${SCRIPTS_DIR}/gre99-watchdog.sh"
+
+# Switch to direct and verify commit when ping succeeds
+CARRIER_MODE="direct"; FOU_ENABLE="no"; FOU_PORT=""; export MOCK_PING_FAIL="" MOCK_PING_MAX_PAYLOAD=""
+assert_ok "apply_with_rollback commits on healthy ping" apply_with_rollback 99 4
+assert_eq "$(extract_up_var "CARRIER_MODE" "${SCRIPTS_DIR}/gre99-up.sh")" "direct" "committed config persisted CARRIER_MODE=direct"
+
+# Switch to 6to4 with failing ping and verify rollback restores direct
+CARRIER_MODE="6to4"; export MOCK_PING_FAIL="1"
+assert_fail "apply_with_rollback returns 1 on failed ping" apply_with_rollback 99 4
+assert_eq "$(extract_up_var "CARRIER_MODE" "${SCRIPTS_DIR}/gre99-up.sh")" "direct" "rollback restored previous CARRIER_MODE=direct"
+export MOCK_PING_FAIL=""
+
+echo "=== 9. Summary ==="
 echo "Passed: ${PASS_COUNT} | Failed: ${FAIL_COUNT}"
 [ "${FAIL_COUNT}" -eq 0 ]

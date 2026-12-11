@@ -4729,6 +4729,244 @@ class TestXhttpSplitRelay(unittest.TestCase):
         self.assertIn("/test-ssh", tunnels_js)
         self.assertIn("data.node.id", tunnels_js)
 
+    def test_multi_carrier_gre_ipip_validation_cli_discovery_diagnostics_and_ui(self):
+        """Verifies multi-carrier GRE/IPIP (fou, direct, 6to4, 4in6) validation, CLI flags, discovery, diagnostics, and Web UI wiring."""
+        # 1. Validation: fou, direct, 6to4, 4in6 + rejection of invalid carrier / bad IPv6
+        ok_dir, err_dir, cfg_dir = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "ipip_fou",
+            "carrier": "direct",
+            "iran_node_id": "primary",
+            "kharej_node_id": "kh-1",
+            "tunnel_id": 21,
+            "iran_public_ip": "198.51.100.1",
+            "kharej_public_ip": "203.0.113.2",
+            "mtu": 1420,
+        })
+        self.assertTrue(ok_dir, err_dir)
+        self.assertEqual(cfg_dir["carrier"], "direct")
+        self.assertEqual(cfg_dir["port"], 0)
+        cmd_dir = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/IPIP-FOU/ipip-fou.sh", "iran", cfg_dir)
+        self.assertIn("--carrier direct", cmd_dir)
+        self.assertNotIn("--port", cmd_dir)
+
+        ok_6to4, err_6to4, cfg_6to4 = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "gre_fou",
+            "carrier": "6to4",
+            "iran_node_id": "primary",
+            "kharej_node_id": "kh-1",
+            "tunnel_id": 22,
+            "iran_public_ip": "198.51.100.1",
+            "kharej_public_ip": "203.0.113.2",
+            "local_spoof": "198.51.100.1",
+            "remote_spoof": "194.225.152.22",
+            "mtu": 1380,
+            "gre_key": 22,
+        })
+        self.assertTrue(ok_6to4, err_6to4)
+        self.assertEqual(cfg_6to4["carrier"], "6to4")
+        cmd_6to4 = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/GRE-FOU/fou.sh", "iran", cfg_6to4)
+        self.assertIn("--carrier 6to4", cmd_6to4)
+        self.assertIn("--remote-spoof 194.225.152.22", cmd_6to4)
+
+        ok_4in6, err_4in6, cfg_4in6 = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "gre_fou",
+            "carrier": "4in6",
+            "iran_node_id": "primary",
+            "kharej_node_id": "kh-1",
+            "tunnel_id": 23,
+            "iran_public_ip": "198.51.100.1",
+            "kharej_public_ip": "203.0.113.2",
+            "iran_public_ipv6": "2001:db8:1::1",
+            "kharej_public_ipv6": "2001:db8:2::2",
+            "local_spoof": "198.51.100.1",
+            "remote_spoof": "194.225.152.23",
+            "mtu": 1380,
+            "gre_key": 23,
+        })
+        self.assertTrue(ok_4in6, err_4in6)
+        self.assertEqual(cfg_4in6["carrier"], "4in6")
+        self.assertEqual(cfg_4in6["local_spoof"], "")
+        self.assertEqual(cfg_4in6["remote_spoof"], "")
+        cmd_4in6 = tunnel_manager.build_install_command("/opt/xforwarder/tunnels/GRE-FOU/fou.sh", "kharej", cfg_4in6)
+        self.assertIn("--carrier 4in6", cmd_4in6)
+        self.assertIn("--local-v6 2001:db8:2::2", cmd_4in6)
+        self.assertIn("--remote-v6 2001:db8:1::1", cmd_4in6)
+        self.assertNotIn("--remote-spoof", cmd_4in6)
+
+        ok_bad_c, _, _ = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "gre_fou",
+            "carrier": "wss",
+            "iran_node_id": "primary",
+            "kharej_node_id": "kh-1",
+            "iran_public_ip": "198.51.100.1",
+            "kharej_public_ip": "203.0.113.2",
+        })
+        self.assertFalse(ok_bad_c)
+
+        ok_bad_v6, _, _ = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "ipip_fou",
+            "carrier": "4in6",
+            "iran_node_id": "primary",
+            "kharej_node_id": "kh-1",
+            "iran_public_ip": "198.51.100.1",
+            "kharej_public_ip": "203.0.113.2",
+            "iran_public_ipv6": "fe80::1",
+            "kharej_public_ipv6": "2001:db8:2::2",
+        })
+        self.assertFalse(ok_bad_v6)
+        self.assertFalse(tunnel_manager._is_valid_ipv6("::ffff:192.0.2.1"))
+        self.assertFalse(tunnel_manager._is_valid_ipv6("fe80::1"))
+
+        for bool_port in (True, False):
+            ok_bool_port, _, _ = tunnel_manager.validate_create_tunnel_payload({
+                "protocol": "gre_fou",
+                "carrier": "fou",
+                "iran_node_id": "primary",
+                "kharej_node_id": "kh-1",
+                "iran_public_ip": "198.51.100.1",
+                "kharej_public_ip": "203.0.113.2",
+                "port": bool_port,
+            })
+            self.assertFalse(ok_bool_port, f"Boolean port={bool_port} must be rejected")
+
+        # 2. Discovery script parsing & pairing
+        self.assertIn("CARRIER_MODE", tunnel_discovery._NODE_DISCOVERY_SCRIPT)
+        self.assertIn("LOCAL_V6", tunnel_discovery._NODE_DISCOVERY_SCRIPT)
+        self.assertIn("SIT_IF", tunnel_discovery._NODE_DISCOVERY_SCRIPT)
+        paired = tunnel_discovery.pair_discovered_tunnels([
+            {
+                "node_id": "primary", "node_label": "Iran", "id": 23, "protocol": "gre_fou",
+                "carrier": "4in6", "ifname": "gre23", "role": "iran",
+                "local_real": "", "remote_real": "", "local_v6": "2001:db8:1::1", "remote_v6": "2001:db8:2::2",
+                "subnet_prefix": "10.80.23", "local_tun": "10.80.23.1/30", "remote_tun": "10.80.23.2",
+                "mtu": 1380, "port": 0, "gre_key": 23, "status": "active", "link_up": True,
+            },
+            {
+                "node_id": "kh-1", "node_label": "Kharej", "id": 23, "protocol": "gre_fou",
+                "carrier": "4in6", "ifname": "gre23", "role": "kharej",
+                "local_real": "", "remote_real": "", "local_v6": "2001:db8:2::2", "remote_v6": "2001:db8:1::1",
+                "subnet_prefix": "10.80.23", "local_tun": "10.80.23.2/30", "remote_tun": "10.80.23.1",
+                "mtu": 1380, "port": 0, "gre_key": 23, "status": "active", "link_up": True,
+            },
+        ])
+        self.assertEqual(len(paired), 1)
+        self.assertTrue(paired[0]["paired"])
+        self.assertEqual(paired[0]["carrier"], "4in6")
+        self.assertEqual(paired[0]["iran_public_ipv6"], "2001:db8:1::1")
+        self.assertEqual(paired[0]["kharej_public_ipv6"], "2001:db8:2::2")
+
+        # 3. Carrier-aware diagnostics (no false-positive FOU missing error on 6to4 / direct)
+        from types import SimpleNamespace
+
+        def fake_diag_runner(*_a, **_kw):
+            return SimpleNamespace(
+                returncode=0,
+                stdout="SVC=active\nLINK=1\nSIT_UP=1\nNFT_UP=1\nPMTU_OK=1\n---PING---\n6 packets transmitted, 6 received, 0% packet loss, rtt min/avg/max/mdev = 40.1/41.2/42.3/0.4 ms\n",
+                stderr="",
+            )
+
+        diag = tunnel_manager.test_tunnel_end_to_end(
+            {
+                "protocol": "ipip_fou",
+                "iran": {"node_id": "primary", "id": 22, "ifname": "ipip22", "remote_tun": "10.81.22.2", "mtu": 1380, "port": 0, "carrier": "6to4", "sit_if": "sit-ipip22"},
+                "kharej": None,
+            },
+            runner=fake_diag_runner,
+        )
+        self.assertTrue(diag["ok"])
+        self.assertTrue(diag["healthy"])
+        self.assertEqual(diag["diagnosis"], [])
+
+        # Edge cases: legacy encap='no' resolves to direct, and 6to4 missing nftables produces explicit diagnosis
+        diag_legacy_direct = tunnel_manager.test_tunnel_end_to_end(
+            {
+                "protocol": "gre_fou",
+                "iran": {"node_id": "primary", "id": 22, "ifname": "gre22", "remote_tun": "10.80.22.2", "mtu": 1400, "port": 0, "encap": "no"},
+                "kharej": None,
+            },
+            runner=fake_diag_runner,
+        )
+        self.assertTrue(diag_legacy_direct["ok"])
+        self.assertTrue(diag_legacy_direct["healthy"])
+
+        def fake_missing_nft_runner(*_a, **_kw):
+            return SimpleNamespace(
+                returncode=0,
+                stdout="SVC=active\nLINK=1\nSIT_UP=1\nNFT_UP=0\nPMTU_OK=1\n---PING---\n6 packets transmitted, 6 received, 0% packet loss, rtt min/avg/max/mdev = 40.1/41.2/42.3/0.4 ms\n",
+                stderr="",
+            )
+
+        diag_missing_nft = tunnel_manager.test_tunnel_end_to_end(
+            {
+                "protocol": "ipip_fou",
+                "iran": {"node_id": "primary", "id": 22, "ifname": "ipip22", "remote_tun": "10.81.22.2", "mtu": 1380, "port": 0, "carrier": "6to4"},
+                "kharej": None,
+            },
+            runner=fake_missing_nft_runner,
+        )
+        self.assertTrue(diag_missing_nft["ok"])
+        self.assertFalse(diag_missing_nft["healthy"])
+        self.assertTrue(any("nftables table for 6to4" in d for d in diag_missing_nft["diagnosis"]))
+
+        # Rebuild config collector prefers live endpoint metadata over stale managed_tunnels record
+        import json as _json
+        import tempfile as _tempfile
+        with _tempfile.TemporaryDirectory() as td:
+            npath = os.path.join(td, "nodes.json")
+            tpath = os.path.join(td, "tunnels.json")
+            with open(npath, "w", encoding="utf-8") as nf:
+                _json.dump([
+                    {"id": "primary", "host": "198.51.100.1", "profile": {"wan_iface": "eth0"}},
+                    {"id": "kh-1", "host": "203.0.113.2", "profile": {"wan_iface": "eth0"}},
+                ], nf)
+            with open(tpath, "w", encoding="utf-8") as tfp:
+                _json.dump([
+                    {"pair_id": "pair-22", "protocol": "gre_fou", "iran_node_id": "primary", "kharej_node_id": "kh-1", "tunnel_id": 22, "carrier": "fou", "port": 4500},
+                ], tfp)
+
+            def fake_reb_runner(*_a, **_kw):
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=_json.dumps({
+                        "local_real": "198.51.100.1", "remote_real": "203.0.113.2", "wan_iface": "eth0",
+                        "carrier": "direct", "local_v6": "", "remote_v6": "", "sit_if": "",
+                        "local_tun": "10.80.22.1/30", "remote_tun": "10.80.22.2", "mtu": "1400", "port": "",
+                    }),
+                    stderr="",
+                )
+
+            ok_reb, err_reb, cfg_reb = tunnel_manager._collect_rebuild_cfg(
+                {"iran": {"node_id": "primary", "id": 22}, "kharej": {"node_id": "kh-1", "id": 22}},
+                [("primary", 22), ("kh-1", 22)],
+                "gre_fou",
+                "pair-22",
+                {},
+                nodes_path_override=npath,
+                tunnels_path_override=tpath,
+                runner=fake_reb_runner,
+            )
+            self.assertTrue(ok_reb, err_reb)
+            self.assertEqual(cfg_reb["carrier"], "direct")
+            self.assertEqual(cfg_reb["port"], 0)
+
+        # 4. Web UI & i18n wiring
+        with open(os.path.join(REPO_ROOT, "web", "index.html"), "r", encoding="utf-8") as hf:
+            html = hf.read()
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "tunnels.js"), "r", encoding="utf-8") as tf:
+            tjs = tf.read()
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "tunnels_canvas.js"), "r", encoding="utf-8") as cf:
+            cjs = cf.read()
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "i18n.js"), "r", encoding="utf-8") as inf:
+            ijs = inf.read()
+        for tok in ("wizCarrier", "wizCarrierHint", "wizIranIpv6", "rebCarrier", "rebCarrierHint", "rebIranIpv6"):
+            self.assertIn(tok, html)
+            self.assertIn(tok, tjs)
+        self.assertIn("syncWizardCarrierVisibility", tjs)
+        self.assertIn("syncRebuildCarrierVisibility", tjs)
+        self.assertIn("tunnels.spec_carrier", cjs)
+        for key in ("tunnels.carrier_desc_fou", "tunnels.carrier_desc_direct", "tunnels.carrier_desc_6to4", "tunnels.carrier_desc_4in6"):
+            self.assertEqual(ijs.count(f'"{key}"'), 2, f"Expected EN+FA i18n key for {key}")
+
 
 if __name__ == "__main__":
     unittest.main()

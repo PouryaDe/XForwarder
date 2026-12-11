@@ -242,20 +242,50 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
             specs.push({ key: "if_id", label: t("tunnels.spec_xfrm_ifid", {}, "XFRM Interface ID"), value: String(ifId), mono: true });
         }
     } else {
+        const carrier = String(tun?.carrier || ir?.carrier || kh?.carrier || "fou").toLowerCase();
         const greKey = proto === "gre_fou" ? (tun?.gre_key || ir?.gre_key || kh?.gre_key || tunnelId) : null;
-        if (port) chips.push({ text: `UDP :${port}`, tone: "accent" });
-        if (greKey) chips.push({ text: `Key ${greKey}`, tone: "neutral" });
-        if (hasSpoof) chips.push({ text: isHalfSpoof ? `Half-Spoof ${khSpoof}` : "Spoof", tone: "accent" });
+        const sitIf = tun?.sit_if || ir?.sit_if || kh?.sit_if || "";
+        const irV6 = tun?.iran_public_ipv6 || ir?.local_v6 || kh?.remote_v6 || "";
+        const khV6 = tun?.kharej_public_ipv6 || kh?.local_v6 || ir?.remote_v6 || "";
+        const carrierLabelMap = {
+            fou: t("tunnels.carrier_fou", {}, "FOU (UDP Encapsulation)"),
+            direct: t("tunnels.carrier_direct", {}, "Direct (Raw IP)"),
+            "6to4": t("tunnels.carrier_6to4", {}, "6to4 (Proto 41)"),
+            "4in6": t("tunnels.carrier_4in6", {}, "4in6 (Public IPv6)"),
+        };
 
-        specs.push(
-            { key: "port", label: t("tunnels.spec_fou_port", {}, "FOU UDP Port"), value: port ? `UDP ${port}` : "--", mono: true },
-        );
+        if (carrier === "fou") {
+            if (port) chips.push({ text: `FOU :${port}`, tone: "accent" });
+        } else {
+            chips.push({ text: carrier.toUpperCase(), tone: "accent" });
+        }
+        if (greKey) chips.push({ text: `Key ${greKey}`, tone: "neutral" });
+        if (carrier !== "4in6" && hasSpoof) chips.push({ text: isHalfSpoof ? `Half-Spoof ${khSpoof}` : "Spoof", tone: "accent" });
+
+        specs.push({
+            key: "carrier",
+            label: t("tunnels.spec_carrier", {}, "Kernel Carrier"),
+            value: carrierLabelMap[carrier] || carrier.toUpperCase(),
+            mono: false,
+        });
+        if (carrier === "fou") {
+            specs.push({ key: "port", label: t("tunnels.spec_fou_port", {}, "FOU UDP Port"), value: port ? `UDP ${port}` : "--", mono: true });
+        } else if (carrier === "6to4" && sitIf) {
+            specs.push({ key: "sit_if", label: t("tunnels.spec_sit_if", {}, "6to4 SIT Underlay"), value: sitIf, mono: true });
+        } else if (carrier === "4in6") {
+            specs.push(
+                { key: "iran_public_ipv6", label: t("tunnels.spec_iran_ipv6", {}, "Iran Public IPv6"), value: irV6 || "--", mono: true },
+                { key: "kharej_public_ipv6", label: t("tunnels.spec_kharej_ipv6", {}, "Kharej Public IPv6"), value: khV6 || "--", mono: true },
+            );
+        }
         if (greKey) {
             specs.push({ key: "gre_key", label: t("tunnels.spec_gre_key", {}, "GRE Key"), value: String(greKey), mono: true });
         }
     }
 
-    if (proto === "tcp_tun" || proto === "udp_rotate" || proto === "gre_fou" || proto === "ipip_fou" || proto === "backhaul") {
+    const activeCarrier = String(tun?.carrier || ir?.carrier || kh?.carrier || "fou").toLowerCase();
+    const showSpoofRows = proto === "tcp_tun" || proto === "udp_rotate" || proto === "backhaul" || ((proto === "gre_fou" || proto === "ipip_fou") && activeCarrier !== "4in6");
+    if (showSpoofRows) {
         let spoofLabel = t("tunnels.spec_spoof_none", {}, "None (Real Server IP)");
         if (isHalfSpoof) {
             spoofLabel = t("tunnels.spec_spoof_half", {}, "Half-Spoof (Kharej White IP)");

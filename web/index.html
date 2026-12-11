@@ -324,7 +324,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.28.0</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.29.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2162,7 +2162,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.28.0</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.29.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3674,6 +3674,29 @@
 
                     <div id="wizAdvisoryBox" class="wiz-advisory-box" style="display:none;"></div>
 
+                    <div class="form-group" id="wizCarrierGroup" style="display:none;">
+                        <label for="wizCarrier" data-i18n="tunnels.wiz_carrier">Kernel Carrier Mode</label>
+                        <select id="wizCarrier" class="form-control">
+                            <option value="fou" selected data-i18n="tunnels.carrier_fou">FOU (UDP Encapsulation · Default)</option>
+                            <option value="direct" data-i18n="tunnels.carrier_direct">Direct (Raw IP Proto 47/4 · Lowest Overhead)</option>
+                            <option value="6to4" data-i18n="tunnels.carrier_6to4">6to4 (ip6gre/ipip6 over IP Proto 41 · IPv4-Only VPS)</option>
+                            <option value="4in6" data-i18n="tunnels.carrier_4in6">4in6 (ip6gre/ipip6 over Public IPv6 · Bypass IPv4 DPI)</option>
+                        </select>
+                        <div class="wiz-carrier-hint" id="wizCarrierHint"></div>
+                    </div>
+
+                    <div class="form-row-2" id="wizIpv6Group" style="display:none;">
+                        <div class="form-group">
+                            <label for="wizIranIpv6" data-i18n="tunnels.wiz_iran_ipv6">Iran Public IPv6</label>
+                            <input type="text" id="wizIranIpv6" class="form-control font-mono ltr-mono" placeholder="2001:db8::1">
+                        </div>
+                        <div class="form-group">
+                            <label for="wizKharejIpv6" data-i18n="tunnels.wiz_kharej_ipv6">Kharej Public IPv6</label>
+                            <input type="text" id="wizKharejIpv6" class="form-control font-mono ltr-mono" placeholder="2001:db8::2">
+                        </div>
+                        <small class="form-hint" id="wizIpv6Hint" style="grid-column:1 / -1;margin-top:-6px;" data-i18n="tunnels.wiz_ipv6_hint">Both servers need routable public IPv6 addresses. IPv4 spoofing is disabled in 4in6 mode.</small>
+                    </div>
+
                     <div class="form-row-3">
                         <div class="form-group">
                             <label for="wizLabel" data-i18n="tunnels.wiz_label">Friendly Name (optional)</label>
@@ -3682,10 +3705,12 @@
                         <div class="form-group" id="wizPortGroup">
                             <label for="wizPort" data-i18n="tunnels.wiz_port">Transport Port</label>
                             <input type="number" id="wizPort" class="form-control font-mono ltr-mono" min="1" max="65535" value="1194">
+                            <small class="form-hint" data-i18n="tunnels.wiz_port_hint">UDP/TCP transport port (avoid 51820-51850).</small>
                         </div>
                         <div class="form-group">
                             <label for="wizMtu" data-i18n="tunnels.wiz_mtu">Tunnel MTU</label>
                             <input type="number" id="wizMtu" class="form-control font-mono ltr-mono" min="1200" max="1472" value="1400">
+                            <small class="form-hint" data-i18n="tunnels.wiz_mtu_hint">Auto-adjusted per carrier (lower if packet fragmentation occurs).</small>
                         </div>
                     </div>
 
@@ -3760,6 +3785,7 @@
                             <div class="form-group" id="wizGreKeyGroup" style="display:none;">
                                 <label for="wizGreKey">GRE Key</label>
                                 <input type="number" id="wizGreKey" class="form-control font-mono ltr-mono" min="1" value="1">
+                                <small class="form-hint" data-i18n="tunnels.wiz_gre_key_hint">Numeric identifier (1-4294967295) isolating multiple GRE tunnels; must match on both sides.</small>
                             </div>
                             <div class="form-group" id="wizDirectionGroup" style="display:none;">
                                 <label for="wizDirection" data-i18n="tunnels.wiz_direction">Connection Direction</label>
@@ -3779,6 +3805,7 @@
                                         <input type="text" id="wizRemoteSpoof" class="form-control font-mono ltr-mono" placeholder="e.g. 194.225.152.10">
                                     </div>
                                 </div>
+                                <small class="form-hint" style="display:block;margin:-4px 0 8px 0;" data-i18n="tunnels.wiz_spoof_hint">Stateless nftables outer source-IP rewrite (supports FOU, Direct, and 6to4). Leave blank to use real IPs.</small>
                                 <div style="margin:-4px 0 10px 0;">
                                     <button type="button" class="btn btn-secondary btn-sm" id="btnWizHalfSpoof" data-i18n="tunnels.wiz_fill_half_spoof">Auto-Fill Half-Spoof (White IP 194.225.152.X)</button>
                                 </div>
@@ -4109,6 +4136,27 @@
             <div id="rebFormPane">
                 <form id="rebuildTunnelForm">
                     <div id="rebSummaryBox" class="wiz-hw-banner" style="margin-bottom:14px;">--</div>
+                    <div class="form-group" id="rebCarrierGroup" style="display:none;">
+                        <label for="rebCarrier" data-i18n="tunnels.wiz_carrier">Kernel Carrier Mode</label>
+                        <select id="rebCarrier" class="form-control">
+                            <option value="fou" data-i18n="tunnels.carrier_fou">FOU (UDP Encapsulation · Default)</option>
+                            <option value="direct" data-i18n="tunnels.carrier_direct">Direct (Raw IP Proto 47/4 · Lowest Overhead)</option>
+                            <option value="6to4" data-i18n="tunnels.carrier_6to4">6to4 (ip6gre/ipip6 over IP Proto 41 · IPv4-Only VPS)</option>
+                            <option value="4in6" data-i18n="tunnels.carrier_4in6">4in6 (ip6gre/ipip6 over Public IPv6 · Bypass IPv4 DPI)</option>
+                        </select>
+                        <div class="wiz-carrier-hint" id="rebCarrierHint"></div>
+                    </div>
+                    <div class="form-row-2" id="rebIpv6Group" style="display:none;">
+                        <div class="form-group">
+                            <label for="rebIranIpv6" data-i18n="tunnels.wiz_iran_ipv6">Iran Public IPv6</label>
+                            <input type="text" id="rebIranIpv6" class="form-control font-mono ltr-mono" placeholder="2001:db8::1">
+                        </div>
+                        <div class="form-group">
+                            <label for="rebKharejIpv6" data-i18n="tunnels.wiz_kharej_ipv6">Kharej Public IPv6</label>
+                            <input type="text" id="rebKharejIpv6" class="form-control font-mono ltr-mono" placeholder="2001:db8::2">
+                        </div>
+                        <small class="form-hint" style="grid-column:1 / -1;margin-top:-6px;" data-i18n="tunnels.wiz_ipv6_hint">Both servers need routable public IPv6 addresses. IPv4 spoofing is disabled in 4in6 mode.</small>
+                    </div>
                     <div class="form-row-2">
                         <div class="form-group" id="rebMtuGroup">
                             <label for="rebMtu" data-i18n="tunnels.wiz_mtu">Tunnel MTU</label>

@@ -199,6 +199,20 @@ def _is_valid_ipv4(val: str) -> bool:
         return False
 
 
+def _is_valid_ipv6(val: str) -> bool:
+    """Validate a public unicast IPv6 address (rejects unspecified, loopback, link-local, multicast, and IPv4-mapped)."""
+    s = str(val or "").strip()
+    if not s or "/" in s or "%" in s:
+        return False
+    try:
+        addr = ipaddress.IPv6Address(s)
+    except ValueError:
+        return False
+    if addr.is_unspecified or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.ipv4_mapped is not None:
+        return False
+    return True
+
+
 def _is_valid_subnet_prefix(val: str) -> bool:
     m = _SUBNET_PREFIX_REGEX.fullmatch(str(val or "").strip())
     return bool(m) and all(0 <= int(g) <= 255 for g in m.groups())
@@ -436,9 +450,30 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
         if clean[k] and not _IFACE_REGEX.fullmatch(clean[k]):
             return False, f"Invalid interface name '{clean[k]}'", {}
 
-    if meta["uses_port"]:
+    if proto in ("gre_fou", "ipip_fou"):
+        carrier = str(raw.get("carrier", "fou") or "fou").strip().lower()
+        if carrier not in ("fou", "direct", "6to4", "4in6"):
+            return False, "carrier must be one of: fou, direct, 6to4, 4in6", {}
+        clean["carrier"] = carrier
+        if carrier != "fou":
+            clean["port"] = 0
+        if carrier == "4in6":
+            ir_v6 = str(raw.get("iran_public_ipv6", "") or "").strip()
+            kh_v6 = str(raw.get("kharej_public_ipv6", "") or "").strip()
+            if not _is_valid_ipv6(ir_v6) or not _is_valid_ipv6(kh_v6):
+                return False, "Valid public IPv6 addresses are required for both Iran and Kharej in 4in6 carrier mode", {}
+            if ipaddress.IPv6Address(ir_v6) == ipaddress.IPv6Address(kh_v6):
+                return False, "Iran and Kharej public IPv6 addresses cannot be identical", {}
+            clean["iran_public_ipv6"] = ir_v6
+            clean["kharej_public_ipv6"] = kh_v6
+            clean["local_spoof"], clean["remote_spoof"] = "", ""
+
+    if meta["uses_port"] and not (proto in ("gre_fou", "ipip_fou") and clean.get("carrier") != "fou"):
+        raw_port_val = raw.get("port", meta["default_port"])
+        if isinstance(raw_port_val, bool):
+            return False, "port must be an integer between 1 and 65535", {}
         try:
-            port = int(raw.get("port", meta["default_port"]))
+            port = int(meta["default_port"] if raw_port_val in (None, "", 0, "0") else raw_port_val)
         except (TypeError, ValueError):
             return False, "port must be an integer between 1 and 65535", {}
         if not (1 <= port <= 65535):
@@ -454,7 +489,7 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
             return False, "gre_key must be between 1 and 4294967295", {}
         clean["gre_key"] = gkey
 
-    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "backhaul"):
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "backhaul") and clean.get("carrier") != "4in6":
         ls = str(raw.get("local_spoof", "") or "").strip()
         rs = str(raw.get("remote_spoof", "") or "").strip()
         half_spoof = bool(raw.get("half_spoof", False))
@@ -705,12 +740,20 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
         args.extend(["--wan", wan])
 
     if proto in ("gre_fou", "ipip_fou"):
-        args.extend(["--port", str(cfg["port"])])
+        carrier = str(cfg.get("carrier", "fou") or "fou").strip().lower()
+        args.extend(["--carrier", carrier])
+        if carrier == "fou":
+            args.extend(["--port", str(cfg["port"])])
+        elif carrier == "4in6":
+            lv6 = cfg["iran_public_ipv6"] if role == "iran" else cfg["kharej_public_ipv6"]
+            rv6 = cfg["kharej_public_ipv6"] if role == "iran" else cfg["iran_public_ipv6"]
+            args.extend(["--local-v6", lv6, "--remote-v6", rv6])
         if proto == "gre_fou":
             args.extend(["--key", str(cfg["gre_key"])])
-        ls, rs = cfg.get("local_spoof", ""), cfg.get("remote_spoof", "")
-        if ls and rs:
-            args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
+        if carrier != "4in6":
+            ls, rs = cfg.get("local_spoof", ""), cfg.get("remote_spoof", "")
+            if ls and rs:
+                args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
     elif proto == "esp_direct":
         ike_port = int(cfg.get("port", 4501) or 4501)
         local_port = cfg.get("local_port")
@@ -1304,6 +1347,12 @@ def deploy_tunnel_pair_sync(
             record["local_port"] = int(deploy_cfg["local_port"])
         if deploy_cfg.get("remote_port"):
             record["remote_port"] = int(deploy_cfg["remote_port"])
+    if proto in ("gre_fou", "ipip_fou"):
+        record["carrier"] = deploy_cfg.get("carrier", "fou")
+        if deploy_cfg.get("iran_public_ipv6"):
+            record["iran_public_ipv6"] = deploy_cfg["iran_public_ipv6"]
+        if deploy_cfg.get("kharej_public_ipv6"):
+            record["kharej_public_ipv6"] = deploy_cfg["kharej_public_ipv6"]
     if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "backhaul"):
         if deploy_cfg.get("local_spoof"):
             record["local_spoof"] = deploy_cfg["local_spoof"]
@@ -1717,7 +1766,9 @@ def _read_endpoint_rebuild_metadata(
         "'front_cidrs':c.get('FRONT_CIDRS',''),'cert_file':c.get('CERT_FILE',''),'key_file':c.get('KEY_FILE','')}\n"
         "else:\n"
         " v=kv(f'/usr/local/bin/{ifn}-up.sh')\n"
+        " cm=(v.get('CARRIER_MODE') or ('direct' if v.get('FOU_ENABLE','yes').lower()=='no' else 'fou')).lower()\n"
         " d={'local_real':v.get('LOCAL_REAL',''),'remote_real':v.get('REMOTE_REAL',''),'wan_iface':v.get('IF_WAN',''),"
+        "'carrier':cm,'local_v6':v.get('LOCAL_V6',''),'remote_v6':v.get('REMOTE_V6',''),'sit_if':v.get('SIT_IF',''),"
         "'local_tun':v.get('LOCAL_TUN',''),'remote_tun':v.get('REMOTE_TUN',''),'mtu':v.get('TUN_MTU',''),"
         "'port':v.get('IKE_PORT') or v.get('FOU_PORT',''),'mode':v.get('DSR_MODE',''),'encap':v.get('ENCAP_MODE',''),"
         "'direction':v.get('DIRECTION',''),"
@@ -1859,6 +1910,25 @@ def _collect_rebuild_cfg(
         "kharej_wan_iface": str(_pick(kh_meta.get("wan_iface"), (kh_node.get("profile") or {}).get("wan_iface"), "") or ""),
     }
 
+    if proto in ("gre_fou", "ipip_fou"):
+        # Prefer live endpoint metadata over potentially stale managed_tunnels record (consistent with gre_key/local_spoof)
+        raw_cfg["carrier"] = str(
+            overrides.get("carrier")
+            or ir_meta.get("carrier")
+            or kh_meta.get("carrier")
+            or ir_ep.get("carrier")
+            or kh_ep.get("carrier")
+            or (mrec or {}).get("carrier")
+            or "fou"
+        ).strip().lower()
+        if "iran_public_ipv6" in overrides:
+            raw_cfg["iran_public_ipv6"] = str(overrides["iran_public_ipv6"] or "").strip()
+        else:
+            raw_cfg["iran_public_ipv6"] = str(_pick(ir_meta.get("local_v6"), ir_ep.get("local_v6"), kh_meta.get("remote_v6"), kh_ep.get("remote_v6"), (mrec or {}).get("iran_public_ipv6"), "") or "")
+        if "kharej_public_ipv6" in overrides:
+            raw_cfg["kharej_public_ipv6"] = str(overrides["kharej_public_ipv6"] or "").strip()
+        else:
+            raw_cfg["kharej_public_ipv6"] = str(_pick(kh_meta.get("local_v6"), kh_ep.get("local_v6"), ir_meta.get("remote_v6"), ir_ep.get("remote_v6"), (mrec or {}).get("kharej_public_ipv6"), "") or "")
     if proto == "gre_fou":
         raw_cfg["gre_key"] = _pick(ir_meta.get("gre_key"), kh_meta.get("gre_key"), ir_ep.get("gre_key"), (mrec or {}).get("gre_key"), iran_tid)
     if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "backhaul"):
@@ -2884,10 +2954,24 @@ def test_tunnel_end_to_end(
             })
             continue
 
+        eff_carrier = "fou"
         if proto == "esp_direct":
             extra_cmd = f"swanctl --list-sas --ike {shlex.quote(f'esp-tun-{tid}')} 2>/dev/null | grep -q INSTALLED && echo SA_UP=1 || echo SA_UP=0"
         elif proto in ("gre_fou", "ipip_fou"):
-            extra_cmd = f"ip fou show 2>/dev/null | awk -v p={port} '$2 == p {{ok=1}} END{{exit !ok}}' && echo FOU_UP=1 || echo FOU_UP=0"
+            eff_carrier = str(ep.get("carrier") or ("direct" if str(ep.get("encap", "")).lower() == "no" else "fou")).strip().lower()
+            prefix_tbl = "fw_gre" if proto == "gre_fou" else "fw_ipip"
+            default_sit = f"sit-{'gre' if proto == 'gre_fou' else 'ipip'}{tid}"
+            raw_sit = str(ep.get("sit_if") or default_sit).strip()
+            sit_if = raw_sit if _IFACE_REGEX.fullmatch(raw_sit) else default_sit
+            if eff_carrier == "fou":
+                extra_cmd = f"ip fou show 2>/dev/null | awk -v p={port} '$2 == p {{ok=1}} END{{exit !ok}}' && echo FOU_UP=1 || echo FOU_UP=0"
+            elif eff_carrier == "6to4":
+                extra_cmd = (
+                    f"ip link show dev {shlex.quote(sit_if)} 2>/dev/null | grep -q UP && echo SIT_UP=1 || echo SIT_UP=0\n"
+                    f"(nft list table inet {shlex.quote(f'{prefix_tbl}_{tid}')} >/dev/null 2>&1 || nft list table ip {shlex.quote(f'{prefix_tbl}_{tid}')} >/dev/null 2>&1) && echo NFT_UP=1 || echo NFT_UP=0"
+                )
+            else:
+                extra_cmd = f"(nft list table inet {shlex.quote(f'{prefix_tbl}_{tid}')} >/dev/null 2>&1 || nft list table ip {shlex.quote(f'{prefix_tbl}_{tid}')} >/dev/null 2>&1) && echo NFT_UP=1 || echo NFT_UP=0"
         elif proto == "udp_rotate":
             extra_cmd = f"ss -Hunp 2>/dev/null | grep -q udptun && echo UDP_UP=1 || echo UDP_UP=0"
         elif proto == "backhaul":
@@ -2923,11 +3007,29 @@ def test_tunnel_end_to_end(
                 nat_t = 4500 if port == 500 else (4502 if port >= 65535 else port + 1)
                 diagnosis.append(f"{side_label}: IKEv2/ESP SA not established — ensure UDP {port}/{nat_t} or IP Proto 50 (ESP) are open between both servers.")
         elif proto in ("gre_fou", "ipip_fou"):
-            proto_ok = kv.get("FOU_UP") == "1"
-            if svc_ok and not proto_ok:
-                diagnosis.append(f"{side_label}: Kernel FOU listener on UDP/{port} is missing.")
-            elif svc_ok and ping_stats["loss_pct"] == 100.0:
-                diagnosis.append(f"{side_label}: FOU listener active but peer unreachable — verify UDP/{port} firewall & matching GRE/FOU settings.")
+            if eff_carrier == "fou":
+                proto_ok = kv.get("FOU_UP") == "1"
+                if svc_ok and not proto_ok:
+                    diagnosis.append(f"{side_label}: Kernel FOU listener on UDP/{port} is missing.")
+                elif svc_ok and ping_stats["loss_pct"] == 100.0:
+                    diagnosis.append(f"{side_label}: FOU listener active but peer unreachable — verify UDP/{port} firewall & matching GRE/IPIP settings.")
+            elif eff_carrier == "6to4":
+                sit_ok = kv.get("SIT_UP") == "1"
+                nft_ok = kv.get("NFT_UP", "1") == "1"
+                proto_ok = sit_ok and nft_ok
+                if svc_ok and not sit_ok:
+                    diagnosis.append(f"{side_label}: 6to4 SIT underlay interface is down or missing (check IPv6 kernel support & IP Proto 41).")
+                elif svc_ok and not nft_ok:
+                    diagnosis.append(f"{side_label}: Kernel nftables table for 6to4 carrier is missing.")
+                elif svc_ok and ping_stats["loss_pct"] == 100.0:
+                    diagnosis.append(f"{side_label}: 6to4 tunnel active but peer unreachable — ensure IP Protocol 41 is permitted between both servers.")
+            else:
+                proto_ok = kv.get("NFT_UP") == "1"
+                if svc_ok and not proto_ok:
+                    diagnosis.append(f"{side_label}: Kernel nftables table for {eff_carrier} carrier is missing.")
+                elif svc_ok and ping_stats["loss_pct"] == 100.0:
+                    proto_hint = "IP Protocol 47/4" if eff_carrier == "direct" else "public IPv6 connectivity & ip6gre/ip6tnl"
+                    diagnosis.append(f"{side_label}: {eff_carrier} carrier active but peer unreachable — verify {proto_hint} between both servers.")
         elif proto == "backhaul":
             proto_ok = kv.get("BH_UP") == "1"
             if svc_ok and not proto_ok:

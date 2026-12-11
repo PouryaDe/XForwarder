@@ -1,12 +1,12 @@
 #!/bin/bash
 
 # ╔════════════════════════════════════════════════════════════════╗
-# ║  IPIP OVER FOU TUNNEL MANAGER v2.4.0                           ║
-# ║  Hardware-Aware Multi-Tunnel (FOU + Atomic nftables + MQ/RSS)  ║
+# ║  MULTI-CARRIER KERNEL IPIP MANAGER v2.5.0                      ║
+# ║  Carriers: FOU / Direct / 6to4 / 4in6 + Atomic inet + MQ/RSS   ║
 # ║  Zero GRE Signature • Minimal Overhead • Kernel-Level Speed    ║
 # ╚════════════════════════════════════════════════════════════════╝
 
-VERSION="2.4.0"
+VERSION="2.5.0"
 
 # ─── Colors ───────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -27,7 +27,7 @@ print_header() {
     echo ""
     echo -e "${CYAN}${BOLD}"
     echo " ╔════════════════════════════════════════════════╗"
-    echo " ║     IPIP OVER FOU TUNNEL MANAGER v${VERSION}       ║"
+    echo " ║    MULTI-CARRIER KERNEL IPIP MANAGER v${VERSION}    ║"
     echo " ╚════════════════════════════════════════════════╝"
     echo -e "${NC}"
 }
@@ -91,6 +91,106 @@ validate_ipv4() {
         fi
     done
     return 0
+}
+
+validate_ipv6() {
+    local ip="$1"
+    [ -z "$ip" ] && return 1
+    [[ "$ip" =~ [[:space:]] ]] && return 1
+    [[ "$ip" == */* ]] && return 1
+    [[ "$ip" == *%* ]] && return 1
+    [[ ! "$ip" =~ ^[0-9a-fA-F:]+$ ]] && return 1
+    [[ "$ip" != *:* ]] && return 1
+    [[ "$ip" == *:::* ]] && return 1
+    [[ "$ip" =~ ^:[^:] ]] && return 1
+    [[ "$ip" =~ [^:]:$ ]] && return 1
+
+    # Reject unspecified, loopback, link-local (fe80::/10), IPv4-mapped (::ffff:*), and multicast
+    local low="${ip,,}"
+    if [ "$low" = "::" ] || [ "$low" = "::1" ] || [[ "$low" =~ ^fe[89ab][0-9a-f]: ]] || [[ "$low" == ::ffff:* ]] || [[ "$low" == ff* ]]; then
+        return 1
+    fi
+
+    local stripped="${ip//::/}"
+    local diff_len=$(( ${#ip} - ${#stripped} ))
+    if [ "$diff_len" -gt 2 ]; then
+        return 1
+    fi
+
+    local has_dbl=0
+    [ "$diff_len" -eq 2 ] && has_dbl=1
+
+    local left="${ip%%::*}"
+    local right=""
+    if [ "$has_dbl" -eq 1 ]; then
+        right="${ip#*::}"
+    fi
+
+    local groups=0 seg
+    local IFS=':'
+    if [ -n "$left" ]; then
+        local -a lparts=($left)
+        for seg in "${lparts[@]}"; do
+            [[ ! "$seg" =~ ^[0-9a-fA-F]{1,4}$ ]] && return 1
+            groups=$((groups + 1))
+        done
+    fi
+    if [ "$has_dbl" -eq 1 ] && [ -n "$right" ]; then
+        local -a rparts=($right)
+        for seg in "${rparts[@]}"; do
+            [[ ! "$seg" =~ ^[0-9a-fA-F]{1,4}$ ]] && return 1
+            groups=$((groups + 1))
+        done
+    fi
+
+    if [ "$has_dbl" -eq 1 ]; then
+        [ "$groups" -lt 8 ] || return 1
+    else
+        [ "$groups" -eq 8 ] || return 1
+    fi
+    return 0
+}
+
+resolve_carrier_mode() {
+    local cm="${1:-}" fe="${2:-yes}"
+    case "$cm" in
+        fou|direct|6to4|4in6) echo "$cm" ;;
+        *)
+            if [ "$fe" = "no" ]; then
+                echo "direct"
+            else
+                echo "fou"
+            fi
+            ;;
+    esac
+}
+
+default_mtu_for_carrier() {
+    case "${1:-fou}" in
+        direct) echo "1420" ;;
+        4in6)   echo "1388" ;;
+        6to4)   echo "1380" ;;
+        *)      echo "1400" ;;
+    esac
+}
+
+derive_6to4_ula_pair() {
+    local lt="$1"
+    local ip_only="${lt%%/*}"
+    if ! validate_ipv4 "$ip_only"; then
+        return 1
+    fi
+    local IFS='.'
+    local -a oct=($ip_only)
+    local a="${oct[0]}" b="${oct[1]}" c="${oct[2]}" d="${oct[3]}"
+    local base=$(( d & ~3 ))
+    local peer=$(( base + 1 ))
+    [ "$d" -eq "$peer" ] && peer=$(( base + 2 ))
+    local seg3 seg4
+    seg3=$(printf '%x' $(( a * 256 + b )))
+    seg4=$(printf '%x' $(( c * 256 + base )))
+    printf 'fd68:6174:%s:%s::%x fd68:6174:%s:%s::%x\n' \
+        "$seg3" "$seg4" "$d" "$seg3" "$seg4" "$peer"
 }
 
 validate_subnet_prefix() {
@@ -429,6 +529,25 @@ read_mtu() {
     done
 }
 
+read_ipv6() {
+    local prompt="$1" default="$2" var_name="$3"
+    local val=""
+    while true; do
+        read_input "$prompt" "$default" val
+        val=$(echo "$val" | tr -d '\r\n[:space:]')
+        if [ -z "$val" ]; then
+            msg_err "IPv6 address is required."
+            continue
+        fi
+        if validate_ipv6 "$val"; then
+            printf -v "$var_name" "%s" "$val"
+            return 0
+        else
+            msg_err "Invalid public IPv6 address '${val}'. Try again."
+        fi
+    done
+}
+
 # ─── Auto-Detect ──────────────────────────────────────────────────
 detect_interface() {
     local iface=""
@@ -459,14 +578,110 @@ detect_public_ip() {
     echo "$ip"
 }
 
+detect_public_ipv6() {
+    local iface="${1:-}" remote_v6="${2:-}"
+    [ -z "$iface" ] && iface=$(detect_interface)
+
+    local static_cands=() dyn_cands=() all_cands=()
+    local line addr
+    while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        addr=$(echo "$line" | awk '{for(i=1;i<=NF;i++) if($i=="inet6"){print $(i+1); exit}}' | cut -d/ -f1)
+        validate_ipv6 "$addr" || continue
+        if [[ "$line" == *" dynamic"* ]] || [[ "$line" == *" mngtmpaddr"* ]]; then
+            dyn_cands+=("$addr")
+        else
+            static_cands+=("$addr")
+        fi
+    done < <(ip -o -6 addr show dev "$iface" scope global 2>/dev/null | grep -vE ' (temporary|deprecated|tentative|dadfailed)\b' || true)
+
+    all_cands=("${static_cands[@]}" "${dyn_cands[@]}")
+    if [ -n "$remote_v6" ] && [ ${#all_cands[@]} -gt 0 ]; then
+        for addr in "${all_cands[@]}"; do
+            if ping -6 -c 2 -W 2 -I "$addr" "$remote_v6" >/dev/null 2>&1; then
+                echo "$addr"
+                return 0
+            fi
+        done
+    fi
+
+    if [ ${#all_cands[@]} -gt 0 ]; then
+        echo "${all_cands[0]}"
+        return 0
+    fi
+
+    if [ -n "$remote_v6" ]; then
+        local src_ip
+        src_ip=$(ip -6 route get "$remote_v6" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')
+        if validate_ipv6 "$src_ip"; then
+            echo "$src_ip"
+            return 0
+        fi
+    fi
+
+    local ext_v6
+    ext_v6=$(curl -s6 --connect-timeout 2 --max-time 4 https://api64.ipify.org 2>/dev/null || true)
+    if validate_ipv6 "$ext_v6"; then
+        echo "$ext_v6"
+        return 0
+    fi
+    echo ""
+}
+
+probe_path_mtu() {
+    local carrier="${1:-fou}" remote_ip="${2:-}"
+    local def_mtu
+    def_mtu=$(default_mtu_for_carrier "$carrier")
+    [ -z "$remote_ip" ] && { echo "$def_mtu"; return 0; }
+
+    local -a ping_cmd=(ping)
+    local hdr_size=28 lo=1232 hi=1472 overhead=32 max_cap=1440
+    case "$carrier" in
+        direct) overhead=24; max_cap=1448 ;;
+        fou)    overhead=32; max_cap=1440 ;;
+        4in6)   ping_cmd=(ping -6); hdr_size=48; hi=1452; overhead=48; max_cap=1424 ;;
+        6to4)   overhead=68; max_cap=1404 ;;
+    esac
+
+    if ! "${ping_cmd[@]}" -c 1 -W 1 -s 56 "$remote_ip" >/dev/null 2>&1; then
+        echo "$def_mtu"
+        return 0
+    fi
+
+    local best=0 mid
+    while [ "$lo" -le "$hi" ]; do
+        mid=$(( (lo + hi) / 2 ))
+        if "${ping_cmd[@]}" -M do -c 2 -W 1 -s "$mid" "$remote_ip" >/dev/null 2>&1; then
+            best="$mid"
+            lo=$(( mid + 1 ))
+        else
+            hi=$(( mid - 1 ))
+        fi
+    done
+
+    if [ "$best" -le 0 ]; then
+        echo "$def_mtu"
+        return 0
+    fi
+
+    local path_mtu=$(( best + hdr_size ))
+    local tun_mtu=$(( path_mtu - overhead ))
+    [ "$tun_mtu" -gt "$max_cap" ] && tun_mtu="$max_cap"
+    [ "$tun_mtu" -lt 1280 ] && tun_mtu=1280
+    [ "$tun_mtu" -gt 1472 ] && tun_mtu=1472
+    echo "$tun_mtu"
+}
+
 # ─── Prerequisites & Kernel Persistence ───────────────────────────
 write_modules_load_conf() {
     mkdir -p /etc/modules-load.d
     cat > /etc/modules-load.d/99-xmanager-ipip.conf << 'EOF'
-# XManager IPIP over FOU required kernel modules
+# XManager Multi-Carrier Kernel IPIP required modules
 ipip
 tunnel4
 fou
+ip6_tunnel
+sit
 tcp_bbr
 nf_conntrack
 EOF
@@ -676,7 +891,23 @@ EOF
 # ─── Generate IPIP-UP Script ─────────────────────────────────────
 generate_ipip_up() {
     local script_path="$1"
-    local tun_mtu="${TUN_MTU:-1400}"
+    local carrier_mode
+    carrier_mode=$(resolve_carrier_mode "${CARRIER_MODE:-}" "${FOU_ENABLE:-yes}")
+    local def_mtu
+    def_mtu=$(default_mtu_for_carrier "$carrier_mode")
+    local tun_mtu="${TUN_MTU:-$def_mtu}"
+    local fou_enable="no" fou_port=""
+    if [ "$carrier_mode" = "fou" ]; then
+        fou_enable="yes"
+        fou_port="${FOU_PORT:-}"
+    fi
+    local sit_if=""
+    [ "$carrier_mode" = "6to4" ] && sit_if="sit-ipip${TUNNEL_ID}"
+    local local_v6="" remote_v6=""
+    if [ "$carrier_mode" = "4in6" ]; then
+        local_v6="${LOCAL_V6:-}"
+        remote_v6="${REMOTE_V6:-}"
+    fi
 
     cat > "${script_path}" << IPIPHDR
 #!/usr/bin/env bash
@@ -684,16 +915,20 @@ set -euo pipefail
 
 IF_WAN="${IF_WAN}"
 TUN_IF="${TUN_IF}"
+SIT_IF="${sit_if}"
 
+CARRIER_MODE="${carrier_mode}"
 LOCAL_REAL="${LOCAL_REAL}"
 REMOTE_REAL="${REMOTE_REAL}"
+LOCAL_V6="${local_v6}"
+REMOTE_V6="${remote_v6}"
 
 LOCAL_SPOOF="${LOCAL_SPOOF}"
 REMOTE_SPOOF="${REMOTE_SPOOF}"
 
 LOCAL_TUN="${LOCAL_TUN}"
-FOU_ENABLE="${FOU_ENABLE}"
-FOU_PORT="${FOU_PORT}"
+FOU_ENABLE="${fou_enable}"
+FOU_PORT="${fou_port}"
 TUN_MTU="${tun_mtu}"
 
 NFT_TABLE="fw_ipip_${TUNNEL_ID}"
@@ -702,6 +937,15 @@ STATE_DIR="${STATE_DIR}"
 IPIPHDR
 
     cat >> "${script_path}" << 'IPIPBODY'
+# Backward-compatibility resolution for legacy up-scripts without CARRIER_MODE
+if [ -z "${CARRIER_MODE:-}" ]; then
+    if [ "${FOU_ENABLE:-yes}" = "no" ]; then
+        CARRIER_MODE="direct"
+    else
+        CARRIER_MODE="fou"
+    fi
+fi
+
 # Clear any intentional-stop marker when starting up
 mkdir -p -m 700 "${STATE_DIR}"
 rm -f "${STATE_DIR}/${TUN_IF}.stopped"
@@ -737,30 +981,89 @@ while ! ip link show "${IF_WAN}" >/dev/null 2>&1; do
     sleep 1
 done
 
-# Clean up any leftover tunnel interface
+# Clean up any leftover tunnel and SIT underlay interfaces
 ip link set dev "${TUN_IF}" down 2>/dev/null || true
 ip tunnel del "${TUN_IF}" 2>/dev/null || true
 ip link del "${TUN_IF}" 2>/dev/null || true
-
-# Create IPIP tunnel (with Foo-over-UDP encapsulation and UDP checksum enabled)
-if [ "${FOU_ENABLE}" = "yes" ]; then
-    modprobe fou 2>/dev/null || true
-    EXISTING_PROTO=$(ip fou show 2>/dev/null | awk -v p="${FOU_PORT}" '$2 == p {if ($3=="gue") print "gue"; else print $4}' | head -1 || true)
-    if [ -n "${EXISTING_PROTO}" ] && [ "${EXISTING_PROTO}" != "4" ]; then
-        echo "ERROR: FOU port ${FOU_PORT} is already bound to ${EXISTING_PROTO}! Cannot bind IPIP (ipproto 4)." >&2
-        exit 1
-    fi
-    if [ -z "${EXISTING_PROTO}" ]; then
-        ip fou add port "${FOU_PORT}" ipproto 4
-    fi
-    ip link add name "${TUN_IF}" type ipip local "${LOCAL_REAL}" remote "${REMOTE_REAL}" ttl 64 encap fou encap-csum encap-sport auto encap-dport "${FOU_PORT}"
-    MTU="${TUN_MTU:-1400}"
-    MSS=$(( MTU - 40 ))
-else
-    ip link add name "${TUN_IF}" type ipip local "${LOCAL_REAL}" remote "${REMOTE_REAL}" ttl 64
-    MTU="${TUN_MTU:-1420}"
-    MSS=$(( MTU - 40 ))
+if [ -n "${SIT_IF:-}" ]; then
+    ip link set dev "${SIT_IF}" down 2>/dev/null || true
+    ip tunnel del "${SIT_IF}" 2>/dev/null || true
+    ip link del "${SIT_IF}" 2>/dev/null || true
 fi
+
+# Create IPIP tunnel according to selected kernel carrier mode
+case "${CARRIER_MODE}" in
+    fou)
+        modprobe fou 2>/dev/null || true
+        EXISTING_PROTO=$(ip fou show 2>/dev/null | awk -v p="${FOU_PORT}" '$2 == p {if ($3=="gue") print "gue"; else print $4}' | head -1 || true)
+        if [ -n "${EXISTING_PROTO}" ] && [ "${EXISTING_PROTO}" != "4" ]; then
+            echo "ERROR: FOU port ${FOU_PORT} is already bound to ${EXISTING_PROTO}! Cannot bind IPIP (ipproto 4)." >&2
+            exit 1
+        fi
+        if [ -z "${EXISTING_PROTO}" ]; then
+            ip fou add port "${FOU_PORT}" ipproto 4
+        fi
+        ip link add name "${TUN_IF}" type ipip local "${LOCAL_REAL}" remote "${REMOTE_REAL}" ttl 64 encap fou encap-csum encap-sport auto encap-dport "${FOU_PORT}"
+        MTU="${TUN_MTU:-1400}"
+        MSS=$(( MTU - 40 ))
+        ;;
+    direct)
+        ip link add name "${TUN_IF}" type ipip local "${LOCAL_REAL}" remote "${REMOTE_REAL}" ttl 64
+        MTU="${TUN_MTU:-1420}"
+        MSS=$(( MTU - 40 ))
+        ;;
+    6to4)
+        if [ ! -d /proc/sys/net/ipv6 ]; then
+            echo "ERROR: IPv6 kernel support (/proc/sys/net/ipv6) is required for 6to4 carrier!" >&2
+            exit 1
+        fi
+        modprobe sit 2>/dev/null || true
+        modprobe ip6_tunnel 2>/dev/null || true
+        sysctl -w net.ipv6.conf.all.disable_ipv6=0 >/dev/null 2>&1 || true
+
+        LOCAL_IP_V4="${LOCAL_TUN%%/*}"
+        IFS='.' read -r _a _b _c _d <<< "${LOCAL_IP_V4}"
+        _base=$(( _d & ~3 ))
+        _peer=$(( _base + 1 ))
+        [ "${_d}" -eq "${_peer}" ] && _peer=$(( _base + 2 ))
+        _seg3=$(printf '%x' $(( _a * 256 + _b )))
+        _seg4=$(printf '%x' $(( _c * 256 + _base )))
+        ULA_LOCAL="fd68:6174:${_seg3}:${_seg4}::$(printf '%x' "${_d}")"
+        ULA_REMOTE="fd68:6174:${_seg3}:${_seg4}::$(printf '%x' "${_peer}")"
+
+        SIT_IF="${SIT_IF:-sit-ipip${TUN_IF#ipip}}"
+        ip link add "${SIT_IF}" type sit local "${LOCAL_REAL}" remote "${REMOTE_REAL}" ttl 64
+        sysctl -w "net.ipv6.conf.${SIT_IF}.disable_ipv6=0" >/dev/null 2>&1 || true
+        ip link set "${SIT_IF}" up mtu 1480
+        ip link set "${SIT_IF}" txqueuelen 10000 2>/dev/null || true
+        ethtool -K "${SIT_IF}" tso off gso off gro off 2>/dev/null || true
+        tc qdisc replace dev "${SIT_IF}" root noqueue 2>/dev/null || true
+        ip -6 addr replace "${ULA_LOCAL}/64" dev "${SIT_IF}" nodad
+
+        ip link add name "${TUN_IF}" type ip6tnl mode ipip6 local "${ULA_LOCAL}" remote "${ULA_REMOTE}" hoplimit 64 encaplimit none
+        MTU="${TUN_MTU:-1380}"
+        MSS=$(( MTU - 40 ))
+        ;;
+    4in6)
+        if [ ! -d /proc/sys/net/ipv6 ]; then
+            echo "ERROR: IPv6 kernel support (/proc/sys/net/ipv6) is required for 4in6 carrier!" >&2
+            exit 1
+        fi
+        if [ -z "${LOCAL_V6:-}" ] || [ -z "${REMOTE_V6:-}" ]; then
+            echo "ERROR: LOCAL_V6 and REMOTE_V6 are required for 4in6 carrier!" >&2
+            exit 1
+        fi
+        modprobe ip6_tunnel 2>/dev/null || true
+        sysctl -w net.ipv6.conf.all.disable_ipv6=0 >/dev/null 2>&1 || true
+        ip link add name "${TUN_IF}" type ip6tnl mode ipip6 local "${LOCAL_V6}" remote "${REMOTE_V6}" hoplimit 64 encaplimit none
+        MTU="${TUN_MTU:-1388}"
+        MSS=$(( MTU - 40 ))
+        ;;
+    *)
+        echo "ERROR: Unsupported CARRIER_MODE '${CARRIER_MODE}'!" >&2
+        exit 1
+        ;;
+esac
 
 # Configure tunnel interface parameters BEFORE bringing link UP (prevents IPv6 RS / rp_filter race)
 sysctl -w "net.ipv6.conf.${TUN_IF}.disable_ipv6=1" >/dev/null 2>&1 || true
@@ -872,59 +1175,86 @@ else
     done
 fi
 
-# Surgically remove legacy fw_${ID} table if it belongs to this tunnel
+# Surgically remove legacy fw_${ID} and old ip-family fw_ipip_${ID} tables
 if nft list table ip "${LEGACY_NFT_TABLE}" 2>/dev/null | grep -qE "\"?${TUN_IF}\"?|fwd_mss"; then
     nft delete table ip "${LEGACY_NFT_TABLE}" 2>/dev/null || true
 fi
+nft delete table ip "${NFT_TABLE}" 2>/dev/null || true
 
 # Determine directional stateless IP spoofing (avoid wasted rewrites on unspoofed direction)
 DO_IN_SPOOF=0
 DO_OUT_SPOOF=0
-if [ -n "${REMOTE_SPOOF}" ] && [ "${REMOTE_SPOOF}" != "${REMOTE_REAL}" ]; then
-    DO_IN_SPOOF=1
-fi
-if [ -n "${LOCAL_SPOOF}" ] && [ "${LOCAL_SPOOF}" != "${LOCAL_REAL}" ]; then
-    DO_OUT_SPOOF=1
+EFF_CARRIER="${CARRIER_MODE:-}"
+[ -z "${EFF_CARRIER}" ] && { [ "${FOU_ENABLE:-yes}" = "no" ] && EFF_CARRIER="direct" || EFF_CARRIER="fou"; }
+if [ "${EFF_CARRIER}" != "4in6" ]; then
+    if [ -n "${REMOTE_SPOOF}" ] && [ "${REMOTE_SPOOF}" != "${REMOTE_REAL}" ]; then
+        DO_IN_SPOOF=1
+    fi
+    if [ -n "${LOCAL_SPOOF}" ] && [ "${LOCAL_SPOOF}" != "${LOCAL_REAL}" ]; then
+        DO_OUT_SPOOF=1
+    fi
 fi
 
-# Apply atomic nftables ruleset (zero leak window + proper output/prerouting notrack + full MSS clamping)
+# Apply atomic inet nftables ruleset (zero leak window + proper output/prerouting notrack + full MSS clamping)
 {
-    echo "table ip ${NFT_TABLE}"
-    echo "delete table ip ${NFT_TABLE}"
-    echo "table ip ${NFT_TABLE} {"
+    echo "table inet ${NFT_TABLE}"
+    echo "delete table inet ${NFT_TABLE}"
+    echo "table inet ${NFT_TABLE} {"
     echo "    chain prerouting {"
     echo "        type filter hook prerouting priority -300; policy accept;"
-    if [ "${FOU_ENABLE}" = "yes" ]; then
-        if [ "${DO_IN_SPOOF}" -eq 1 ]; then
-            echo "        udp dport ${FOU_PORT} iifname \"${IF_WAN}\" ip saddr ${REMOTE_SPOOF} ip daddr ${LOCAL_REAL} ip saddr set ${REMOTE_REAL} notrack"
-        else
-            echo "        udp dport ${FOU_PORT} iifname \"${IF_WAN}\" ip saddr ${REMOTE_REAL} ip daddr ${LOCAL_REAL} notrack"
-        fi
-    else
-        if [ "${DO_IN_SPOOF}" -eq 1 ]; then
-            echo "        ip protocol ipip iifname \"${IF_WAN}\" ip saddr ${REMOTE_SPOOF} ip daddr ${LOCAL_REAL} ip saddr set ${REMOTE_REAL} notrack"
-        else
-            echo "        ip protocol ipip iifname \"${IF_WAN}\" ip saddr ${REMOTE_REAL} ip daddr ${LOCAL_REAL} notrack"
-        fi
-    fi
+    case "${EFF_CARRIER}" in
+        fou)
+            if [ "${DO_IN_SPOOF}" -eq 1 ]; then
+                echo "        udp dport ${FOU_PORT} iifname \"${IF_WAN}\" ip saddr ${REMOTE_SPOOF} ip daddr ${LOCAL_REAL} ip saddr set ${REMOTE_REAL} notrack"
+            else
+                echo "        udp dport ${FOU_PORT} iifname \"${IF_WAN}\" ip saddr ${REMOTE_REAL} ip daddr ${LOCAL_REAL} notrack"
+            fi
+            ;;
+        direct)
+            if [ "${DO_IN_SPOOF}" -eq 1 ]; then
+                echo "        ip protocol ipip iifname \"${IF_WAN}\" ip saddr ${REMOTE_SPOOF} ip daddr ${LOCAL_REAL} ip saddr set ${REMOTE_REAL} notrack"
+            else
+                echo "        ip protocol ipip iifname \"${IF_WAN}\" ip saddr ${REMOTE_REAL} ip daddr ${LOCAL_REAL} notrack"
+            fi
+            ;;
+        6to4)
+            if [ "${DO_IN_SPOOF}" -eq 1 ]; then
+                echo "        ip protocol 41 iifname \"${IF_WAN}\" ip saddr ${REMOTE_SPOOF} ip daddr ${LOCAL_REAL} ip saddr set ${REMOTE_REAL} notrack"
+            else
+                echo "        ip protocol 41 iifname \"${IF_WAN}\" ip saddr ${REMOTE_REAL} ip daddr ${LOCAL_REAL} notrack"
+            fi
+            ;;
+        4in6)
+            echo "        ip6 nexthdr 4 iifname \"${IF_WAN}\" ip6 saddr ${REMOTE_V6} ip6 daddr ${LOCAL_V6} notrack"
+            ;;
+    esac
     echo "    }"
     echo "    chain output {"
     echo "        type filter hook output priority -300; policy accept;"
-    if [ "${FOU_ENABLE}" = "yes" ]; then
-        echo "        udp dport ${FOU_PORT} oifname \"${IF_WAN}\" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} notrack"
-        echo "        udp sport ${FOU_PORT} oifname \"${IF_WAN}\" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} notrack"
-    else
-        echo "        ip protocol ipip oifname \"${IF_WAN}\" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} notrack"
-    fi
+    case "${EFF_CARRIER}" in
+        fou)
+            echo "        udp dport ${FOU_PORT} oifname \"${IF_WAN}\" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} notrack"
+            echo "        udp sport ${FOU_PORT} oifname \"${IF_WAN}\" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} notrack"
+            ;;
+        direct)
+            echo "        ip protocol ipip oifname \"${IF_WAN}\" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} notrack"
+            ;;
+        6to4)
+            echo "        ip protocol 41 oifname \"${IF_WAN}\" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} notrack"
+            ;;
+        4in6)
+            echo "        ip6 nexthdr 4 oifname \"${IF_WAN}\" ip6 saddr ${LOCAL_V6} ip6 daddr ${REMOTE_V6} notrack"
+            ;;
+    esac
     echo "    }"
     if [ "${DO_OUT_SPOOF}" -eq 1 ]; then
         echo "    chain postrouting {"
         echo "        type filter hook postrouting priority 300; policy accept;"
-        if [ "${FOU_ENABLE}" = "yes" ]; then
-            echo "        udp dport ${FOU_PORT} oifname \"${IF_WAN}\" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} ip saddr set ${LOCAL_SPOOF}"
-        else
-            echo "        ip protocol ipip oifname \"${IF_WAN}\" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} ip saddr set ${LOCAL_SPOOF}"
-        fi
+        case "${EFF_CARRIER}" in
+            fou)    echo "        udp dport ${FOU_PORT} oifname \"${IF_WAN}\" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} ip saddr set ${LOCAL_SPOOF}" ;;
+            direct) echo "        ip protocol ipip oifname \"${IF_WAN}\" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} ip saddr set ${LOCAL_SPOOF}" ;;
+            6to4)   echo "        ip protocol 41 oifname \"${IF_WAN}\" ip saddr ${LOCAL_REAL} ip daddr ${REMOTE_REAL} ip saddr set ${LOCAL_SPOOF}" ;;
+        esac
         echo "    }"
     fi
     echo "    chain fwd_mss {"
@@ -943,7 +1273,7 @@ fi
     echo "}"
 } | nft -f -
 
-echo "IPIP tunnel ${TUN_IF} UP (table: ${NFT_TABLE}, mtu: ${MTU}, mss: ${MSS})"
+echo "IPIP tunnel ${TUN_IF} UP (carrier: ${EFF_CARRIER}, table: inet ${NFT_TABLE}, mtu: ${MTU}, mss: ${MSS})"
 IPIPBODY
     chmod 750 "${script_path}"
 }
@@ -951,12 +1281,21 @@ IPIPBODY
 # ─── Generate IPIP-DOWN Script ───────────────────────────────────
 generate_ipip_down() {
     local script_path="$1"
+    local carrier_mode
+    carrier_mode=$(resolve_carrier_mode "${CARRIER_MODE:-}" "${FOU_ENABLE:-yes}")
+    local fou_port=""
+    [ "$carrier_mode" = "fou" ] && fou_port="${FOU_PORT:-}"
+    local sit_if=""
+    [ "$carrier_mode" = "6to4" ] && sit_if="sit-ipip${TUNNEL_ID}"
+
     cat > "${script_path}" << IPIPHDR
 #!/usr/bin/env bash
 TUN_IF="${TUN_IF}"
+SIT_IF="${sit_if}"
+CARRIER_MODE="${carrier_mode}"
 NFT_TABLE="fw_ipip_${TUNNEL_ID}"
 LEGACY_NFT_TABLE="fw_${TUNNEL_ID}"
-FOU_PORT="${FOU_PORT}"
+FOU_PORT="${fou_port}"
 STATE_DIR="${STATE_DIR}"
 IPIPHDR
 
@@ -965,13 +1304,20 @@ ip link set dev "${TUN_IF}" down 2>/dev/null || true
 ip tunnel del "${TUN_IF}" 2>/dev/null || true
 ip link del "${TUN_IF}" 2>/dev/null || true
 
+if [ -n "${SIT_IF:-}" ]; then
+    ip link set dev "${SIT_IF}" down 2>/dev/null || true
+    ip tunnel del "${SIT_IF}" 2>/dev/null || true
+    ip link del "${SIT_IF}" 2>/dev/null || true
+fi
+
+nft delete table inet "${NFT_TABLE}" 2>/dev/null || true
 nft delete table ip "${NFT_TABLE}" 2>/dev/null || true
 if nft list table ip "${LEGACY_NFT_TABLE}" 2>/dev/null | grep -qE "\"?${TUN_IF}\"?|fwd_mss"; then
     nft delete table ip "${LEGACY_NFT_TABLE}" 2>/dev/null || true
 fi
 
-# Free FOU socket ONLY if no other up-script uses this FOU_PORT
-if [ -n "${FOU_PORT}" ]; then
+# Free FOU socket ONLY if this tunnel used FOU and no other FOU up-script uses this FOU_PORT
+if [ "${CARRIER_MODE:-fou}" = "fou" ] && [ -n "${FOU_PORT}" ]; then
     other_using=0
     for s in /usr/local/bin/*-up.sh; do
         [ -f "$s" ] || continue
@@ -994,15 +1340,26 @@ IPIPBODY
 # ─── Generate Watchdog Script ─────────────────────────────────────
 generate_watchdog() {
     local script_path="$1"
+    local carrier_mode
+    carrier_mode=$(resolve_carrier_mode "${CARRIER_MODE:-}" "${FOU_ENABLE:-yes}")
+    local fou_enable="no" fou_port="" sit_if=""
+    if [ "$carrier_mode" = "fou" ]; then
+        fou_enable="yes"
+        fou_port="${FOU_PORT:-}"
+    elif [ "$carrier_mode" = "6to4" ]; then
+        sit_if="sit-ipip${TUNNEL_ID}"
+    fi
     cat > "${script_path}" << WDHDR
 #!/usr/bin/env bash
 TUN_IF="${TUN_IF}"
+SIT_IF="${sit_if}"
+CARRIER_MODE="${carrier_mode}"
 REMOTE_TUN="${REMOTE_TUN}"
 SERVICE="ipip-tunnel-${TUNNEL_ID}"
 KA_SERVICE="ipip-keepalive-${TUNNEL_ID}"
 NFT_TABLE="fw_ipip_${TUNNEL_ID}"
-FOU_ENABLE="${FOU_ENABLE:-yes}"
-FOU_PORT="${FOU_PORT:-}"
+FOU_ENABLE="${fou_enable}"
+FOU_PORT="${fou_port}"
 STATE_DIR="${STATE_DIR}"
 MAX_FAIL=3
 WDHDR
@@ -1100,13 +1457,29 @@ if ! ip -4 addr show dev "${TUN_IF}" 2>/dev/null | grep -q "inet "; then
     tier1_heal "Interface ${TUN_IF} has no IPv4 address"
 fi
 
-if [ "${FOU_ENABLE}" = "yes" ] && [ -n "${FOU_PORT}" ]; then
+EFF_CARRIER="${CARRIER_MODE:-}"
+[ -z "${EFF_CARRIER}" ] && { [ "${FOU_ENABLE:-yes}" = "no" ] && EFF_CARRIER="direct" || EFF_CARRIER="fou"; }
+
+if [ "${EFF_CARRIER}" = "6to4" ]; then
+    SIT_IF="${SIT_IF:-sit-ipip${TUN_IF#ipip}}"
+    if ! ip link show "${SIT_IF}" &>/dev/null; then
+        tier1_heal "6to4 underlay interface ${SIT_IF} missing"
+    fi
+    if ! ip -o link show "${SIT_IF}" 2>/dev/null | grep -qE "<([^>]*,)?UP([,>])"; then
+        tier1_heal "6to4 underlay interface ${SIT_IF} is DOWN"
+    fi
+    if ! ip -6 addr show dev "${SIT_IF}" 2>/dev/null | grep -q "inet6 "; then
+        tier1_heal "6to4 underlay interface ${SIT_IF} has no IPv6 address"
+    fi
+fi
+
+if [ "${EFF_CARRIER}" = "fou" ] && [ -n "${FOU_PORT}" ]; then
     if ! ip fou show 2>/dev/null | awk -v p="${FOU_PORT}" '$2 == p && $3 == "ipproto" && $4 == "4" {ok=1} END{exit !ok}'; then
         tier1_heal "FOU listener on UDP port ${FOU_PORT} (ipproto 4) missing"
     fi
 fi
 
-if ! nft list table ip "${NFT_TABLE}" &>/dev/null; then
+if ! nft list table inet "${NFT_TABLE}" &>/dev/null && ! nft list table ip "${NFT_TABLE}" &>/dev/null; then
     tier1_heal "nftables table ${NFT_TABLE} missing (possible ruleset flush)"
 fi
 
@@ -1269,13 +1642,24 @@ EOF
 # ─── Review Box ───────────────────────────────────────────────────
 show_ipip_review() {
     local role="$1"
-    local show_mtu="${TUN_MTU:-1400}"
+    local carrier_mode
+    carrier_mode=$(resolve_carrier_mode "${CARRIER_MODE:-}" "${FOU_ENABLE:-yes}")
+    local show_mtu="${TUN_MTU:-$(default_mtu_for_carrier "$carrier_mode")}"
     local show_mss=$(( show_mtu - 40 ))
     local if_note="(auto-detected)"
     [ "${IF_WAN_MANUAL:-0}" -eq 1 ] && if_note="(manual)"
 
+    local carrier_label="IPIP over FOU (UDP Port ${FOU_PORT})"
+    case "$carrier_mode" in
+        direct) carrier_label="Direct IPIP (IP Protocol 4)" ;;
+        6to4)   carrier_label="6to4 (ip6tnl ipip6 over Proto 41 · ${SIT_IF:-sit-ipip${TUNNEL_ID}})" ;;
+        4in6)   carrier_label="4in6 (ip6tnl ipip6 over Public IPv6)" ;;
+    esac
+
     local spoof_status="${YELLOW}Disabled${NC} ${DIM}(Real IPs + output/prerouting notrack)${NC}"
-    if [ "${LOCAL_SPOOF}" != "${LOCAL_REAL}" ] && [ "${REMOTE_SPOOF}" != "${REMOTE_REAL}" ]; then
+    if [ "$carrier_mode" = "4in6" ]; then
+        spoof_status="${DIM}N/A (IPv6 Public Carrier + notrack)${NC}"
+    elif [ "${LOCAL_SPOOF}" != "${LOCAL_REAL}" ] && [ "${REMOTE_SPOOF}" != "${REMOTE_REAL}" ]; then
         spoof_status="${GREEN}Enabled${NC} ${DIM}(Bidirectional Stateless Spoofing + notrack)${NC}"
     elif [ "${LOCAL_SPOOF}" != "${LOCAL_REAL}" ]; then
         spoof_status="${GREEN}Enabled${NC} ${DIM}(Outbound Spoof Only + notrack)${NC}"
@@ -1285,24 +1669,31 @@ show_ipip_review() {
 
     echo ""
     print_double_line
-    echo -e " ${WHITE}${BOLD}  REVIEW YOUR IPIP OVER FOU SETTINGS${NC}"
+    echo -e " ${WHITE}${BOLD}  REVIEW YOUR KERNEL IPIP SETTINGS${NC}"
     print_double_line
     echo ""
     echo -e "  ${MAGENTA}Tunnel ID:${NC}       ${WHITE}${BOLD}${TUNNEL_ID}${NC}"
     echo -e "  ${MAGENTA}Role:${NC}            ${WHITE}${BOLD}${role}${NC}"
+    echo -e "  ${MAGENTA}Carrier Mode:${NC}    ${WHITE}${BOLD}${carrier_label}${NC}"
     echo -e "  ${MAGENTA}Interface:${NC}       ${WHITE}${BOLD}${IF_WAN}${NC}  ${DIM}${if_note}${NC}"
     echo -e "  ${MAGENTA}Tunnel Dev:${NC}      ${WHITE}${BOLD}${TUN_IF}${NC}"
-    echo -e "  ${MAGENTA}Encapsulation:${NC}   ${WHITE}${BOLD}IPIP over FOU (ipproto 4, Zero GRE Signature)${NC}"
+    echo -e "  ${MAGENTA}Encapsulation:${NC}   ${WHITE}${BOLD}${carrier_label} (Zero GRE Signature)${NC}"
     echo ""
     print_line
-    echo -e "  ${CYAN}Real IPs (FOU Endpoints):${NC}"
-    echo -e "    Local:   ${GREEN}${BOLD}${LOCAL_REAL}${NC}"
-    echo -e "    Remote:  ${BLUE}${BOLD}${REMOTE_REAL}${NC}"
-    echo ""
-    print_line
-    echo -e "  ${CYAN}Spoof IPs (nftables):${NC} ${spoof_status}"
-    echo -e "    Local Spoof:   ${MAGENTA}${BOLD}${LOCAL_SPOOF}${NC}"
-    echo -e "    Remote Spoof:  ${MAGENTA}${BOLD}${REMOTE_SPOOF}${NC}"
+    if [ "$carrier_mode" = "4in6" ]; then
+        echo -e "  ${CYAN}Real IPv6 Endpoints:${NC}"
+        echo -e "    Local IPv6:   ${GREEN}${BOLD}${LOCAL_V6}${NC}"
+        echo -e "    Remote IPv6:  ${BLUE}${BOLD}${REMOTE_V6}${NC}"
+    else
+        echo -e "  ${CYAN}Real IPs (Carrier Endpoints):${NC}"
+        echo -e "    Local:   ${GREEN}${BOLD}${LOCAL_REAL}${NC}"
+        echo -e "    Remote:  ${BLUE}${BOLD}${REMOTE_REAL}${NC}"
+        echo ""
+        print_line
+        echo -e "  ${CYAN}Spoof IPs (nftables):${NC} ${spoof_status}"
+        echo -e "    Local Spoof:   ${MAGENTA}${BOLD}${LOCAL_SPOOF}${NC}"
+        echo -e "    Remote Spoof:  ${MAGENTA}${BOLD}${REMOTE_SPOOF}${NC}"
+    fi
     echo ""
     print_line
     echo -e "  ${CYAN}Tunnel Network:${NC}"
@@ -1310,25 +1701,54 @@ show_ipip_review() {
     echo ""
     print_line
     echo -e "  ${CYAN}Optimizations & Hardening (v${VERSION}):${NC}"
-    echo -e "    ${GREEN}✓${NC} Zero-GRE Signature (Pure IPv4-in-UDP ipproto 4, encap-csum Enabled)"
-    echo -e "    ${GREEN}✓${NC} Atomic nftables (prerouting -300 & output -300 notrack, directional spoof)"
+    echo -e "    ${GREEN}✓${NC} Zero-GRE Signature · ${carrier_label}"
+    echo -e "    ${GREEN}✓${NC} Atomic inet nftables (prerouting -300 & output -300 notrack, zero leak)"
     echo -e "    ${GREEN}✓${NC} Full MSS Clamping (fwd_mss + out_mss + in_mss, max ${show_mss})"
     echo -e "    ${GREEN}✓${NC} BBR + Multi-Queue aware WAN FQ (mq + per-queue fq) & Lockless Tunnel (noqueue)"
     echo -e "    ${GREEN}✓${NC} Hardware 4-Tuple UDP RSS / Smart RPS Cleanup & Non-Disruptive Ring Buffer"
     echo -e "    ${GREEN}✓${NC} RAM/CPU-Scaled Persistent Sysctl + Modprobe Hashsize + Boot Modules"
     echo -e "    ${GREEN}✓${NC} Two-Tier Self-Healing Watchdog (with Backoff Cooldown)"
     echo ""
-    echo -e "  ${CYAN}nftables Table:${NC} ${WHITE}fw_ipip_${TUNNEL_ID}${NC}"
+    echo -e "  ${CYAN}nftables Table:${NC} ${WHITE}inet fw_ipip_${TUNNEL_ID}${NC}"
     echo ""
     print_double_line
     echo ""
+}
+
+read_carrier_mode() {
+    local default_cm="${1:-fou}" var_name="$2"
+    local def_num=1
+    case "$default_cm" in
+        fou)    def_num=1 ;;
+        direct) def_num=2 ;;
+        6to4)   def_num=3 ;;
+        4in6)   def_num=4 ;;
+    esac
+    echo ""
+    echo -e "  ${CYAN}Select Kernel Carrier Mode:${NC}"
+    echo -e "    ${GREEN}1)${NC} IPIP over FOU (UDP)             ${DIM}[Default - NAT/Firewall friendly, zero GRE header]${NC}"
+    echo -e "    ${CYAN}2)${NC} Direct IPIP (IP Protocol 4)     ${DIM}[Lowest overhead if Proto 4 is unfiltered]${NC}"
+    echo -e "    ${BLUE}3)${NC} 6to4 (ipip6 over Proto 41)      ${DIM}[IPv6 ULA in IPv4 Proto 41, works on IPv4-only VPS]${NC}"
+    echo -e "    ${MAGENTA}4)${NC} 4in6 (ipip6 over Public IPv6)   ${DIM}[Uses public IPv6 transport, bypasses IPv4 DPI]${NC}"
+    local cm_choice=""
+    while true; do
+        read_input "Carrier Mode (1-4)" "${def_num}" cm_choice
+        cm_choice=$(echo "$cm_choice" | tr -d '\r\n[:space:]')
+        case "${cm_choice,,}" in
+            1|fou)    printf -v "$var_name" "%s" "fou"; return 0 ;;
+            2|direct) printf -v "$var_name" "%s" "direct"; return 0 ;;
+            3|6to4)   printf -v "$var_name" "%s" "6to4"; return 0 ;;
+            4|4in6)   printf -v "$var_name" "%s" "4in6"; return 0 ;;
+            *) msg_err "Invalid choice '${cm_choice}'. Enter 1, 2, 3, or 4." ;;
+        esac
+    done
 }
 
 # ─── Unified Tunnel Setup ─────────────────────────────────────────
 setup_ipip_server() {
     local role="$1" # "Iran" or "Kharej"
     print_header
-    echo -e " ${GREEN}${BOLD}>>> Setup ${role} Server (IPIP over FOU)${NC}"
+    echo -e " ${GREEN}${BOLD}>>> Setup ${role} Server (Multi-Carrier Kernel IPIP)${NC}"
     echo ""
     print_line
 
@@ -1339,7 +1759,7 @@ setup_ipip_server() {
     IF_WAN="${AUTO_IF}"
     IF_WAN_MANUAL=0
 
-    echo -e "\n ${MAGENTA}${BOLD}[1/4] Tunnel Identity${NC}"
+    echo -e "\n ${MAGENTA}${BOLD}[1/4] Tunnel Identity & Carrier${NC}"
     read_tunnel_id TUNNEL_ID
     TUN_IF="ipip${TUNNEL_ID}"
 
@@ -1347,8 +1767,20 @@ setup_ipip_server() {
     local existing_down="${SCRIPTS_DIR}/${TUN_IF}-down.sh"
     local service_name="ipip-tunnel-${TUNNEL_ID}"
     local is_overwrite=0
+    local prev_cm="fou"
     if [ -f "$existing_up" ] || [ -f "$existing_down" ] || [ -f "${SYSTEMD_DIR}/${service_name}.service" ] || ip link show "$TUN_IF" &>/dev/null; then
         is_overwrite=1
+        if [ -f "$existing_up" ]; then
+            prev_cm=$(resolve_carrier_mode "$(extract_up_var "CARRIER_MODE" "$existing_up")" "$(extract_up_var "FOU_ENABLE" "$existing_up")")
+        fi
+    fi
+
+    read_carrier_mode "${prev_cm}" CARRIER_MODE
+    SIT_IF=""
+    [ "$CARRIER_MODE" = "6to4" ] && SIT_IF="sit-ipip${TUNNEL_ID}"
+    if { [ "$CARRIER_MODE" = "6to4" ] || [ "$CARRIER_MODE" = "4in6" ]; } && [ ! -d /proc/sys/net/ipv6 ]; then
+        msg_err "IPv6 kernel support (/proc/sys/net/ipv6) is not available on this host!"
+        return 1
     fi
 
     echo -e "\n ${MAGENTA}${BOLD}[2/4] Network Interfaces & Endpoints${NC}"
@@ -1356,24 +1788,48 @@ setup_ipip_server() {
     read_interface "Change interface? (Enter to keep)" "${IF_WAN}" IF_WAN
     [ "$IF_WAN" != "$AUTO_IF" ] && IF_WAN_MANUAL=1
 
-    local AUTO_IP
-    AUTO_IP=$(detect_public_ip "${IF_WAN}")
-    [ -n "$AUTO_IP" ] && msg_info "Public IP auto-detected: ${BOLD}${AUTO_IP}${NC}"
+    LOCAL_REAL=""
+    REMOTE_REAL=""
+    LOCAL_V6=""
+    REMOTE_V6=""
 
-    read_ip "This server's REAL IP" "${AUTO_IP}" LOCAL_REAL
-    if ! ip -4 addr show dev "${IF_WAN}" 2>/dev/null | grep -Fq "inet ${LOCAL_REAL}/"; then
-        msg_warn "IP ${LOCAL_REAL} is not directly configured on ${IF_WAN} (behind NAT?)."
-        msg_warn "Ensure UDP FOU port is forwarded cleanly to this host's local IP."
-    fi
+    if [ "$CARRIER_MODE" = "4in6" ]; then
+        local remote_v6_label="Remote server's PUBLIC IPv6 (Kharej)"
+        [ "$role" = "Kharej" ] && remote_v6_label="Remote server's PUBLIC IPv6 (Iran)"
+        local prev_lv6="" prev_rv6=""
+        if [ -f "$existing_up" ]; then
+            prev_lv6=$(extract_up_var "LOCAL_V6" "$existing_up")
+            prev_rv6=$(extract_up_var "REMOTE_V6" "$existing_up")
+        fi
+        read_ipv6 "$remote_v6_label" "${prev_rv6}" REMOTE_V6
+        local AUTO_V6
+        AUTO_V6=$(detect_public_ipv6 "${IF_WAN}" "${REMOTE_V6}")
+        [ -n "$AUTO_V6" ] && msg_info "Public IPv6 auto-detected: ${BOLD}${AUTO_V6}${NC}"
+        read_ipv6 "This server's PUBLIC IPv6" "${prev_lv6:-$AUTO_V6}" LOCAL_V6
+        while [ "${LOCAL_V6,,}" = "${REMOTE_V6,,}" ]; do
+            msg_err "Remote IPv6 cannot be identical to Local IPv6 (${LOCAL_V6})!"
+            read_ipv6 "$remote_v6_label" "" REMOTE_V6
+        done
+    else
+        local AUTO_IP
+        AUTO_IP=$(detect_public_ip "${IF_WAN}")
+        [ -n "$AUTO_IP" ] && msg_info "Public IP auto-detected: ${BOLD}${AUTO_IP}${NC}"
 
-    local remote_label="Remote server's REAL IP (Kharej)"
-    [ "$role" = "Kharej" ] && remote_label="Remote server's REAL IP (Iran)"
-    read_ip "$remote_label" "" REMOTE_REAL
+        read_ip "This server's REAL IP" "${AUTO_IP}" LOCAL_REAL
+        if ! ip -4 addr show dev "${IF_WAN}" 2>/dev/null | grep -Fq "inet ${LOCAL_REAL}/"; then
+            msg_warn "IP ${LOCAL_REAL} is not directly configured on ${IF_WAN} (behind NAT?)."
+            [ "$CARRIER_MODE" = "fou" ] && msg_warn "Ensure UDP FOU port is forwarded cleanly to this host's local IP."
+        fi
 
-    while [ "$LOCAL_REAL" = "$REMOTE_REAL" ]; do
-        msg_err "Remote IP cannot be identical to Local IP (${LOCAL_REAL})! Please enter the remote server IP."
+        local remote_label="Remote server's REAL IP (Kharej)"
+        [ "$role" = "Kharej" ] && remote_label="Remote server's REAL IP (Iran)"
         read_ip "$remote_label" "" REMOTE_REAL
-    done
+
+        while [ "$LOCAL_REAL" = "$REMOTE_REAL" ]; do
+            msg_err "Remote IP cannot be identical to Local IP (${LOCAL_REAL})! Please enter the remote server IP."
+            read_ip "$remote_label" "" REMOTE_REAL
+        done
+    fi
 
     echo -e "\n ${MAGENTA}${BOLD}[3/4] Tunnel Subnet & Spoof IPs${NC}"
     local existing_sub=""
@@ -1414,35 +1870,54 @@ setup_ipip_server() {
         REMOTE_TUN="${TUN_SUBNET}.1"
     fi
 
-    if [ "$role" = "Iran" ]; then
-        msg_info "Enter fake/intranet IPs if disguising traffic, or press Enter to use Real IPs."
-        read_ip "Local Spoof IP" "${LOCAL_REAL}" LOCAL_SPOOF
-        read_ip "Remote Spoof IP" "${REMOTE_REAL}" REMOTE_SPOOF
+    if [ "$CARRIER_MODE" = "4in6" ]; then
+        LOCAL_SPOOF=""
+        REMOTE_SPOOF=""
+        msg_info "IPv4 Spoofing is skipped on 4in6 (public IPv6 carrier)."
     else
-        msg_info "These should be SWAPPED from the Iran side (or Enter to keep Real IPs)."
-        read_ip "Local Spoof IP (Iran's Remote Spoof)" "${LOCAL_REAL}" LOCAL_SPOOF
-        read_ip "Remote Spoof IP (Iran's Local Spoof)" "${REMOTE_REAL}" REMOTE_SPOOF
+        if [ "$role" = "Iran" ]; then
+            msg_info "Enter fake/intranet IPs if disguising traffic, or press Enter to use Real IPs."
+            read_ip "Local Spoof IP" "${LOCAL_REAL}" LOCAL_SPOOF
+            read_ip "Remote Spoof IP" "${REMOTE_REAL}" REMOTE_SPOOF
+        else
+            msg_info "These should be SWAPPED from the Iran side (or Enter to keep Real IPs)."
+            read_ip "Local Spoof IP (Iran's Remote Spoof)" "${LOCAL_REAL}" LOCAL_SPOOF
+            read_ip "Remote Spoof IP (Iran's Local Spoof)" "${REMOTE_REAL}" REMOTE_SPOOF
+        fi
+
+        if [ "$LOCAL_SPOOF" = "$REMOTE_SPOOF" ] && [ "$LOCAL_SPOOF" != "$LOCAL_REAL" ]; then
+            msg_warn "Local Spoof IP and Remote Spoof IP are identical! Traffic loop may occur."
+        fi
     fi
 
-    if [ "$LOCAL_SPOOF" = "$REMOTE_SPOOF" ] && [ "$LOCAL_SPOOF" != "$LOCAL_REAL" ]; then
-        msg_warn "Local Spoof IP and Remote Spoof IP are identical! Traffic loop may occur."
-    fi
+    echo -e "\n ${MAGENTA}${BOLD}[4/4] MTU & Transport Options${NC}"
+    msg_info "Carrier Mode and Tunnel MTU should match on both sides."
+    local probe_target="${REMOTE_REAL}"
+    [ "$CARRIER_MODE" = "4in6" ] && probe_target="${REMOTE_V6}"
+    msg_info "Probing Path MTU to ${probe_target} for carrier '${CARRIER_MODE}'..."
+    local def_mtu
+    def_mtu=$(probe_path_mtu "${CARRIER_MODE}" "${probe_target}")
+    msg_ok "Suggested Tunnel MTU: ${BOLD}${def_mtu}${NC}"
 
-    echo -e "\n ${MAGENTA}${BOLD}[4/4] MTU & FOU UDP Port${NC}"
-    msg_info "Tunnel MTU and FOU UDP Port should match on both sides."
-    local def_mtu="1400"
     if [ -f "$existing_up" ]; then
         local pm
         pm=$(extract_up_var "TUN_MTU" "$existing_up")
         [ -z "$pm" ] && pm=$(grep -E '^[[:space:]]*MTU=' "$existing_up" 2>/dev/null | head -1 | cut -d'=' -f2 | tr -d "\"'\r")
-        [[ "$pm" =~ ^[0-9]+$ ]] && [ "$pm" -ge 1280 ] && [ "$pm" -le 1472 ] && def_mtu="$pm"
+        if [ "$prev_cm" = "$CARRIER_MODE" ] && [[ "$pm" =~ ^[0-9]+$ ]] && [ "$pm" -ge 1280 ] && [ "$pm" -le 1472 ]; then
+            def_mtu="$pm"
+        fi
     fi
     read_mtu "Tunnel MTU (1280-1472)" "${def_mtu}" TUN_MTU
 
-    local def_fou_port
-    def_fou_port=$(get_default_fou_port "${TUNNEL_ID}" "4")
-    read_fou_port "FOU UDP Port" "${def_fou_port}" "4" FOU_PORT
-    FOU_ENABLE="yes"
+    if [ "$CARRIER_MODE" = "fou" ]; then
+        local def_fou_port
+        def_fou_port=$(get_default_fou_port "${TUNNEL_ID}" "4")
+        read_fou_port "FOU UDP Port" "${def_fou_port}" "4" FOU_PORT
+        FOU_ENABLE="yes"
+    else
+        FOU_PORT=""
+        FOU_ENABLE="no"
+    fi
 
     show_ipip_review "${role}"
 
@@ -1453,7 +1928,7 @@ setup_ipip_server() {
     local up_script="${SCRIPTS_DIR}/${TUN_IF}-up.sh"
     local down_script="${SCRIPTS_DIR}/${TUN_IF}-down.sh"
 
-    # Tear down existing tunnel completely before overwriting so old FOU port and nft table are released cleanly
+    # Tear down existing tunnel completely before overwriting so old FOU port, SIT, and nft table are released cleanly
     if [ "$is_overwrite" -eq 1 ]; then
         msg_info "Stopping existing Tunnel ${TUNNEL_ID} before reconfiguring..."
         stop_tunnel_services "${TUNNEL_ID}"
@@ -1487,19 +1962,24 @@ setup_ipip_server() {
 
     echo ""
     print_double_line
-    echo -e " ${GREEN}${BOLD}  ${role} IPIP-FOU Tunnel ${TUNNEL_ID} Setup Complete!${NC}"
+    echo -e " ${GREEN}${BOLD}  ${role} Kernel IPIP Tunnel ${TUNNEL_ID} (${CARRIER_MODE}) Setup Complete!${NC}"
     print_double_line
     echo ""
 
     if [ "$role" = "Iran" ]; then
         echo -e "  ${YELLOW}${BOLD}Settings to use for the Kharej side:${NC}"
         echo -e "    Tunnel ID:     ${CYAN}${BOLD}${TUNNEL_ID}${NC}"
+        echo -e "    Carrier Mode:  ${CYAN}${BOLD}${CARRIER_MODE}${NC}  (must match!)"
         echo -e "    Tunnel Subnet: ${CYAN}${BOLD}${TUN_SUBNET}${NC}  (must match!)"
         echo -e "    Tunnel MTU:    ${CYAN}${BOLD}${TUN_MTU}${NC}  (must match!)"
-        echo -e "    Remote IP:     ${CYAN}${BOLD}${LOCAL_REAL}${NC}"
-        echo -e "    FOU UDP Port:  ${CYAN}${BOLD}${FOU_PORT}${NC}"
-        echo -e "    Spoof Local:   ${CYAN}${BOLD}${REMOTE_SPOOF}${NC}  (swap!)"
-        echo -e "    Spoof Remote:  ${CYAN}${BOLD}${LOCAL_SPOOF}${NC}  (swap!)"
+        if [ "$CARRIER_MODE" = "4in6" ]; then
+            echo -e "    Remote IPv6:   ${CYAN}${BOLD}${LOCAL_V6}${NC}"
+        else
+            echo -e "    Remote IP:     ${CYAN}${BOLD}${LOCAL_REAL}${NC}"
+            [ "$CARRIER_MODE" = "fou" ] && echo -e "    FOU UDP Port:  ${CYAN}${BOLD}${FOU_PORT}${NC}"
+            echo -e "    Spoof Local:   ${CYAN}${BOLD}${REMOTE_SPOOF}${NC}  (swap!)"
+            echo -e "    Spoof Remote:  ${CYAN}${BOLD}${LOCAL_SPOOF}${NC}  (swap!)"
+        fi
     else
         echo -e " ${CYAN}Test connectivity:${NC}"
         echo -e "    ping -c 3 -I ${TUN_IF} ${REMOTE_TUN}"
@@ -1554,8 +2034,8 @@ get_all_tunnel_ids() {
         [[ "$id" =~ ^[0-9]+$ ]] && ids+=("$id")
     done
 
-    # 5. From IPIP-scoped nftables tables (fw_ipip_10, etc.)
-    for tbl in $(nft list tables 2>/dev/null | awk '$2 == "ip" && $3 ~ /^fw_ipip_[0-9]+$/ {print $3}'); do
+    # 5. From IPIP-scoped nftables tables (fw_ipip_10, ip or inet)
+    for tbl in $(nft list tables 2>/dev/null | awk '($2 == "ip" || $2 == "inet") && $3 ~ /^fw_ipip_[0-9]+$/ {print $3}'); do
         local id="${tbl#fw_ipip_}"
         [[ "$id" =~ ^[0-9]+$ ]] && ids+=("$id")
     done
@@ -1636,23 +2116,26 @@ ensure_watchdog_exists() {
     local up_script="${SCRIPTS_DIR}/ipip${tid}-up.sh"
     local wd_script="${SCRIPTS_DIR}/ipip${tid}-watchdog.sh"
 
-    local remote_tun="" fou_en="yes" fou_pt=""
+    local remote_tun="" fou_en="yes" fou_pt="" cm=""
     if [ -f "$up_script" ]; then
         local lt
         lt=$(extract_up_var "LOCAL_TUN" "$up_script")
         remote_tun=$(derive_remote_tun_from_local "$lt")
         fou_en=$(extract_up_var "FOU_ENABLE" "$up_script")
         fou_pt=$(extract_up_var "FOU_PORT" "$up_script")
+        cm=$(extract_up_var "CARRIER_MODE" "$up_script")
         [ -z "$fou_en" ] && fou_en="yes"
     fi
+    cm=$(resolve_carrier_mode "$cm" "$fou_en")
     [ -z "$remote_tun" ] && remote_tun="10.81.${tid}.2"
 
     # Save and restore globals so this function has no side-effects on caller context
     local _saved_tid="${TUNNEL_ID:-}" _saved_tif="${TUN_IF:-}" _saved_rt="${REMOTE_TUN:-}"
-    local _saved_fe="${FOU_ENABLE:-}" _saved_fp="${FOU_PORT:-}"
+    local _saved_fe="${FOU_ENABLE:-}" _saved_fp="${FOU_PORT:-}" _saved_cm="${CARRIER_MODE:-}"
     TUNNEL_ID="${tid}"
     TUN_IF="ipip${tid}"
     REMOTE_TUN="${remote_tun}"
+    CARRIER_MODE="${cm}"
     FOU_ENABLE="${fou_en}"
     FOU_PORT="${fou_pt}"
 
@@ -1662,6 +2145,7 @@ ensure_watchdog_exists() {
     TUNNEL_ID="${_saved_tid}"
     TUN_IF="${_saved_tif}"
     REMOTE_TUN="${_saved_rt}"
+    CARRIER_MODE="${_saved_cm}"
     FOU_ENABLE="${_saved_fe}"
     FOU_PORT="${_saved_fp}"
 }
@@ -1998,7 +2482,7 @@ do_dashboard() {
     echo ""
 
     if [ $total -gt 0 ]; then
-        printf "  ${DIM}%-4s %-7s %-8s %-16s %-16s %-6s %-10s %-11s %-10s${NC}\n" "ID" "Role" "Status" "Remote Real" "Tunnel IP" "Port" "Traffic" "Watchdog" "Keepalive"
+        printf "  ${DIM}%-4s %-7s %-10s %-8s %-18s %-16s %-10s %-11s %-10s${NC}\n" "ID" "Role" "Carrier" "Status" "Remote" "Tunnel IP" "Traffic" "Watchdog" "Keepalive"
         print_line
         for tid in "${all_ids[@]}"; do
             local name="ipip-tunnel-${tid}"
@@ -2006,12 +2490,21 @@ do_dashboard() {
             st=$(systemctl is-active "${name}" 2>/dev/null || echo "inactive")
             local tun_if="ipip${tid}"
 
-            local remote="" tun_ip="" fou_pt="" role="?"
+            local remote="" tun_ip="" fou_pt="" role="?" cm="fou" fe="yes" carrier_disp="FOU"
             local script="${SCRIPTS_DIR}/${tun_if}-up.sh"
             if [ -f "$script" ]; then
                 remote=$(extract_up_var "REMOTE_REAL" "$script")
                 tun_ip=$(extract_up_var "LOCAL_TUN" "$script")
                 fou_pt=$(extract_up_var "FOU_PORT" "$script")
+                fe=$(extract_up_var "FOU_ENABLE" "$script")
+                cm=$(resolve_carrier_mode "$(extract_up_var "CARRIER_MODE" "$script")" "${fe:-yes}")
+                [ "$cm" = "4in6" ] && remote=$(extract_up_var "REMOTE_V6" "$script")
+                case "$cm" in
+                    fou)    carrier_disp="FOU:${fou_pt:-?}" ;;
+                    direct) carrier_disp="DIRECT" ;;
+                    6to4)   carrier_disp="6to4" ;;
+                    4in6)   carrier_disp="4in6" ;;
+                esac
                 [[ "$tun_ip" == *".1/"* ]] && role="Iran" || role="Kharej"
             fi
 
@@ -2035,8 +2528,11 @@ do_dashboard() {
             [ "$wd_st" = "active" ] && wd_col="${GREEN}"
             [ "$ka_st" = "active" ] && ka_col="${GREEN}"
 
-            printf "  %-4s %-7s ${st_col}%-8s${NC} %-16s %-16s %-6s %-10s ${wd_col}%-11s${NC} ${ka_col}%-10s${NC}\n" \
-                "$tid" "$role" "$st" "${remote:-?}" "${tun_ip:-?}" "${fou_pt:-?}" "$traffic" "$wd_info" "$ka_st"
+            local remote_short="${remote:-?}"
+            [ "${#remote_short}" -gt 18 ] && remote_short="${remote_short:0:15}..."
+
+            printf "  %-4s %-7s %-10s ${st_col}%-8s${NC} %-18s %-16s %-10s ${wd_col}%-11s${NC} ${ka_col}%-10s${NC}\n" \
+                "$tid" "$role" "$carrier_disp" "$st" "$remote_short" "${tun_ip:-?}" "$traffic" "$wd_info" "$ka_st"
         done
     fi
     echo ""
@@ -2145,12 +2641,22 @@ list_tunnels() {
         TUNNEL_LIST+=("${name}")
         TUNNEL_ID_LIST+=("${tid}")
 
-        local remote="" role="?"
+        local remote="" role="?" cm="fou" fe="yes" fp="" carrier_tag="FOU"
         local script="${SCRIPTS_DIR}/${tun_if}-up.sh"
         if [ -f "$script" ]; then
             remote=$(extract_up_var "REMOTE_REAL" "$script")
             local lt
             lt=$(extract_up_var "LOCAL_TUN" "$script")
+            fe=$(extract_up_var "FOU_ENABLE" "$script")
+            fp=$(extract_up_var "FOU_PORT" "$script")
+            cm=$(resolve_carrier_mode "$(extract_up_var "CARRIER_MODE" "$script")" "${fe:-yes}")
+            [ "$cm" = "4in6" ] && remote=$(extract_up_var "REMOTE_V6" "$script")
+            case "$cm" in
+                fou)    carrier_tag="FOU:${fp:-?}" ;;
+                direct) carrier_tag="DIRECT" ;;
+                6to4)   carrier_tag="6to4" ;;
+                4in6)   carrier_tag="4in6" ;;
+            esac
             [[ "$lt" == *".1/"* ]] && role="IR" || role="KH"
         fi
 
@@ -2164,9 +2670,9 @@ list_tunnels() {
         fi
 
         if [ "$status" = "active" ]; then
-            echo -e "  ${GREEN}●${NC} ${BOLD}${i})${NC} ${name}  ${GREEN}[active]${NC}  ${DIM}(${if_info}, ${role} → ${remote:-?})${NC}"
+            echo -e "  ${GREEN}●${NC} ${BOLD}${i})${NC} ${name}  ${GREEN}[active]${NC}  ${CYAN}[${carrier_tag}]${NC}  ${DIM}(${if_info}, ${role} → ${remote:-?})${NC}"
         else
-            echo -e "  ${RED}●${NC} ${BOLD}${i})${NC} ${name}  ${RED}[${status}]${NC}  ${DIM}(${if_info}, ${role} → ${remote:-?})${NC}"
+            echo -e "  ${RED}●${NC} ${BOLD}${i})${NC} ${name}  ${RED}[${status}]${NC}  ${CYAN}[${carrier_tag}]${NC}  ${DIM}(${if_info}, ${role} → ${remote:-?})${NC}"
         fi
         ((i++))
     done
@@ -2243,24 +2749,24 @@ do_status() {
     print_double_line
 
     local script="${SCRIPTS_DIR}/${tun_if}-up.sh"
-    local fp=""
+    local fp="" cm="fou"
     if [ -f "$script" ]; then
         echo ""
-        local lr rr ls rs lt mtu_val mss_val
+        local lr rr lv6 rv6 ls rs lt fe sit_if mtu_val mss_val
         lr=$(extract_up_var "LOCAL_REAL" "$script")
         rr=$(extract_up_var "REMOTE_REAL" "$script")
+        lv6=$(extract_up_var "LOCAL_V6" "$script")
+        rv6=$(extract_up_var "REMOTE_V6" "$script")
         ls=$(extract_up_var "LOCAL_SPOOF" "$script")
         rs=$(extract_up_var "REMOTE_SPOOF" "$script")
         lt=$(extract_up_var "LOCAL_TUN" "$script")
+        fe=$(extract_up_var "FOU_ENABLE" "$script")
         fp=$(extract_up_var "FOU_PORT" "$script")
+        sit_if=$(extract_up_var "SIT_IF" "$script")
+        cm=$(resolve_carrier_mode "$(extract_up_var "CARRIER_MODE" "$script")" "${fe:-yes}")
         mtu_val=$(extract_up_var "TUN_MTU" "$script")
         [ -z "$mtu_val" ] && mtu_val=$(grep -E '^[[:space:]]*MTU=' "$script" 2>/dev/null | head -1 | cut -d'=' -f2 | tr -d "\"'\r")
         local role="Kharej"; [[ "$lt" == *".1/"* ]] && role="Iran"
-
-        local csum_mode="${YELLOW}noencap-csum (WARN: 0-checksum)${NC}"
-        if grep -qE '(^|[[:space:]])encap-csum([[:space:]]|$)' "$script" 2>/dev/null; then
-            csum_mode="${GREEN}encap-csum (OK)${NC}"
-        fi
 
         local mss_disp=""
         if [[ "$mtu_val" =~ ^[0-9]+$ ]]; then
@@ -2269,14 +2775,33 @@ do_status() {
         fi
 
         echo -e "  ${MAGENTA}Role:${NC}          ${BOLD}${role}${NC}"
-        echo -e "  ${MAGENTA}Encapsulation:${NC} ${BOLD}IPIP over FOU (ipproto 4)${NC}"
-        echo -e "  ${MAGENTA}FOU Port:${NC}      ${BOLD}${fp:-N/A}${NC}"
-        echo -e "  ${MAGENTA}FOU Checksum:${NC}  ${csum_mode}"
-        echo -e "  ${MAGENTA}MTU / MSS:${NC}     ${BOLD}${mtu_val:-1400}${NC}${mss_disp}"
-        echo -e "  ${MAGENTA}Local Real:${NC}    ${GREEN}${lr}${NC}"
-        echo -e "  ${MAGENTA}Remote Real:${NC}   ${BLUE}${rr}${NC}"
-        echo -e "  ${MAGENTA}Local Spoof:${NC}   ${DIM}${ls}${NC}"
-        echo -e "  ${MAGENTA}Remote Spoof:${NC}  ${DIM}${rs}${NC}"
+        echo -e "  ${MAGENTA}Carrier Mode:${NC}  ${BOLD}${cm}${NC}"
+        if [ "$cm" = "fou" ]; then
+            local csum_mode="${YELLOW}noencap-csum (WARN: 0-checksum)${NC}"
+            if grep -qE '(^|[[:space:]])encap-csum([[:space:]]|$)' "$script" 2>/dev/null; then
+                csum_mode="${GREEN}encap-csum (OK)${NC}"
+            fi
+            echo -e "  ${MAGENTA}Encapsulation:${NC} ${BOLD}IPIP over FOU (ipproto 4)${NC}"
+            echo -e "  ${MAGENTA}FOU Port:${NC}      ${BOLD}${fp:-N/A}${NC}"
+            echo -e "  ${MAGENTA}FOU Checksum:${NC}  ${csum_mode}"
+        elif [ "$cm" = "6to4" ]; then
+            echo -e "  ${MAGENTA}Encapsulation:${NC} ${BOLD}6to4 (ip6tnl ipip6 over Proto 41)${NC}"
+            echo -e "  ${MAGENTA}SIT Underlay:${NC}  ${BOLD}${sit_if:-sit-ipip${tid}}${NC}"
+        elif [ "$cm" = "4in6" ]; then
+            echo -e "  ${MAGENTA}Encapsulation:${NC} ${BOLD}4in6 (ip6tnl ipip6 over Public IPv6)${NC}"
+        else
+            echo -e "  ${MAGENTA}Encapsulation:${NC} ${BOLD}Direct IPIP (ipproto 4)${NC}"
+        fi
+        echo -e "  ${MAGENTA}MTU / MSS:${NC}     ${BOLD}${mtu_val:-$(default_mtu_for_carrier "$cm")}${NC}${mss_disp}"
+        if [ "$cm" = "4in6" ]; then
+            echo -e "  ${MAGENTA}Local IPv6:${NC}    ${GREEN}${lv6}${NC}"
+            echo -e "  ${MAGENTA}Remote IPv6:${NC}   ${BLUE}${rv6}${NC}"
+        else
+            echo -e "  ${MAGENTA}Local Real:${NC}    ${GREEN}${lr}${NC}"
+            echo -e "  ${MAGENTA}Remote Real:${NC}   ${BLUE}${rr}${NC}"
+            echo -e "  ${MAGENTA}Local Spoof:${NC}   ${DIM}${ls}${NC}"
+            echo -e "  ${MAGENTA}Remote Spoof:${NC}  ${DIM}${rs}${NC}"
+        fi
         echo -e "  ${MAGENTA}Tunnel IP:${NC}     ${GREEN}${lt}${NC}"
     fi
 
@@ -2309,7 +2834,7 @@ do_status() {
         ip -d link show "${tun_if}" 2>/dev/null | head -4 | sed 's/^/    /'
     fi
 
-    if [ -n "$fp" ]; then
+    if [ "$cm" = "fou" ] && [ -n "$fp" ]; then
         echo ""
         print_line
         echo -e "  ${CYAN}Kernel FOU Listener (port ${fp}):${NC}"
@@ -2330,8 +2855,11 @@ do_status() {
 
     echo ""
     print_line
-    if nft list table ip "fw_ipip_${tid}" &>/dev/null; then
-        echo -e "  ${CYAN}nftables (fw_ipip_${tid}):${NC}"
+    if nft list table inet "fw_ipip_${tid}" &>/dev/null; then
+        echo -e "  ${CYAN}nftables (inet fw_ipip_${tid}):${NC}"
+        nft list table inet "fw_ipip_${tid}" 2>/dev/null | head -35
+    elif nft list table ip "fw_ipip_${tid}" &>/dev/null; then
+        echo -e "  ${CYAN}nftables (ip fw_ipip_${tid}):${NC}"
         nft list table ip "fw_ipip_${tid}" 2>/dev/null | head -35
     elif nft list table ip "fw_${tid}" &>/dev/null; then
         echo -e "  ${YELLOW}nftables (legacy fw_${tid}):${NC}"
@@ -2403,8 +2931,12 @@ do_delete() {
     ip link set dev "${tun_if}" down 2>/dev/null || true
     ip tunnel del "${tun_if}" 2>/dev/null || true
     ip link del "${tun_if}" 2>/dev/null || true
+    ip link set dev "sit-ipip${tid}" down 2>/dev/null || true
+    ip tunnel del "sit-ipip${tid}" 2>/dev/null || true
+    ip link del "sit-ipip${tid}" 2>/dev/null || true
 
-    # 7. nftables cleanup (new table and surgical legacy cleanup)
+    # 7. nftables cleanup (inet + ip + surgical legacy cleanup)
+    nft delete table inet "fw_ipip_${tid}" 2>/dev/null || true
     nft delete table ip "fw_ipip_${tid}" 2>/dev/null || true
     if nft list table ip "fw_${tid}" 2>/dev/null | grep -qE "\"?${tun_if}\"?|fwd_mss"; then
         nft delete table ip "fw_${tid}" 2>/dev/null || true
@@ -2485,57 +3017,84 @@ do_view_scripts() {
 
 apply_live_ipip_nftables() {
     local tid="$1" tun_if="$2" if_wan="$3" lr="$4" rr="$5" ls="$6" rs="$7" fe="$8" fp="$9" mss="${10}"
+    local cm="${11:-}" lv6="${12:-}" rv6="${13:-}"
+    cm=$(resolve_carrier_mode "$cm" "${fe:-yes}")
     local nft_table="fw_ipip_${tid}"
     local legacy_table="fw_${tid}"
     local do_in_spoof=0 do_out_spoof=0
-    if [ -n "$rs" ] && [ "$rs" != "$rr" ]; then
-        do_in_spoof=1
-    fi
-    if [ -n "$ls" ] && [ "$ls" != "$lr" ]; then
-        do_out_spoof=1
+    if [ "$cm" != "4in6" ]; then
+        if [ -n "$rs" ] && [ "$rs" != "$rr" ]; then
+            do_in_spoof=1
+        fi
+        if [ -n "$ls" ] && [ "$ls" != "$lr" ]; then
+            do_out_spoof=1
+        fi
     fi
 
     if nft list table ip "${legacy_table}" 2>/dev/null | grep -qE "\"?${tun_if}\"?|fwd_mss"; then
         nft delete table ip "${legacy_table}" 2>/dev/null || true
     fi
+    nft delete table ip "${nft_table}" 2>/dev/null || true
 
     {
-        echo "table ip ${nft_table}"
-        echo "delete table ip ${nft_table}"
-        echo "table ip ${nft_table} {"
+        echo "table inet ${nft_table}"
+        echo "delete table inet ${nft_table}"
+        echo "table inet ${nft_table} {"
         echo "    chain prerouting {"
         echo "        type filter hook prerouting priority -300; policy accept;"
-        if [ "$fe" = "yes" ]; then
-            if [ "$do_in_spoof" -eq 1 ]; then
-                echo "        udp dport ${fp} iifname \"${if_wan}\" ip saddr ${rs} ip daddr ${lr} ip saddr set ${rr} notrack"
-            else
-                echo "        udp dport ${fp} iifname \"${if_wan}\" ip saddr ${rr} ip daddr ${lr} notrack"
-            fi
-        else
-            if [ "$do_in_spoof" -eq 1 ]; then
-                echo "        ip protocol ipip iifname \"${if_wan}\" ip saddr ${rs} ip daddr ${lr} ip saddr set ${rr} notrack"
-            else
-                echo "        ip protocol ipip iifname \"${if_wan}\" ip saddr ${rr} ip daddr ${lr} notrack"
-            fi
-        fi
+        case "$cm" in
+            fou)
+                if [ "$do_in_spoof" -eq 1 ]; then
+                    echo "        udp dport ${fp} iifname \"${if_wan}\" ip saddr ${rs} ip daddr ${lr} ip saddr set ${rr} notrack"
+                else
+                    echo "        udp dport ${fp} iifname \"${if_wan}\" ip saddr ${rr} ip daddr ${lr} notrack"
+                fi
+                ;;
+            direct)
+                if [ "$do_in_spoof" -eq 1 ]; then
+                    echo "        ip protocol ipip iifname \"${if_wan}\" ip saddr ${rs} ip daddr ${lr} ip saddr set ${rr} notrack"
+                else
+                    echo "        ip protocol ipip iifname \"${if_wan}\" ip saddr ${rr} ip daddr ${lr} notrack"
+                fi
+                ;;
+            6to4)
+                if [ "$do_in_spoof" -eq 1 ]; then
+                    echo "        ip protocol 41 iifname \"${if_wan}\" ip saddr ${rs} ip daddr ${lr} ip saddr set ${rr} notrack"
+                else
+                    echo "        ip protocol 41 iifname \"${if_wan}\" ip saddr ${rr} ip daddr ${lr} notrack"
+                fi
+                ;;
+            4in6)
+                echo "        ip6 nexthdr 4 iifname \"${if_wan}\" ip6 saddr ${rv6} ip6 daddr ${lv6} notrack"
+                ;;
+        esac
         echo "    }"
         echo "    chain output {"
         echo "        type filter hook output priority -300; policy accept;"
-        if [ "$fe" = "yes" ]; then
-            echo "        udp dport ${fp} oifname \"${if_wan}\" ip saddr ${lr} ip daddr ${rr} notrack"
-            echo "        udp sport ${fp} oifname \"${if_wan}\" ip saddr ${lr} ip daddr ${rr} notrack"
-        else
-            echo "        ip protocol ipip oifname \"${if_wan}\" ip saddr ${lr} ip daddr ${rr} notrack"
-        fi
+        case "$cm" in
+            fou)
+                echo "        udp dport ${fp} oifname \"${if_wan}\" ip saddr ${lr} ip daddr ${rr} notrack"
+                echo "        udp sport ${fp} oifname \"${if_wan}\" ip saddr ${lr} ip daddr ${rr} notrack"
+                ;;
+            direct)
+                echo "        ip protocol ipip oifname \"${if_wan}\" ip saddr ${lr} ip daddr ${rr} notrack"
+                ;;
+            6to4)
+                echo "        ip protocol 41 oifname \"${if_wan}\" ip saddr ${lr} ip daddr ${rr} notrack"
+                ;;
+            4in6)
+                echo "        ip6 nexthdr 4 oifname \"${if_wan}\" ip6 saddr ${lv6} ip6 daddr ${rv6} notrack"
+                ;;
+        esac
         echo "    }"
         if [ "$do_out_spoof" -eq 1 ]; then
             echo "    chain postrouting {"
             echo "        type filter hook postrouting priority 300; policy accept;"
-            if [ "$fe" = "yes" ]; then
-                echo "        udp dport ${fp} oifname \"${if_wan}\" ip saddr ${lr} ip daddr ${rr} ip saddr set ${ls}"
-            else
-                echo "        ip protocol ipip oifname \"${if_wan}\" ip saddr ${lr} ip daddr ${rr} ip saddr set ${ls}"
-            fi
+            case "$cm" in
+                fou)    echo "        udp dport ${fp} oifname \"${if_wan}\" ip saddr ${lr} ip daddr ${rr} ip saddr set ${ls}" ;;
+                direct) echo "        ip protocol ipip oifname \"${if_wan}\" ip saddr ${lr} ip daddr ${rr} ip saddr set ${ls}" ;;
+                6to4)   echo "        ip protocol 41 oifname \"${if_wan}\" ip saddr ${lr} ip daddr ${rr} ip saddr set ${ls}" ;;
+            esac
             echo "    }"
         fi
         echo "    chain fwd_mss {"
@@ -2683,6 +3242,7 @@ do_optimize_tunnels() {
     # Save caller globals cleanly
     local _s_tid="${TUNNEL_ID:-}" _s_tif="${TUN_IF:-}" _s_ifw="${IF_WAN:-}"
     local _s_lr="${LOCAL_REAL:-}" _s_rr="${REMOTE_REAL:-}"
+    local _s_lv6="${LOCAL_V6:-}" _s_rv6="${REMOTE_V6:-}" _s_cm="${CARRIER_MODE:-}" _s_sit="${SIT_IF:-}"
     local _s_ls="${LOCAL_SPOOF:-}" _s_rs="${REMOTE_SPOOF:-}"
     local _s_lt="${LOCAL_TUN:-}" _s_rt="${REMOTE_TUN:-}"
     local _s_fe="${FOU_ENABLE:-}" _s_fp="${FOU_PORT:-}"
@@ -2700,25 +3260,30 @@ do_optimize_tunnels() {
             continue
         fi
 
-        local u_ifw u_lr u_rr u_ls u_rs u_lt u_fe u_fp u_mtu u_rt u_role had_csum=1
+        local u_ifw u_lr u_rr u_lv6 u_rv6 u_cm u_sit u_ls u_rs u_lt u_fe u_fp u_mtu u_rt u_role had_csum=1
         u_ifw=$(extract_up_var "IF_WAN" "$up_script")
         u_lr=$(extract_up_var "LOCAL_REAL" "$up_script")
         u_rr=$(extract_up_var "REMOTE_REAL" "$up_script")
+        u_lv6=$(extract_up_var "LOCAL_V6" "$up_script")
+        u_rv6=$(extract_up_var "REMOTE_V6" "$up_script")
         u_ls=$(extract_up_var "LOCAL_SPOOF" "$up_script")
         u_rs=$(extract_up_var "REMOTE_SPOOF" "$up_script")
         u_lt=$(extract_up_var "LOCAL_TUN" "$up_script")
         u_fe=$(extract_up_var "FOU_ENABLE" "$up_script")
         u_fp=$(extract_up_var "FOU_PORT" "$up_script")
+        u_cm=$(resolve_carrier_mode "$(extract_up_var "CARRIER_MODE" "$up_script")" "${u_fe:-yes}")
+        u_sit=$(extract_up_var "SIT_IF" "$up_script")
+        [ "$u_cm" = "6to4" ] && [ -z "$u_sit" ] && u_sit="sit-ipip${tid}"
         u_mtu=$(extract_up_var "TUN_MTU" "$up_script")
         [ -z "$u_mtu" ] && u_mtu=$(grep -E '^[[:space:]]*MTU=' "$up_script" 2>/dev/null | head -1 | cut -d'=' -f2 | tr -d "\"'\r")
 
-        [ -z "$u_fe" ] && u_fe="yes"
+        [ "$u_cm" = "fou" ] && u_fe="yes" || u_fe="no"
         [ -z "$u_ls" ] && u_ls="$u_lr"
         [ -z "$u_rs" ] && u_rs="$u_rr"
         if [ -z "$u_mtu" ] || ! [[ "$u_mtu" =~ ^[0-9]+$ ]]; then
-            [ "$u_fe" = "yes" ] && u_mtu="1400" || u_mtu="1420"
+            u_mtu=$(default_mtu_for_carrier "$u_cm")
         fi
-        if [ "$u_fe" = "yes" ]; then
+        if [ "$u_cm" = "fou" ]; then
             if ! grep -qE '(^|[[:space:]])encap-csum([[:space:]]|$)' "$up_script" 2>/dev/null; then
                 had_csum=0
             elif ip -d link show "${tun_if}" 2>/dev/null | grep -qE '(^|[[:space:]])noencap-csum([[:space:]]|$)'; then
@@ -2728,16 +3293,28 @@ do_optimize_tunnels() {
 
         u_rt=$(derive_remote_tun_from_local "$u_lt")
 
-        if [[ ! "$u_ifw" =~ ^[a-zA-Z0-9_.:-]+$ ]] || [ "${#u_ifw}" -gt 20 ] || ! validate_ipv4 "$u_lr" || ! validate_ipv4 "$u_rr" || ! validate_ipv4 "$u_ls" || ! validate_ipv4 "$u_rs" || [ -z "$u_rt" ]; then
+        local params_ok=1
+        if [[ ! "$u_ifw" =~ ^[a-zA-Z0-9_.:-]+$ ]] || [ "${#u_ifw}" -gt 20 ] || [ -z "$u_rt" ]; then
+            params_ok=0
+        elif [ "$u_cm" = "4in6" ]; then
+            if ! validate_ipv6 "$u_lv6" || ! validate_ipv6 "$u_rv6"; then
+                params_ok=0
+            fi
+        else
+            if ! validate_ipv4 "$u_lr" || ! validate_ipv4 "$u_rr" || ! validate_ipv4 "$u_ls" || ! validate_ipv4 "$u_rs"; then
+                params_ok=0
+            fi
+        fi
+        if [ "$params_ok" -eq 0 ]; then
             msg_warn "Skipping Tunnel ${tid}: invalid or incomplete parameters in ${up_script}."
             continue
         fi
-        if [ "$u_fe" = "yes" ] && { ! [[ "$u_fp" =~ ^[0-9]+$ ]] || [ "$u_fp" -lt 1 ] || [ "$u_fp" -gt 65535 ]; }; then
+        if [ "$u_cm" = "fou" ] && { ! [[ "$u_fp" =~ ^[0-9]+$ ]] || [ "$u_fp" -lt 1 ] || [ "$u_fp" -gt 65535 ]; }; then
             msg_warn "Skipping Tunnel ${tid}: invalid or missing FOU_PORT in ${up_script}."
             continue
         fi
         if [ "$u_mtu" -lt 1280 ] || [ "$u_mtu" -gt 1472 ]; then
-            [ "$u_fe" = "yes" ] && u_mtu="1400" || u_mtu="1420"
+            u_mtu=$(default_mtu_for_carrier "$u_cm")
         fi
 
         if [ "$backup_created" -eq 0 ]; then
@@ -2753,8 +3330,12 @@ do_optimize_tunnels() {
         TUNNEL_ID="$tid"
         TUN_IF="$tun_if"
         IF_WAN="$u_ifw"
+        CARRIER_MODE="$u_cm"
+        SIT_IF="$u_sit"
         LOCAL_REAL="$u_lr"
         REMOTE_REAL="$u_rr"
+        LOCAL_V6="$u_lv6"
+        REMOTE_V6="$u_rv6"
         LOCAL_SPOOF="$u_ls"
         REMOTE_SPOOF="$u_rs"
         LOCAL_TUN="$u_lt"
@@ -2773,6 +3354,11 @@ do_optimize_tunnels() {
 
         # Apply live zero-downtime optimizations on active interfaces, route, and firewall
         apply_live_nic_tuning "${u_ifw}" "${tun_if}"
+        if [ "$u_cm" = "6to4" ] && [ -n "$u_sit" ] && ip link show "${u_sit}" &>/dev/null; then
+            ip link set dev "${u_sit}" txqueuelen 10000 2>/dev/null || true
+            ethtool -K "${u_sit}" tso off gso off gro off 2>/dev/null || true
+            tc qdisc replace dev "${u_sit}" root noqueue 2>/dev/null || true
+        fi
         local u_mss=$(( u_mtu - 40 ))
         if ip link show "${tun_if}" &>/dev/null; then
             local live_sub live_ip
@@ -2782,12 +3368,12 @@ do_optimize_tunnels() {
             ip route replace "${live_sub}" dev "${tun_if}" proto kernel scope link src "${live_ip}" advmss "${u_mss}" 2>/dev/null || true
         fi
 
-        if apply_live_ipip_nftables "$tid" "$tun_if" "$u_ifw" "$u_lr" "$u_rr" "$u_ls" "$u_rs" "$u_fe" "$u_fp" "$u_mss"; then
-            if [ "$u_fe" = "yes" ] && command -v conntrack &>/dev/null; then
+        if apply_live_ipip_nftables "$tid" "$tun_if" "$u_ifw" "$u_lr" "$u_rr" "$u_ls" "$u_rs" "$u_fe" "$u_fp" "$u_mss" "$u_cm" "$u_lv6" "$u_rv6"; then
+            if [ "$u_cm" = "fou" ] && command -v conntrack &>/dev/null; then
                 conntrack -D -p udp --dport "${u_fp}" >/dev/null 2>&1 || true
                 conntrack -D -p udp --sport "${u_fp}" >/dev/null 2>&1 || true
             fi
-            msg_ok "Optimized Tunnel ${tid} (${tun_if}, ${u_role}, FOU ${u_fp:-none}, live notrack + NIC/qdisc + RSS/RPS applied)."
+            msg_ok "Optimized Tunnel ${tid} (${tun_if}, ${u_role}, carrier=${u_cm}${u_fp:+:${u_fp}}, live inet notrack + NIC/qdisc + RSS/RPS applied)."
         else
             msg_warn "Updated scripts for Tunnel ${tid}, but live nftables reload failed."
         fi
@@ -2798,14 +3384,16 @@ do_optimize_tunnels() {
         [ "$had_csum" -eq 0 ] && restart_needed_ids+=("$tid")
         processed_ids+=("$tid")
 
-        if [ "$u_fe" = "yes" ] && [[ "$u_fp" =~ ^[0-9]+$ ]] && [ "$u_fp" -ge 51820 ] && [ "$u_fp" -le 51850 ]; then
+        if [ "$u_cm" = "fou" ] && [[ "$u_fp" =~ ^[0-9]+$ ]] && [ "$u_fp" -ge 51820 ] && [ "$u_fp" -le 51850 ]; then
             throttled_port_tunnels+=("ipip${tid}:port=${u_fp}")
         fi
     done
 
     # Restore caller globals
     TUNNEL_ID="${_s_tid}"; TUN_IF="${_s_tif}"; IF_WAN="${_s_ifw}"
+    CARRIER_MODE="${_s_cm}"; SIT_IF="${_s_sit}"
     LOCAL_REAL="${_s_lr}"; REMOTE_REAL="${_s_rr}"
+    LOCAL_V6="${_s_lv6}"; REMOTE_V6="${_s_rv6}"
     LOCAL_SPOOF="${_s_ls}"; REMOTE_SPOOF="${_s_rs}"
     LOCAL_TUN="${_s_lt}"; REMOTE_TUN="${_s_rt}"
     FOU_ENABLE="${_s_fe}"; FOU_PORT="${_s_fp}"
@@ -2853,6 +3441,193 @@ do_optimize_tunnels() {
     echo ""
 }
 
+# ─── Auto-Rollback, Edit Carrier & Carrier/MTU Diagnostics ───────
+apply_with_rollback() {
+    local tid="$1" timeout_sec="${2:-45}"
+    local tun_if="ipip${tid}"
+    local up_script="${SCRIPTS_DIR}/${tun_if}-up.sh"
+    local down_script="${SCRIPTS_DIR}/${tun_if}-down.sh"
+    local wd_script="${SCRIPTS_DIR}/${tun_if}-watchdog.sh"
+    local bdir="${STATE_DIR}/backup-${tid}"
+
+    mkdir -p "${bdir}"
+    chmod 700 "${bdir}" 2>/dev/null || true
+    [ -f "$up_script" ] && cp -p "$up_script" "${bdir}/up.sh" 2>/dev/null || true
+    [ -f "$down_script" ] && cp -p "$down_script" "${bdir}/down.sh" 2>/dev/null || true
+    [ -f "$wd_script" ] && cp -p "$wd_script" "${bdir}/wd.sh" 2>/dev/null || true
+
+    stop_tunnel_services "${tid}"
+    [ -f "$down_script" ] && bash "$down_script" 2>/dev/null || true
+
+    generate_ipip_up "$up_script"
+    generate_ipip_down "$down_script"
+    generate_watchdog "$wd_script"
+
+    if ! restart_tunnel_services "${tid}"; then
+        msg_warn "New configuration failed to start! Rolling back Tunnel ${tid}..."
+        [ -f "${bdir}/up.sh" ] && cp -p "${bdir}/up.sh" "$up_script" 2>/dev/null || true
+        [ -f "${bdir}/down.sh" ] && cp -p "${bdir}/down.sh" "$down_script" 2>/dev/null || true
+        [ -f "${bdir}/wd.sh" ] && cp -p "${bdir}/wd.sh" "$wd_script" 2>/dev/null || true
+        restart_tunnel_services "${tid}" || true
+        rm -rf "${bdir}"
+        return 1
+    fi
+
+    local elapsed=0 consec=0
+    msg_info "Auto-Rollback armed (${timeout_sec}s): verifying ${tun_if} -> ${REMOTE_TUN}..."
+    while [ "$elapsed" -lt "$timeout_sec" ]; do
+        if ping -c 1 -W 1 -I "${tun_if}" "${REMOTE_TUN}" >/dev/null 2>&1; then
+            consec=$((consec + 1))
+            if [ "$consec" -ge 2 ]; then
+                msg_ok "Connectivity verified (2 consecutive replies). Changes committed."
+                rm -rf "${bdir}"
+                return 0
+            fi
+        else
+            consec=0
+        fi
+        sleep 2
+        elapsed=$((elapsed + 2))
+    done
+
+    msg_warn "No reply from ${REMOTE_TUN} within ${timeout_sec}s! Rolling back Tunnel ${tid}..."
+    stop_tunnel_services "${tid}"
+    [ -f "$down_script" ] && bash "$down_script" 2>/dev/null || true
+    [ -f "${bdir}/up.sh" ] && cp -p "${bdir}/up.sh" "$up_script" 2>/dev/null || true
+    [ -f "${bdir}/down.sh" ] && cp -p "${bdir}/down.sh" "$down_script" 2>/dev/null || true
+    [ -f "${bdir}/wd.sh" ] && cp -p "${bdir}/wd.sh" "$wd_script" 2>/dev/null || true
+    restart_tunnel_services "${tid}" || true
+    rm -rf "${bdir}"
+    msg_ok "Previous working configuration restored for Tunnel ${tid}."
+    return 1
+}
+
+edit_tunnel() {
+    pick_tunnel || return
+    local tid="${SELECTED_TID}"
+    local tun_if="ipip${tid}"
+    local up_script="${SCRIPTS_DIR}/${tun_if}-up.sh"
+    local down_script="${SCRIPTS_DIR}/${tun_if}-down.sh"
+    local wd_script="${SCRIPTS_DIR}/${tun_if}-watchdog.sh"
+
+    [ ! -f "$up_script" ] && { msg_err "Config script ${up_script} not found."; return 1; }
+
+    TUNNEL_ID="$tid"
+    TUN_IF="$tun_if"
+    IF_WAN=$(extract_up_var "IF_WAN" "$up_script")
+    LOCAL_REAL=$(extract_up_var "LOCAL_REAL" "$up_script")
+    REMOTE_REAL=$(extract_up_var "REMOTE_REAL" "$up_script")
+    LOCAL_V6=$(extract_up_var "LOCAL_V6" "$up_script")
+    REMOTE_V6=$(extract_up_var "REMOTE_V6" "$up_script")
+    LOCAL_SPOOF=$(extract_up_var "LOCAL_SPOOF" "$up_script")
+    REMOTE_SPOOF=$(extract_up_var "REMOTE_SPOOF" "$up_script")
+    LOCAL_TUN=$(extract_up_var "LOCAL_TUN" "$up_script")
+    REMOTE_TUN=$(derive_remote_tun_from_local "$LOCAL_TUN")
+    FOU_ENABLE=$(extract_up_var "FOU_ENABLE" "$up_script")
+    FOU_PORT=$(extract_up_var "FOU_PORT" "$up_script")
+    CARRIER_MODE=$(resolve_carrier_mode "$(extract_up_var "CARRIER_MODE" "$up_script")" "${FOU_ENABLE:-yes}")
+    TUN_MTU=$(extract_up_var "TUN_MTU" "$up_script")
+    [ -z "$TUN_MTU" ] && TUN_MTU=$(default_mtu_for_carrier "$CARRIER_MODE")
+    local role="Iran"; [[ "$LOCAL_TUN" == *".2/"* ]] && role="Kharej"
+    IF_WAN_MANUAL=0
+
+    echo ""
+    echo -e " ${CYAN}${BOLD}Edit / Switch Carrier for Tunnel ${tid} (${role}):${NC}"
+    print_line
+    read_carrier_mode "${CARRIER_MODE}" CARRIER_MODE
+    SIT_IF=""
+    [ "$CARRIER_MODE" = "6to4" ] && SIT_IF="sit-ipip${tid}"
+    if { [ "$CARRIER_MODE" = "6to4" ] || [ "$CARRIER_MODE" = "4in6" ]; } && [ ! -d /proc/sys/net/ipv6 ]; then
+        msg_err "IPv6 kernel support (/proc/sys/net/ipv6) is not available!"
+        return 1
+    fi
+
+    if [ "$CARRIER_MODE" = "4in6" ]; then
+        local auto_v6
+        read_ipv6 "Remote PUBLIC IPv6" "${REMOTE_V6}" REMOTE_V6
+        auto_v6=$(detect_public_ipv6 "${IF_WAN}" "${REMOTE_V6}")
+        read_ipv6 "Local PUBLIC IPv6" "${LOCAL_V6:-$auto_v6}" LOCAL_V6
+        LOCAL_SPOOF=""
+        REMOTE_SPOOF=""
+    else
+        [ -z "$LOCAL_REAL" ] && LOCAL_REAL=$(detect_public_ip "${IF_WAN}")
+        read_ip "Local REAL IPv4" "${LOCAL_REAL}" LOCAL_REAL
+        read_ip "Remote REAL IPv4" "${REMOTE_REAL}" REMOTE_REAL
+        read_ip "Local Spoof IP" "${LOCAL_SPOOF:-$LOCAL_REAL}" LOCAL_SPOOF
+        read_ip "Remote Spoof IP" "${REMOTE_SPOOF:-$REMOTE_REAL}" REMOTE_SPOOF
+    fi
+
+    local probe_target="${REMOTE_REAL}"
+    [ "$CARRIER_MODE" = "4in6" ] && probe_target="${REMOTE_V6}"
+    local suggested_mtu
+    suggested_mtu=$(probe_path_mtu "${CARRIER_MODE}" "${probe_target}")
+    msg_info "Path MTU suggested MTU for ${CARRIER_MODE}: ${BOLD}${suggested_mtu}${NC}"
+    read_mtu "Tunnel MTU (1280-1472)" "${suggested_mtu}" TUN_MTU
+
+    if [ "$CARRIER_MODE" = "fou" ]; then
+        local def_fp="${FOU_PORT:-$(get_default_fou_port "${tid}" "4")}"
+        read_fou_port "FOU UDP Port" "${def_fp}" "4" FOU_PORT
+        FOU_ENABLE="yes"
+    else
+        FOU_PORT=""
+        FOU_ENABLE="no"
+    fi
+
+    show_ipip_review "${role}"
+    read -p "  Apply changes? (Y/n): " confirm
+    [[ "$confirm" =~ ^[Nn]$ ]] && { msg_warn "Cancelled."; return 0; }
+
+    read -p "  Enable 45s Auto-Rollback if tunnel ping fails? (Y/n): " rb_choice
+    if [[ "$rb_choice" =~ ^[Nn]$ ]]; then
+        stop_tunnel_services "${tid}"
+        [ -f "$down_script" ] && bash "$down_script" 2>/dev/null || true
+        generate_ipip_up "$up_script"
+        generate_ipip_down "$down_script"
+        generate_watchdog "$wd_script"
+        restart_tunnel_services "${tid}"
+        msg_ok "Tunnel ${tid} updated without Auto-Rollback."
+    else
+        apply_with_rollback "${tid}" 45
+    fi
+}
+
+do_carrier_mtu_probe() {
+    echo ""
+    echo -e " ${CYAN}${BOLD}Quick Carrier & Path MTU Probe (IPIP):${NC}"
+    print_line
+    local target_v4="" target_v6=""
+    read_input "Remote IPv4 (Enter to skip)" "" target_v4
+    target_v4=$(echo "$target_v4" | tr -d '\r\n[:space:]')
+    if [ -n "$target_v4" ] && ! validate_ipv4 "$target_v4"; then
+        msg_err "Invalid IPv4 '${target_v4}'."
+        target_v4=""
+    fi
+    if [ -d /proc/sys/net/ipv6 ]; then
+        read_input "Remote IPv6 (Enter to skip)" "" target_v6
+        target_v6=$(echo "$target_v6" | tr -d '\r\n[:space:]')
+        if [ -n "$target_v6" ] && ! validate_ipv6 "$target_v6"; then
+            msg_err "Invalid IPv6 '${target_v6}'."
+            target_v6=""
+        fi
+    fi
+
+    if [ -n "$target_v4" ]; then
+        echo ""
+        echo -e "  ${CYAN}IPv4 Probe (${target_v4}):${NC}"
+        ping -c 5 -i 0.2 -W 1 "$target_v4" 2>/dev/null | tail -2 | sed 's/^/    /' || msg_warn "  IPv4 ping failed"
+        echo -e "    Suggested MTU (FOU):    ${GREEN}$(probe_path_mtu fou "$target_v4")${NC}"
+        echo -e "    Suggested MTU (Direct): ${GREEN}$(probe_path_mtu direct "$target_v4")${NC}"
+        echo -e "    Suggested MTU (6to4):   ${GREEN}$(probe_path_mtu 6to4 "$target_v4")${NC}"
+    fi
+    if [ -n "$target_v6" ]; then
+        echo ""
+        echo -e "  ${CYAN}IPv6 Probe (${target_v6}):${NC}"
+        ping -6 -c 5 -i 0.2 -W 1 "$target_v6" 2>/dev/null | tail -2 | sed 's/^/    /' || msg_warn "  IPv6 ping failed"
+        echo -e "    Suggested MTU (4in6):   ${GREEN}$(probe_path_mtu 4in6 "$target_v6")${NC}"
+    fi
+    echo ""
+}
+
 # ─── Main Menu ────────────────────────────────────────────────────
 main_menu() {
     while true; do
@@ -2860,8 +3635,9 @@ main_menu() {
         echo -e " ${BOLD}${WHITE}Overview${NC}"
         echo -e "  ${CYAN}1)${NC}  Dashboard"
         echo -e "  ${GREEN}2)${NC}  Health Check (ping all)"
+        echo -e "  ${CYAN}p)${NC}  Quick Carrier & Path MTU Probe"
         echo ""
-        echo -e " ${BOLD}${WHITE}Setup IPIP over FOU${NC}"
+        echo -e " ${BOLD}${WHITE}Setup Multi-Carrier Kernel IPIP${NC}"
         echo -e "  ${GREEN}3)${NC}  Setup Iran Server"
         echo -e "  ${BLUE}4)${NC}  Setup Kharej Server"
         echo ""
@@ -2871,6 +3647,7 @@ main_menu() {
         echo -e "  ${YELLOW}7)${NC}  Restart a Tunnel"
         echo -e "  ${YELLOW}8)${NC}  Stop a Tunnel"
         echo -e "  ${CYAN}9)${NC}  Tunnel Details"
+        echo -e "  ${MAGENTA}e)${NC}  Edit / Switch Carrier (with 45s Auto-Rollback)"
         echo ""
         echo -e " ${BOLD}${WHITE}Bulk Operations${NC}"
         echo -e "  ${GREEN}10)${NC} Start All Tunnels"
@@ -2899,6 +3676,7 @@ main_menu() {
         case $choice in
             1)  do_dashboard ;;
             2)  do_health_check ;;
+            p|probe) do_carrier_mtu_probe ;;
             3)  setup_iran ;;
             4)  setup_kharej ;;
             5)  list_tunnels ;;
@@ -2906,6 +3684,7 @@ main_menu() {
             7)  do_restart ;;
             8)  do_stop ;;
             9)  do_status ;;
+            e|edit) edit_tunnel ;;
             10) do_start_all ;;
             11) do_restart_all ;;
             12) do_stop_all ;;
@@ -2936,13 +3715,18 @@ ipip_json_escape() {
 }
 
 cli_ipip_ensure_prereqs() {
-    local missing=0 cmd mod
+    local carrier="${1:-fou}"
+    local missing=0 cmd
     for cmd in nft ip ethtool ping; do
         command -v "$cmd" &>/dev/null || missing=1
     done
-    for mod in ipip tunnel4 fou; do
-        modprobe "$mod" 2>/dev/null || missing=1
-    done
+    modprobe ipip 2>/dev/null || missing=1
+    modprobe tunnel4 2>/dev/null || missing=1
+    case "$carrier" in
+        fou)  modprobe fou 2>/dev/null || missing=1 ;;
+        6to4) modprobe sit 2>/dev/null || missing=1; modprobe ip6_tunnel 2>/dev/null || missing=1 ;;
+        4in6) modprobe ip6_tunnel 2>/dev/null || missing=1 ;;
+    esac
     if [ "$missing" -eq 1 ]; then
         install_prereqs || return 1
     fi
@@ -2950,7 +3734,7 @@ cli_ipip_ensure_prereqs() {
 }
 
 cli_ipip_list_json() {
-    local ids=() tid up_f tun_if lreal rreal ltun rtun mtu fou_pt ls rs role st link_up
+    local ids=() tid up_f tun_if lreal rreal lv6 rv6 sit_if ltun rtun mtu fou_pt fou_en cm ls rs role st link_up
     mapfile -t ids < <(get_all_tunnel_ids)
     printf '['
     local first=1
@@ -2959,10 +3743,16 @@ cli_ipip_list_json() {
         tun_if="ipip${tid}"
         lreal=$(extract_up_var "LOCAL_REAL" "$up_f")
         rreal=$(extract_up_var "REMOTE_REAL" "$up_f")
+        lv6=$(extract_up_var "LOCAL_V6" "$up_f")
+        rv6=$(extract_up_var "REMOTE_V6" "$up_f")
+        sit_if=$(extract_up_var "SIT_IF" "$up_f")
         ltun=$(extract_up_var "LOCAL_TUN" "$up_f")
         rtun=$(derive_remote_tun_from_local "$ltun")
         mtu=$(extract_up_var "TUN_MTU" "$up_f")
         fou_pt=$(extract_up_var "FOU_PORT" "$up_f")
+        fou_en=$(extract_up_var "FOU_ENABLE" "$up_f")
+        cm=$(resolve_carrier_mode "$(extract_up_var "CARRIER_MODE" "$up_f")" "${fou_en:-yes}")
+        [ "$cm" = "6to4" ] && [ -z "$sit_if" ] && sit_if="sit-ipip${tid}"
         ls=$(extract_up_var "LOCAL_SPOOF" "$up_f")
         rs=$(extract_up_var "REMOTE_SPOOF" "$up_f")
         role="iran"
@@ -2970,13 +3760,16 @@ cli_ipip_list_json() {
         st=$(systemctl is-active "ipip-tunnel-${tid}.service" 2>/dev/null || echo "inactive")
         link_up="false"
         ip link show dev "$tun_if" 2>/dev/null | grep -q "UP" && link_up="true"
+        local port_json="${fou_pt:-0}"
+        [ "$cm" != "fou" ] && port_json="0"
         [ $first -eq 0 ] && printf ','
         first=0
-        printf '{"id":%s,"protocol":"ipip_fou","ifname":"%s","role":"%s","local_real":"%s","remote_real":"%s","local_tun":"%s","remote_tun":"%s","mtu":%s,"port":%s,"local_spoof":"%s","remote_spoof":"%s","service":"ipip-tunnel-%s.service","status":"%s","link_up":%s}' \
-            "$tid" "$(ipip_json_escape "$tun_if")" "$(ipip_json_escape "$role")" \
+        printf '{"id":%s,"protocol":"ipip_fou","carrier":"%s","ifname":"%s","sit_if":"%s","role":"%s","local_real":"%s","remote_real":"%s","local_v6":"%s","remote_v6":"%s","local_tun":"%s","remote_tun":"%s","mtu":%s,"port":%s,"local_spoof":"%s","remote_spoof":"%s","service":"ipip-tunnel-%s.service","status":"%s","link_up":%s}' \
+            "$tid" "$(ipip_json_escape "$cm")" "$(ipip_json_escape "$tun_if")" "$(ipip_json_escape "$sit_if")" "$(ipip_json_escape "$role")" \
             "$(ipip_json_escape "$lreal")" "$(ipip_json_escape "$rreal")" \
+            "$(ipip_json_escape "$lv6")" "$(ipip_json_escape "$rv6")" \
             "$(ipip_json_escape "$ltun")" "$(ipip_json_escape "$rtun")" \
-            "${mtu:-1400}" "${fou_pt:-4500}" \
+            "${mtu:-$(default_mtu_for_carrier "$cm")}" "${port_json}" \
             "$(ipip_json_escape "$ls")" "$(ipip_json_escape "$rs")" \
             "$tid" "$(ipip_json_escape "$st")" "$link_up"
     done
@@ -2987,54 +3780,83 @@ cli_ipip_install() {
     local tid="$1" role="$2" local_real="$3" remote_real="$4" tun_sub="$5"
     local fou_port="$6" tun_mtu="$7" if_wan="$8"
     local local_spoof="${9:-}" remote_spoof="${10:-}"
+    local carrier="${11:-fou}" local_v6="${12:-}" remote_v6="${13:-}"
+
+    carrier="${carrier:-fou}"
+    case "$carrier" in
+        fou|direct|6to4|4in6) ;;
+        *) msg_err "Invalid carrier '${carrier}'. Must be fou, direct, 6to4, or 4in6."; return 1 ;;
+    esac
 
     [[ "$tid" =~ ^[0-9]+$ ]] && [ "$tid" -ge 1 ] && [ "$tid" -le 254 ] || { msg_err "Invalid Tunnel ID: ${tid}"; return 1; }
     [ "$role" = "iran" ] || [ "$role" = "kharej" ] || [ "$role" = "Iran" ] || [ "$role" = "Kharej" ] || { msg_err "Invalid role: ${role}"; return 1; }
     local role_cap="Iran"
     [[ "${role,,}" = "kharej" ]] && role_cap="Kharej"
 
-    cli_ipip_ensure_prereqs || return 1
+    cli_ipip_ensure_prereqs "$carrier" || return 1
 
     if [ -z "$if_wan" ]; then
         if_wan=$(detect_interface)
     fi
-    if [ -z "$local_real" ]; then
-        local_real=$(detect_public_ip "$if_wan")
+
+    if [ "$carrier" = "4in6" ]; then
+        [ -d /proc/sys/net/ipv6 ] || { msg_err "IPv6 kernel support is required for 4in6 carrier."; return 1; }
+        validate_ipv6 "$remote_v6" || { msg_err "Invalid remote_v6 IPv6: ${remote_v6}"; return 1; }
+        if [ -z "$local_v6" ]; then
+            local_v6=$(detect_public_ipv6 "$if_wan" "$remote_v6")
+        fi
+        validate_ipv6 "$local_v6" || { msg_err "Invalid local_v6 IPv6: ${local_v6}"; return 1; }
+        [ "${local_v6,,}" = "${remote_v6,,}" ] && { msg_err "local_v6 and remote_v6 cannot match."; return 1; }
+        local_spoof=""
+        remote_spoof=""
+    else
+        if [ -z "$local_real" ]; then
+            local_real=$(detect_public_ip "$if_wan")
+        fi
+        validate_ipv4 "$local_real" || { msg_err "Invalid local_real IPv4: ${local_real}"; return 1; }
+        validate_ipv4 "$remote_real" || { msg_err "Invalid remote_real IPv4: ${remote_real}"; return 1; }
+        [ "$local_real" = "$remote_real" ] && { msg_err "local_real and remote_real cannot match."; return 1; }
+        local_spoof="${local_spoof:-$local_real}"
+        remote_spoof="${remote_spoof:-$remote_real}"
+        validate_ipv4 "$local_spoof" || { msg_err "Invalid local_spoof IPv4: ${local_spoof}"; return 1; }
+        validate_ipv4 "$remote_spoof" || { msg_err "Invalid remote_spoof IPv4: ${remote_spoof}"; return 1; }
     fi
-    validate_ipv4 "$local_real" || { msg_err "Invalid local_real IPv4: ${local_real}"; return 1; }
-    validate_ipv4 "$remote_real" || { msg_err "Invalid remote_real IPv4: ${remote_real}"; return 1; }
-    [ "$local_real" = "$remote_real" ] && { msg_err "local_real and remote_real cannot match."; return 1; }
 
     if [ -z "$tun_sub" ]; then
         tun_sub=$(find_free_tunnel_subnet "10.81" "$tid")
     fi
     validate_subnet_prefix "$tun_sub" || { msg_err "Invalid subnet prefix: ${tun_sub}"; return 1; }
 
-    tun_mtu="${tun_mtu:-1400}"
-    [[ "$tun_mtu" =~ ^[0-9]+$ ]] && [ "$tun_mtu" -ge 1280 ] && [ "$tun_mtu" -le 1472 ] || { msg_err "Invalid IPIP-FOU MTU (1280-1472): ${tun_mtu}"; return 1; }
+    tun_mtu="${tun_mtu:-$(default_mtu_for_carrier "$carrier")}"
+    [[ "$tun_mtu" =~ ^[0-9]+$ ]] && [ "$tun_mtu" -ge 1280 ] && [ "$tun_mtu" -le 1472 ] || { msg_err "Invalid IPIP MTU (1280-1472): ${tun_mtu}"; return 1; }
 
-    if [ -z "$fou_port" ]; then
-        fou_port=$(get_default_fou_port "$tid" "4")
+    if [ "$carrier" = "fou" ]; then
+        if [ -z "$fou_port" ]; then
+            fou_port=$(get_default_fou_port "$tid" "4")
+        fi
+        [[ "$fou_port" =~ ^[0-9]+$ ]] && [ "$fou_port" -ge 1 ] && [ "$fou_port" -le 65535 ] || { msg_err "Invalid FOU UDP port: ${fou_port}"; return 1; }
+        FOU_ENABLE="yes"
+    else
+        fou_port=""
+        FOU_ENABLE="no"
     fi
-    [[ "$fou_port" =~ ^[0-9]+$ ]] && [ "$fou_port" -ge 1 ] && [ "$fou_port" -le 65535 ] || { msg_err "Invalid FOU UDP port: ${fou_port}"; return 1; }
-
-    local_spoof="${local_spoof:-$local_real}"
-    remote_spoof="${remote_spoof:-$remote_real}"
-    validate_ipv4 "$local_spoof" || { msg_err "Invalid local_spoof IPv4: ${local_spoof}"; return 1; }
-    validate_ipv4 "$remote_spoof" || { msg_err "Invalid remote_spoof IPv4: ${remote_spoof}"; return 1; }
 
     TUNNEL_ID="$tid"
     TUN_IF="ipip${tid}"
+    SIT_IF=""
+    [ "$carrier" = "6to4" ] && SIT_IF="sit-ipip${tid}"
+    CARRIER_MODE="$carrier"
     IF_WAN="$if_wan"
     IF_WAN_MANUAL=0
     LOCAL_REAL="$local_real"
     REMOTE_REAL="$remote_real"
+    LOCAL_V6="$local_v6"
+    REMOTE_V6="$remote_v6"
     TUN_SUBNET="$tun_sub"
     LOCAL_SPOOF="$local_spoof"
     REMOTE_SPOOF="$remote_spoof"
     TUN_MTU="$tun_mtu"
     FOU_PORT="$fou_port"
-    FOU_ENABLE="yes"
 
     if [ "$role_cap" = "Iran" ]; then
         LOCAL_TUN="${TUN_SUBNET}.1/30"
@@ -3058,7 +3880,7 @@ cli_ipip_install() {
     generate_ipip_up "$up_script"
     generate_ipip_down "$down_script"
     if ! create_ipip_service "$tid" "$service_name" "$up_script" "$down_script" "IPIP Tunnel ${tid} - ${role_cap}" "yes"; then
-        msg_err "IPIP-FOU Tunnel ${tid} failed to start."
+        msg_err "IPIP Tunnel ${tid} (${carrier}) failed to start."
         return 1
     fi
     create_keepalive_service "$tid" "$REMOTE_TUN" "yes"
@@ -3091,6 +3913,10 @@ cli_ipip_uninstall() {
     ip link set dev "$tun_if" down 2>/dev/null || true
     ip tunnel del "$tun_if" 2>/dev/null || true
     ip link del "$tun_if" 2>/dev/null || true
+    ip link set dev "sit-ipip${tid}" down 2>/dev/null || true
+    ip tunnel del "sit-ipip${tid}" 2>/dev/null || true
+    ip link del "sit-ipip${tid}" 2>/dev/null || true
+    nft delete table inet "fw_ipip_${tid}" 2>/dev/null || true
     nft delete table ip "fw_ipip_${tid}" 2>/dev/null || true
     if nft list table ip "fw_${tid}" 2>/dev/null | grep -qE "\"?${tun_if}\"?|fwd_mss"; then
         nft delete table ip "fw_${tid}" 2>/dev/null || true
@@ -3126,7 +3952,7 @@ check_root
 if [ $# -gt 0 ]; then
     CLI_ACTION="" CLI_NONINTERACTIVE=0 CLI_JSON=0 CLI_ID="" CLI_ROLE=""
     CLI_LOCAL_IP="" CLI_REMOTE_IP="" CLI_SUBNET="" CLI_PORT="" CLI_MTU="" CLI_WAN=""
-    CLI_LOCAL_SPOOF="" CLI_REMOTE_SPOOF=""
+    CLI_LOCAL_SPOOF="" CLI_REMOTE_SPOOF="" CLI_CARRIER="fou" CLI_LOCAL_V6="" CLI_REMOTE_V6=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --non-interactive) CLI_NONINTERACTIVE=1; shift ;;
@@ -3136,6 +3962,9 @@ if [ $# -gt 0 ]; then
             --role) CLI_ROLE="${2:-}"; shift 2 ;;
             --local-ip) CLI_LOCAL_IP="${2:-}"; shift 2 ;;
             --remote-ip) CLI_REMOTE_IP="${2:-}"; shift 2 ;;
+            --local-v6) CLI_LOCAL_V6="${2:-}"; shift 2 ;;
+            --remote-v6) CLI_REMOTE_V6="${2:-}"; shift 2 ;;
+            --carrier) CLI_CARRIER="${2:-}"; shift 2 ;;
             --subnet) CLI_SUBNET="${2:-}"; shift 2 ;;
             --port) CLI_PORT="${2:-}"; shift 2 ;;
             --mtu) CLI_MTU="${2:-}"; shift 2 ;;
@@ -3150,7 +3979,7 @@ if [ $# -gt 0 ]; then
             cli_ipip_list_json
             exit 0 ;;
         install)
-            cli_ipip_install "$CLI_ID" "$CLI_ROLE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_SUBNET" "$CLI_PORT" "$CLI_MTU" "$CLI_WAN" "$CLI_LOCAL_SPOOF" "$CLI_REMOTE_SPOOF"
+            cli_ipip_install "$CLI_ID" "$CLI_ROLE" "$CLI_LOCAL_IP" "$CLI_REMOTE_IP" "$CLI_SUBNET" "$CLI_PORT" "$CLI_MTU" "$CLI_WAN" "$CLI_LOCAL_SPOOF" "$CLI_REMOTE_SPOOF" "$CLI_CARRIER" "$CLI_LOCAL_V6" "$CLI_REMOTE_V6"
             rc=$?
             [ "$CLI_JSON" -eq 1 ] && [ $rc -eq 0 ] && cli_ipip_list_json
             exit $rc ;;
