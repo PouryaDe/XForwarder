@@ -267,8 +267,17 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertIn("chain syn_mss", rs)
             self.assertIn("tcp flags & (syn|rst) == syn jump syn_mss", rs)
             self.assertIn("tcp option maxseg size set rt mtu", rs)
-            self.assertIn("ip daddr 5.199.136.72 tcp option maxseg size > 1340 tcp option maxseg size set 1340", rs)
+            self.assertIn("tcp flags & (syn | ack) == syn ip daddr 5.199.136.72 tcp option maxseg size > 1440 tcp option maxseg size set 1440", rs)
+            self.assertIn("tcp flags & (syn | ack) == syn ip daddr 5.199.136.72 return", rs)
+            self.assertLess(
+                rs.index("tcp flags & (syn | ack) == syn ip daddr 5.199.136.72 return"),
+                rs.index("tcp option maxseg size set rt mtu"),
+            )
             self.assertIn("ip saddr 5.199.136.72 tcp option maxseg size > 1340 tcp option maxseg size set 1340", rs)
+            self.assertLess(
+                rs.index("tcp option maxseg size set rt mtu"),
+                rs.index("ip saddr 5.199.136.72 tcp option maxseg size > 1340 tcp option maxseg size set 1340"),
+            )
 
     def test_coexistence_standard_nftables_with_dsr_and_dsr_relay(self):
         """Standard nftables DNAT, nftables_dsr, and nftables_dsr_relay coexist in table xfwd_orchestrator without collision."""
@@ -369,7 +378,12 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertIn('iifname "tun1" tcp dport 1002 ip daddr set 185.215.229.193', rs)
             self.assertIn('iifname "tun1" ip daddr 185.215.229.193 tcp dport 1002 dnat to 5.199.136.72:1002', rs)
             self.assertIn('oifname "eth0" ip daddr 5.199.136.72 snat to 81.180.93.42', rs)
-            self.assertIn("ip daddr 5.199.136.72 tcp option maxseg size > 1340 tcp option maxseg size set 1340", rs)
+            self.assertIn("tcp flags & (syn | ack) == syn ip daddr 5.199.136.72 tcp option maxseg size > 1440 tcp option maxseg size set 1440", rs)
+            self.assertIn("tcp flags & (syn | ack) == syn ip daddr 5.199.136.72 return", rs)
+            self.assertLess(
+                rs.index("tcp flags & (syn | ack) == syn ip daddr 5.199.136.72 return"),
+                rs.index("tcp option maxseg size set rt mtu"),
+            )
             self.assertIn("ip saddr 5.199.136.72 tcp option maxseg size > 1340 tcp option maxseg size set 1340", rs)
 
     def test_ipv6_and_malformed_config_defense_in_depth(self):

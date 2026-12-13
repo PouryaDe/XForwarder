@@ -1142,7 +1142,7 @@ table ip \${NFT_TABLE} {
     }
     chain forward {
         type filter hook forward priority -5; policy accept;
-        iifname "\${IF_WAN}" oifname "\${TUN_IF}" ip daddr \${REMOTE_TUN} tcp dport \${BACKEND_PORT} tcp flags & syn == syn tcp option maxseg size > ${mss} tcp option maxseg size set ${mss}
+        iifname "\${IF_WAN}" oifname "\${TUN_IF}" ip daddr \${REMOTE_TUN} tcp dport \${BACKEND_PORT} tcp flags & (syn | ack) == syn tcp option maxseg size > 1440 tcp option maxseg size set 1440
         iifname "\${IF_WAN}" oifname "\${TUN_IF}" ip daddr \${REMOTE_TUN} tcp dport \${BACKEND_PORT} counter accept
         iifname "\${TUN_IF}" oifname "\${IF_WAN}" ip saddr \${REMOTE_TUN} tcp sport \${BACKEND_PORT} tcp flags & (syn | ack) == (syn | ack) counter accept
         iifname "\${TUN_IF}" counter drop

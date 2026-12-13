@@ -1278,17 +1278,21 @@ def _build_family_table(
 
     syn_mss_chain = ""
     if mss_rules and optimize_maps:
-        stripped_mss = [re.sub(r"^\s*tcp\s+flags\s+syn\s+", "        ", r) for r in mss_rules]
+        pre_rt_rules = [r for r in mss_rules if "tcp flags & (syn | ack) == syn" in r]
+        post_rt_rules = [r for r in mss_rules if "tcp flags & (syn | ack) == syn" not in r]
+        stripped_post = [re.sub(r"^\s*tcp\s+flags\s+syn\s+", "        ", r) for r in post_rt_rules]
         syn_mss_chain = (
             "    chain syn_mss {\n"
-            "        tcp option maxseg size set rt mtu\n"
-            + "\n".join(stripped_mss)
-            + "\n    }"
+            + ("\n".join(pre_rt_rules) + "\n" if pre_rt_rules else "")
+            + "        tcp option maxseg size set rt mtu\n"
+            + ("\n".join(stripped_post) + "\n" if stripped_post else "")
+            + "    }"
         )
         decl_blocks.append(syn_mss_chain)
         forward_mss_line = "        tcp flags & (syn|rst) == syn jump syn_mss"
     else:
-        mss_lines = ["        tcp flags syn tcp option maxseg size set rt mtu"] + list(mss_rules)
+        linear_mss = [r for r in mss_rules if not r.rstrip().endswith(" return")]
+        mss_lines = ["        tcp flags syn tcp option maxseg size set rt mtu"] + linear_mss
         forward_mss_line = "\n".join(mss_lines)
 
     if opt_raw_rules:

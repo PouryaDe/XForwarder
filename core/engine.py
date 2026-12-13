@@ -1806,15 +1806,21 @@ class XForwarderEngine:
         clean_target: str,
         mss_limit: int = 1340
     ) -> None:
-        """Clamps oversized TCP MSS in both directions for DSR targets based on tunnel MTU."""
+        """Asymmetric DSR MSS clamping: keep WAN download MSS wide (1440/1420) and clamp tunnel upload MSS."""
         mss_key = (ip_kw, clean_target)
         if mss_key in seen_dsr_mss:
             return
         seen_dsr_mss.add(mss_key)
-        for dir_kw in ("daddr", "saddr"):
-            nft_dsr_mss_rules.append(
-                f'        tcp flags syn {ip_kw} {dir_kw} {clean_target} tcp option maxseg size > {mss_limit} tcp option maxseg size set {mss_limit}'
-            )
+        wan_mss = 1420 if ip_kw == "ip6" else 1440
+        nft_dsr_mss_rules.append(
+            f'        tcp flags & (syn | ack) == syn {ip_kw} daddr {clean_target} tcp option maxseg size > {wan_mss} tcp option maxseg size set {wan_mss}'
+        )
+        nft_dsr_mss_rules.append(
+            f'        tcp flags & (syn | ack) == syn {ip_kw} daddr {clean_target} return'
+        )
+        nft_dsr_mss_rules.append(
+            f'        tcp flags syn {ip_kw} saddr {clean_target} tcp option maxseg size > {mss_limit} tcp option maxseg size set {mss_limit}'
+        )
 
     def sync_firewall_and_proxies(self) -> Tuple[bool, List[str]]:
         wan_iface = self._detect_wan_interface()
