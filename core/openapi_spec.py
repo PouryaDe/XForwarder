@@ -44,7 +44,7 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
             {"name": "Import & Backup", "description": "Rule discovery, migration & backup import/export"},
             {"name": "Services & System", "description": "Relay service controls, network interfaces & OTA updates"},
             {"name": "Nodes", "description": "Primary and remote SSH server node orchestration & hardware profiling"},
-            {"name": "Tunnels", "description": "Automated ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN, UDP-ROTATE, Backhaul & XHTTP-Split orchestration, discovery & testing"},
+            {"name": "Tunnels", "description": "Automated ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN, UDP-ROTATE, BPF-TUN, Backhaul & XHTTP-Split orchestration, discovery & testing"},
         ],
         "components": {
             "securitySchemes": {

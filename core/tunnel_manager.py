@@ -49,6 +49,15 @@ try:
         parse_node_tunnels_output,
         recommend_tunnel_params,
     )
+    from core.bpftun_support import (
+        attach_bpftun_record_fields,
+        build_bpftun_diag_command,
+        build_bpftun_install_args,
+        evaluate_bpftun_diag,
+        populate_bpftun_rebuild_cfg,
+        sync_compiled_bpftun_artifacts,
+        validate_bpftun_fields,
+    )
 except ImportError:
     from ssh_nodes import (
         BASE_DIR,
@@ -72,6 +81,15 @@ except ImportError:
         pair_discovered_tunnels,
         parse_node_tunnels_output,
         recommend_tunnel_params,
+    )
+    from bpftun_support import (
+        attach_bpftun_record_fields,
+        build_bpftun_diag_command,
+        build_bpftun_install_args,
+        evaluate_bpftun_diag,
+        populate_bpftun_rebuild_cfg,
+        sync_compiled_bpftun_artifacts,
+        validate_bpftun_fields,
     )
 
 
@@ -224,6 +242,7 @@ _TUNNEL_PROTOCOL_FILES: Dict[str, Tuple[str, ...]] = {
     "ipip_fou": ("ipip-fou.sh",),
     "tcp_tun": ("tcptun.sh", "tcptun.c"),
     "udp_rotate": ("udptun.sh", "udptun.c"),
+    "bpf_tun": ("bpftun.sh", "bpftun_common.h", "bpftun_kern.c", "bpftun_ctl.c"),
     "backhaul": ("backhaul.sh",),
     "xhttp_split": ("xhttp-split.sh",),
 }
@@ -468,7 +487,7 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
             clean["kharej_public_ipv6"] = kh_v6
             clean["local_spoof"], clean["remote_spoof"] = "", ""
 
-    if meta["uses_port"] and not (proto in ("gre_fou", "ipip_fou") and clean.get("carrier") != "fou"):
+    if meta["uses_port"] and proto != "bpf_tun" and not (proto in ("gre_fou", "ipip_fou") and clean.get("carrier") != "fou"):
         raw_port_val = raw.get("port", meta["default_port"])
         if isinstance(raw_port_val, bool):
             return False, "port must be an integer between 1 and 65535", {}
@@ -607,6 +626,13 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
             return False, "UDP-ROTATE PSK must be 4-64 alphanumeric, '-' or '_' characters", {}
         clean["rotate_bytes"], clean["rotate_pkts"], clean["rotate_ms"] = rot_bytes, rot_pkts, rot_ms
         clean["race_small"], clean["obfs"], clean["psk"] = race_small, raw_obfs, psk
+
+    if proto == "bpf_tun":
+        ok_b, err_b = validate_bpftun_fields(
+            raw, clean, tid, is_valid_ipv4=_is_valid_ipv4, psk_regex=_PSK_SAFE_REGEX,
+        )
+        if not ok_b:
+            return False, err_b or "Invalid BPF-TUN parameters", {}
 
     if proto == "backhaul":
         encap = str(raw.get("encapsulation", "ipx") or "ipx").strip().lower()
@@ -804,6 +830,8 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
         ls, rs = cfg.get("local_spoof", ""), cfg.get("remote_spoof", "")
         if ls and rs and (ls != cfg["iran_public_ip"] or rs != cfg["kharej_public_ip"]):
             args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
+    elif proto == "bpf_tun":
+        args.extend(build_bpftun_install_args(role, cfg))
     elif proto == "backhaul":
         args.extend([
             "--transport", "tun",
@@ -1301,6 +1329,11 @@ def deploy_tunnel_pair_sync(
             proto, kharej_id, iran_id,
             nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, log_fn=_log,
         )
+    elif runner is None and proto == "bpf_tun":
+        sync_compiled_bpftun_artifacts(
+            kharej_id, iran_id,
+            nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override, log_fn=_log,
+        )
 
     _log("deploy_iran", f"Installing {meta['name']} (Iran/Relay) on {iran_id}...")
     ir_res = run_node_command(
@@ -1357,7 +1390,7 @@ def deploy_tunnel_pair_sync(
             record["iran_public_ipv6"] = deploy_cfg["iran_public_ipv6"]
         if deploy_cfg.get("kharej_public_ipv6"):
             record["kharej_public_ipv6"] = deploy_cfg["kharej_public_ipv6"]
-    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "backhaul"):
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul"):
         if deploy_cfg.get("local_spoof"):
             record["local_spoof"] = deploy_cfg["local_spoof"]
         if deploy_cfg.get("remote_spoof"):
@@ -1376,6 +1409,8 @@ def deploy_tunnel_pair_sync(
         record["rotate_ms"] = int(deploy_cfg.get("rotate_ms", 1500))
         record["race_small"] = int(deploy_cfg.get("race_small", 2))
         record["obfs"] = str(deploy_cfg.get("obfs", "xor") or "xor")
+    elif proto == "bpf_tun":
+        attach_bpftun_record_fields(record, deploy_cfg)
     elif proto == "backhaul":
         record["encapsulation"] = str(deploy_cfg.get("encapsulation", "ipx") or "ipx")
         record["ipx_profile"] = str(deploy_cfg.get("ipx_profile", "udp") or "udp")
@@ -1750,6 +1785,13 @@ def _read_endpoint_rebuild_metadata(
         "  m=c.get('MODE','').lower(); lt=d.get('local_tun','').split('/')[0]\n"
         "  if (m=='server' and lt.endswith('.1')) or (m=='client' and lt.endswith('.2')): d['direction']='reverse'\n"
         "  elif m in ('server','client'): d['direction']='direct'\n"
+        "elif proto=='bpf_tun':\n"
+        " c=kv(f'/etc/bpftun/bpftun-{tid}.conf')\n"
+        " d={'local_real':c.get('LOCAL_REAL',''),'remote_real':c.get('REMOTE_REAL',''),'wan_iface':c.get('IF_WAN',''),"
+        "'local_tun':c.get('LOCAL_TUN',''),'remote_tun':c.get('REMOTE_TUN',''),'mtu':c.get('MTU',''),"
+        "'port':c.get('PORT',''),'psk':c.get('PSK',''),'carrier':c.get('CARRIER','esp-slim'),"
+        "'sni':c.get('SNI','dl.google.com'),'direction':c.get('DIRECTION','direct'),"
+        "'local_spoof':c.get('LOCAL_SPOOF',''),'remote_spoof':c.get('REMOTE_SPOOF','')}\n"
         "elif proto=='backhaul':\n"
         " c=kv(f'/etc/backhaul/bh-{tid}.env')\n"
         " d={'local_real':c.get('LOCAL_REAL',''),'remote_real':c.get('REMOTE_REAL',''),'wan_iface':c.get('IF_WAN',''),"
@@ -1935,7 +1977,7 @@ def _collect_rebuild_cfg(
             raw_cfg["kharej_public_ipv6"] = str(_pick(kh_meta.get("local_v6"), kh_ep.get("local_v6"), ir_meta.get("remote_v6"), ir_ep.get("remote_v6"), (mrec or {}).get("kharej_public_ipv6"), "") or "")
     if proto == "gre_fou":
         raw_cfg["gre_key"] = _pick(ir_meta.get("gre_key"), kh_meta.get("gre_key"), ir_ep.get("gre_key"), (mrec or {}).get("gre_key"), iran_tid)
-    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "backhaul"):
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul"):
         # Honor explicit override keys (including "" to clear spoofing back to real IPs)
         if "half_spoof" in overrides:
             raw_cfg["half_spoof"] = bool(overrides["half_spoof"])
@@ -1998,6 +2040,8 @@ def _collect_rebuild_cfg(
         raw_cfg["encapsulation"] = str(overrides.get("encapsulation") or (mrec or {}).get("encapsulation") or ir_meta.get("encapsulation") or kh_meta.get("encapsulation") or ir_ep.get("encapsulation") or "ipx").lower()
         raw_cfg["ipx_profile"] = str(overrides.get("ipx_profile") or (mrec or {}).get("ipx_profile") or ir_meta.get("ipx_profile") or kh_meta.get("ipx_profile") or ir_ep.get("ipx_profile") or "udp").lower()
         raw_cfg["psk"] = str(_pick(ir_meta.get("psk"), kh_meta.get("psk"), f"xfwd-{secrets.token_hex(8)}"))
+    elif proto == "bpf_tun":
+        populate_bpftun_rebuild_cfg(raw_cfg, overrides, ir_meta, kh_meta, ir_ep, mrec, _pick)
     elif proto == "xhttp_split":
         raw_cfg["public_port"] = _pick(overrides.get("public_port"), (mrec or {}).get("public_port"), ir_meta.get("public_port"), ir_ep.get("public_port"), 443)
         raw_cfg["download_port"] = _pick(overrides.get("download_port"), (mrec or {}).get("download_port"), kh_meta.get("download_port"), ir_meta.get("download_port"), kh_ep.get("download_port"), ir_ep.get("download_port"), 8445)
@@ -2978,6 +3022,9 @@ def test_tunnel_end_to_end(
                 extra_cmd = f"(nft list table inet {shlex.quote(f'{prefix_tbl}_{tid}')} >/dev/null 2>&1 || nft list table ip {shlex.quote(f'{prefix_tbl}_{tid}')} >/dev/null 2>&1) && echo NFT_UP=1 || echo NFT_UP=0"
         elif proto == "udp_rotate":
             extra_cmd = f"ss -Hunp 2>/dev/null | grep -q udptun && echo UDP_UP=1 || echo UDP_UP=0"
+        elif proto == "bpf_tun":
+            eff_carrier = str(ep.get("carrier") or "esp-slim").strip().lower()
+            extra_cmd = build_bpftun_diag_command(ifname, str(ep.get("if_wan") or "eth0"), tid, eff_carrier, port)
         elif proto == "backhaul":
             extra_cmd = "pgrep -x backhaul >/dev/null 2>&1 && echo BH_UP=1 || echo BH_UP=0"
         else:
@@ -3040,6 +3087,8 @@ def test_tunnel_end_to_end(
                 diagnosis.append(f"{side_label}: Backhaul core process is not running — check journalctl -u {svc_name}.")
             elif svc_ok and ping_stats["loss_pct"] == 100.0:
                 diagnosis.append(f"{side_label}: Backhaul process active but peer unreachable — verify PSK, IPX profile/port {port}, and peer firewall.")
+        elif proto == "bpf_tun":
+            proto_ok = evaluate_bpftun_diag(kv, svc_ok, side_label, eff_carrier, port, ping_stats, diagnosis)
         else:
             proto_ok = kv.get("TCP_ESTAB") == "1"
             if svc_ok and not proto_ok:

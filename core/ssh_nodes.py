@@ -598,6 +598,8 @@ echo "BBR_AVAIL=$(grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_contr
 echo "HAS_NFT=$(command -v nft >/dev/null 2>&1 && echo 1 || echo 0)"
 echo "HAS_SWANCTL=$(command -v swanctl >/dev/null 2>&1 && echo 1 || echo 0)"
 echo "HAS_GCC=$(command -v gcc >/dev/null 2>&1 && echo 1 || echo 0)"
+echo "HAS_CLANG=$(command -v clang >/dev/null 2>&1 && echo 1 || echo 0)"
+echo "HAS_TC=$(command -v tc >/dev/null 2>&1 && echo 1 || echo 0)"
 echo "HAS_ETHTOOL=$(command -v ethtool >/dev/null 2>&1 && echo 1 || echo 0)"
 echo "MOD_XFRM=$(modprobe -n xfrm_interface >/dev/null 2>&1 || [ -d /sys/module/xfrm_interface ] && echo 1 || echo 0)"
 echo "MOD_GRE=$(modprobe -n ip_gre >/dev/null 2>&1 || [ -d /sys/module/ip_gre ] && echo 1 || echo 0)"
@@ -626,6 +628,7 @@ def parse_probe_output(stdout: str) -> Dict[str, Any]:
     gre_ready = flag("MOD_GRE") and flag("MOD_FOU") and not is_ovz
     ipip_ready = flag("MOD_IPIP") and flag("MOD_FOU") and not is_ovz
     tun_ready = flag("HAS_TUN")
+    bpftun_ready = not is_ovz
 
     return {
         "hostname": kv.get("HOSTNAME", "unknown"),
@@ -655,6 +658,7 @@ def parse_probe_output(stdout: str) -> Dict[str, Any]:
             "ipip_fou": "ready" if (ipip_ready and flag("HAS_NFT")) else ("needs_packages" if ipip_ready else "unsupported"),
             "tcp_tun": "ready" if (tun_ready and flag("HAS_GCC")) else ("needs_packages" if tun_ready else "unsupported"),
             "udp_rotate": "ready" if (tun_ready and flag("HAS_GCC")) else ("needs_packages" if tun_ready else "unsupported"),
+            "bpf_tun": "ready" if (bpftun_ready and flag("HAS_TC") and flag("HAS_GCC") and flag("HAS_CLANG")) else ("needs_packages" if bpftun_ready else "unsupported"),
             "backhaul": "ready" if tun_ready else "unsupported",
             "xhttp_split": "ready",
         },
@@ -685,7 +689,7 @@ def _probe_local_windows_fallback() -> Dict[str, Any]:
         "ipv6_disabled_boot": False,
         "tools": {"nft": True, "swanctl": True, "gcc": True, "ethtool": True},
         "modules": {"xfrm_interface": True, "ip_gre": True, "ipip": True, "fou": True, "tun": True},
-        "capabilities": {"esp_direct": "ready", "gre_fou": "ready", "ipip_fou": "ready", "tcp_tun": "ready", "udp_rotate": "ready", "backhaul": "ready", "xhttp_split": "ready"},
+        "capabilities": {"esp_direct": "ready", "gre_fou": "ready", "ipip_fou": "ready", "tcp_tun": "ready", "udp_rotate": "ready", "bpf_tun": "ready", "backhaul": "ready", "xhttp_split": "ready"},
         "probed_at": int(time.time()),
     }
 

@@ -14,7 +14,7 @@ if [[ "${NONINTERACTIVE:-0}" != "1" && "${YES:-0}" != "1" && ! -t 0 && -r /dev/t
     fi
 fi
 
-SCRIPT_VERSION="1.29.2"
+SCRIPT_VERSION="1.30.0"
 INSTALL_DIR="/opt/xforwarder"
 CONFIG_DIR="/etc/xforwarder"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -2124,6 +2124,8 @@ _resolve_tunnel_script_path() {
         gre_fou)    rel="GRE-FOU/fou.sh" ;;
         ipip_fou)   rel="IPIP-FOU/ipip-fou.sh" ;;
         tcp_tun)    rel="TCP-TUN/tcptun.sh" ;;
+        udp_rotate) rel="UDP-ROTATE/udptun.sh" ;;
+        bpf_tun)    rel="BPF-TUN/bpftun.sh" ;;
         *) return 1 ;;
     esac
     local self_dir

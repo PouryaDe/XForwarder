@@ -17,6 +17,8 @@
 #define SO_RCVBUF 8
 #define SO_KEEPALIVE 9
 #define SO_REUSEPORT 15
+#define SO_RCVTIMEO 20
+#define SO_SNDTIMEO 21
 #define SO_BINDTODEVICE 25
 #define SO_ATTACH_FILTER 26
 #define SO_MARK 36
@@ -57,6 +59,7 @@ int bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
 int listen(int sockfd, int backlog);
 int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
 int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
+int getsockname(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
 int setsockopt(int sockfd, int level, int optname, const void *optval, socklen_t optlen);
 int getsockopt(int sockfd, int level, int optname, void *optval, socklen_t *optlen);
 ssize_t send(int sockfd, const void *buf, size_t len, int flags);

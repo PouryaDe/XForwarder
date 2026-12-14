@@ -186,6 +186,8 @@ def classify_tunnel_type(iface_name: str) -> str:
         return "ipsec_esp"
     elif re.match(r"^bh\d+$", name) or name.startswith("backhaul"):
         return "backhaul"
+    elif name.startswith("bpftun"):
+        return "bpf_tun"
     elif name.startswith("xhttp"):
         return "xhttp_split"
     return "tunnel_other"
@@ -200,6 +202,7 @@ TUNNEL_TYPE_LABELS: Dict[str, str] = {
     "faketcp": "FakeTCP Tunnel (ftcp*)",
     "ipsec_esp": "IPsec ESP / XFRM Tunnel",
     "backhaul": "Backhaul Tunnel (bh*)",
+    "bpf_tun": "BPF-TUN eBPF Tunnel (bpftun*)",
     "xhttp_split": "XHTTP Split-Upload (xhttp*)",
     "6to4": "6to4 IPv6 Tunnel (sit*)",
     "vxlan": "VXLAN Overlay (vxlan*)",
@@ -212,6 +215,7 @@ TUNNEL_OVERHEAD_BYTES_PER_PKT: Dict[str, int] = {
     "vxlan": 50,
     "faketcp": 40,
     "backhaul": 40,
+    "bpf_tun": 28,
     "gre": 24,
     "ipip": 20,
     "6to4": 20,

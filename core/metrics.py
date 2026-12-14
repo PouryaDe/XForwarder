@@ -571,6 +571,7 @@ def _infer_iface_label(iface: Optional[str]) -> str:
         names = {
             "tcptun": "TCP-TUN",
             "udptun": "UDP-ROTATE",
+            "bpftun": "BPF-TUN",
             "esp": "ESP",
             "gre": "GRE",
             "ipip": "IPIP",

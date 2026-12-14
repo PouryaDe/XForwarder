@@ -55,11 +55,13 @@ VIRTUAL_TUNNEL_PREFIXES = (
     "gre", "ipip", "tunl", "awg", "wg", "ftcp", "sit",
     "ip6tnl", "ip6gre", "gnv", "vxlan", "tun", "tap", "backhaul", "esp", "xfrm",
     "tcptun",
-    "udptun"
+    "udptun",
+    "bpftun"
 )
 
 
 _BH_IFACE_RE = re.compile(r"^bh\d+$")
+_BPFTUN_PEER_RE = re.compile(r"^bpftun\d+p$")
 
 
 def is_virtual_tunnel_interface(ifname: str) -> bool:
@@ -67,6 +69,8 @@ def is_virtual_tunnel_interface(ifname: str) -> bool:
     if not ifname:
         return False
     lower = ifname.lower().strip()
+    if _BPFTUN_PEER_RE.match(lower):
+        return False
     return bool(_BH_IFACE_RE.match(lower)) or lower.startswith(VIRTUAL_TUNNEL_PREFIXES)
 
 
@@ -77,7 +81,7 @@ def is_ignored_interface(ifname: str) -> bool:
     lower = ifname.lower().strip()
     if not lower:
         return True
-    if lower in DEFAULT_IGNORED_INTERFACES:
+    if lower in DEFAULT_IGNORED_INTERFACES or _BPFTUN_PEER_RE.match(lower):
         return True
     if lower.startswith(("docker", "veth", "virbr", "br-")):
         return True
@@ -607,13 +611,14 @@ def _discover_tunnel_remote_endpoints(
             if m_rem and m_rem.group(1):
                 remote_by_if[ifname] = m_rem.group(1).strip()
 
-    for tid_cfg in glob.glob(os.path.join(tcptun_dir, "tcptun-*.conf")) + glob.glob("/etc/udptun/udptun-*.conf"):
-        m_id = re.search(r"/(?:tcp|udp)tun-(\d+)\.conf$", tid_cfg.replace("\\", "/"))
+    for tid_cfg in glob.glob(os.path.join(tcptun_dir, "tcptun-*.conf")) + glob.glob("/etc/udptun/udptun-*.conf") + glob.glob("/etc/bpftun/bpftun-*.conf"):
+        m_id = re.search(r"/(?:tcp|udp|bpf)tun-(\d+)\.conf$", tid_cfg.replace("\\", "/"))
         if not m_id:
             continue
         txt = _read_text_quiet(tid_cfg)
         m_if = _TCPTUN_IFNAME_RE.search(txt)
-        default_prefix = "udptun" if "/udptun-" in tid_cfg.replace("\\", "/") else "tcptun"
+        norm_p = tid_cfg.replace("\\", "/")
+        default_prefix = "bpftun" if "/bpftun-" in norm_p else ("udptun" if "/udptun-" in norm_p else "tcptun")
         ifname = (m_if.group(1).strip() if m_if else f"{default_prefix}{m_id.group(1)}")
         if ifname in wanted and ifname not in remote_by_if:
             m_rem = _REMOTE_REAL_RE.search(txt)
@@ -753,7 +758,7 @@ def _discover_tunnel_directions(
             is_iran = (m_lt and m_lt.group(1).strip() == "0.0.0.0/0") or local_ips_by_name.get(ifname, "").endswith(".1")
             directions[ifname] = "reverse" if ((is_iran and sa == "none") or (not is_iran and sa == "start")) else "direct"
 
-    for cfg_glob in ("/etc/tcptun/tcptun-*.conf", "/etc/udptun/udptun-*.conf"):
+    for cfg_glob in ("/etc/tcptun/tcptun-*.conf", "/etc/udptun/udptun-*.conf", "/etc/bpftun/bpftun-*.conf"):
         for cfg_path in glob.glob(cfg_glob):
             txt = _read_text_quiet(cfg_path)
             m_if = re.search(r"^\s*IFNAME\s*=\s*([^\s#]+)", txt, re.M)
@@ -1139,6 +1144,8 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
                 friendly_type = "TCP-TUN Tunnel"
             elif "udptun" in lower_name:
                 friendly_type = "UDP-ROTATE Tunnel"
+            elif "bpftun" in lower_name:
+                friendly_type = "BPF-TUN eBPF Tunnel"
             elif "tun" in lower_name:
                 friendly_type = "L3 Tunnel"
             elif "tap" in lower_name:

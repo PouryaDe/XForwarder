@@ -28,9 +28,10 @@ XForwarder/
 │   ├── ssh_socks5_bridge.py # Pure Python stdlib RFC 1928/1929 SOCKS5 ProxyCommand bridge for OpenSSH nodes
 │   ├── tunnel_discovery.py# Tunnel protocol registry, fast bootstrap, pre-existing CLI discovery & recommendation
 │   ├── tunnel_manager.py  # Two-sided atomic tunnel deployment with rollback, lifecycle & ICMP/PMTU diagnostics
+│   ├── bpftun_support.py  # BPF-TUN eBPF carrier validation, CLI/rebuild/diag helpers & bytecode artifact sync
 │   ├── tunnel_speedtest.py# Ephemeral stdlib bidirectional TCP/UDP speed test, jitter, loss & quality grading
 │   └── ookla_speedtest.py # Official Ookla Speedtest CLI orchestrator (Download/Upload/Ping/Jitter/URL) with SSH relay install
-├── tunnels/               # Standalone CLI-ready & panel-orchestrated tunnel scripts (ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN, UDP-ROTATE, BACKHAUL, XHTTP-SPLIT)
+├── tunnels/               # Standalone CLI-ready & panel-orchestrated tunnel scripts (ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN, UDP-ROTATE, BPF-TUN, BACKHAUL, XHTTP-SPLIT)
 ├── web/
 │   ├── index.html         # Split-screen 3D canvas login + telemetry deck, floating sidebar dashboard, Purple-Indigo theme
 │   ├── style.css          # Purple-Indigo glassmorphism aesthetic, cursor spotlight & dual-theme responsive layout

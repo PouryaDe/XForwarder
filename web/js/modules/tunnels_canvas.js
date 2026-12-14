@@ -19,6 +19,7 @@ const PROTO_ICONS = {
     esp_direct: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
     tcp_tun: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
     udp_rotate: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>`,
+    bpf_tun: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/></svg>`,
     backhaul: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg>`,
     xhttp_split: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/><path d="M4 21h16"/></svg>`,
 };
@@ -135,6 +136,26 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
             { key: "direction", label: t("tunnels.wiz_direction", {}, "Connection Direction"), value: dirMode === "reverse" ? "Reverse (Kharej → Iran)" : "Direct (Iran → Kharej)", mono: false },
             { key: "port", label: t("tunnels.wiz_port", {}, "Transport Port"), value: enc === "tcp" && port ? `TCP ${port}` : "Raw IPX", mono: true },
         );
+    } else if (proto === "bpf_tun") {
+        const carrier = String(tun?.carrier || ir?.carrier || kh?.carrier || "esp-slim").toLowerCase();
+        const dirMode = String(tun?.direction || ir?.direction || kh?.direction || "direct").toLowerCase();
+        const sni = String(tun?.sni || ir?.sni || kh?.sni || "dl.google.com").trim();
+        const carrierChips = {
+            "esp-slim": "ESP-Slim · 28B",
+            "quic-udp": `QUIC-UDP :${port || 8443} · 33B`,
+            "fake-tcp": `FakeTCP :${port || 4433} · 45B`,
+        };
+        chips.push({ text: carrierChips[carrier] || "ESP-Slim · 28B", tone: "accent" });
+        chips.push({ text: dirMode === "reverse" ? "⇄ Reverse" : "→ Direct", tone: dirMode === "reverse" ? "accent" : "neutral" });
+        if (hasSpoof) chips.push({ text: isHalfSpoof ? `Half-Spoof ${khSpoof}` : "Spoof", tone: "accent" });
+        specs.push(
+            { key: "carrier", label: t("tunnels.wiz_bpf_carrier", {}, "eBPF Wire Carrier"), value: carrier.toUpperCase(), mono: true },
+            { key: "direction", label: t("tunnels.wiz_direction", {}, "Connection Direction"), value: dirMode === "reverse" ? "Reverse (Kharej → Iran)" : "Direct (Iran → Kharej)", mono: false },
+            { key: "port", label: t("tunnels.wiz_port", {}, "Transport Port"), value: carrier === "esp-slim" ? "Raw IP Proto 50" : `${carrier === "fake-tcp" ? "TCP" : "UDP"} ${port || (carrier === "fake-tcp" ? 4433 : 8443)}`, mono: true },
+        );
+        if (carrier === "fake-tcp") {
+            specs.push({ key: "sni", label: t("tunnels.wiz_bpf_sni", {}, "FakeTCP TLS SNI"), value: sni, mono: true });
+        }
     } else if (proto === "udp_rotate") {
         const rotBytes = tun?.rotate_bytes ?? ir?.rotate_bytes ?? kh?.rotate_bytes ?? 16384;
         const rotPkts = tun?.rotate_pkts ?? ir?.rotate_pkts ?? kh?.rotate_pkts ?? 20;
@@ -284,7 +305,7 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
     }
 
     const activeCarrier = String(tun?.carrier || ir?.carrier || kh?.carrier || "fou").toLowerCase();
-    const showSpoofRows = proto === "tcp_tun" || proto === "udp_rotate" || proto === "backhaul" || ((proto === "gre_fou" || proto === "ipip_fou") && activeCarrier !== "4in6");
+    const showSpoofRows = proto === "tcp_tun" || proto === "udp_rotate" || proto === "bpf_tun" || proto === "backhaul" || ((proto === "gre_fou" || proto === "ipip_fou") && activeCarrier !== "4in6");
     if (showSpoofRows) {
         let spoofLabel = t("tunnels.spec_spoof_none", {}, "None (Real Server IP)");
         if (isHalfSpoof) {
@@ -715,7 +736,7 @@ function renderTunnelCanvasNode(item, enteringTunnelKeys = null) {
     const dirChip = specModel.chips.find(c => c && (c.text === "⇄ Reverse" || c.text === "→ Direct"));
     if (dirChip && !metaParts.includes(dirChip.text)) metaParts.push(dirChip.text);
     if (tun.source === "discovered") metaParts.push("CLI");
-    const toneMap = { ipip_fou: "tone-emerald", gre_fou: "tone-cyan", esp_direct: "tone-indigo", tcp_tun: "tone-amber", udp_rotate: "tone-cyan", backhaul: "tone-emerald", xhttp_split: "tone-indigo" };
+    const toneMap = { ipip_fou: "tone-emerald", gre_fou: "tone-cyan", esp_direct: "tone-indigo", tcp_tun: "tone-amber", udp_rotate: "tone-cyan", bpf_tun: "tone-emerald", backhaul: "tone-emerald", xhttp_split: "tone-indigo" };
     const iconTone = isRegistered ? (toneMap[tun.protocol] || "tone-emerald") : "tone-muted";
 
     return `
@@ -844,6 +865,7 @@ function renderInspector(layout) {
                 <span class="node-cap-chip ${caps.ipip_fou?.supported ? "cap-ready" : "cap-pkg"}">IPIP-FOU</span>
                 <span class="node-cap-chip ${caps.gre_fou?.supported ? "cap-ready" : "cap-pkg"}">GRE-FOU</span>
                 <span class="node-cap-chip ${caps.esp_direct?.supported ? "cap-ready" : "cap-pkg"}">ESP</span>
+                <span class="node-cap-chip ${caps.bpf_tun?.supported ? "cap-ready" : "cap-pkg"}">BPF-TUN</span>
                 <span class="node-cap-chip cap-ready">TCP-TUN</span>
             </div>
             ${errMsg ? `<div class="node-err-banner">${escapeHtml(errMsg)}</div>` : ""}

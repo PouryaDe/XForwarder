@@ -324,7 +324,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.29.2</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.30.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2162,7 +2162,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.29.2</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.30.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3655,6 +3655,13 @@
                                 </div>
                                 <span data-i18n="tunnels.proto_udprotate_desc">Rotating-port UDP bypass for per-flow byte caps</span>
                             </button>
+                            <button type="button" class="wiz-proto-card" data-proto="bpf_tun">
+                                <div class="wiz-proto-top">
+                                    <strong>BPF-TUN</strong>
+                                    <span class="wiz-proto-tag">eBPF · 28–45B</span>
+                                </div>
+                                <span data-i18n="tunnels.proto_bpftun_desc">Zero-copy tc eBPF anti-DPI tunnel (ESP-Slim / QUIC / FakeTCP)</span>
+                            </button>
                             <button type="button" class="wiz-proto-card" data-proto="backhaul">
                                 <div class="wiz-proto-top">
                                     <strong>Backhaul</strong>
@@ -3683,6 +3690,24 @@
                             <option value="4in6" data-i18n="tunnels.carrier_4in6">4in6 (ip6gre/ipip6 over Public IPv6 · Bypass IPv4 DPI)</option>
                         </select>
                         <div class="wiz-carrier-hint" id="wizCarrierHint"></div>
+                    </div>
+
+                    <div id="wizBpftunGroup" style="display:none;">
+                        <div class="form-row-2">
+                            <div class="form-group">
+                                <label for="wizBpfCarrier" data-i18n="tunnels.wiz_bpf_carrier">eBPF Wire Carrier</label>
+                                <select id="wizBpfCarrier" class="form-control">
+                                    <option value="esp-slim" selected data-i18n="tunnels.bpf_carrier_esp">ESP-Slim (Proto 50 · 28B Overhead · Recommended)</option>
+                                    <option value="quic-udp" data-i18n="tunnels.bpf_carrier_quic">QUIC-UDP (Multi-Port RFC 9000 · 33B Overhead)</option>
+                                    <option value="fake-tcp" data-i18n="tunnels.bpf_carrier_tcp">FakeTCP (TLS 1.3 AppData · 45B Overhead)</option>
+                                </select>
+                            </div>
+                            <div class="form-group" id="wizBpfSniGroup" style="display:none;">
+                                <label for="wizBpfSni" data-i18n="tunnels.wiz_bpf_sni">FakeTCP TLS SNI</label>
+                                <input type="text" id="wizBpfSni" class="form-control font-mono ltr-mono" value="dl.google.com" placeholder="dl.google.com">
+                            </div>
+                        </div>
+                        <div class="wiz-carrier-hint" id="wizBpfCarrierHint"></div>
                     </div>
 
                     <div class="form-row-2" id="wizIpv6Group" style="display:none;">
@@ -4280,6 +4305,23 @@
                                 <option value="bip">BIP</option>
                             </select>
                         </div>
+                    </div>
+                    <div id="rebBpftunGroup" style="display:none;">
+                        <div class="form-row-2">
+                            <div class="form-group">
+                                <label for="rebBpfCarrier" data-i18n="tunnels.wiz_bpf_carrier">eBPF Wire Carrier</label>
+                                <select id="rebBpfCarrier" class="form-control">
+                                    <option value="esp-slim" data-i18n="tunnels.bpf_carrier_esp">ESP-Slim (Proto 50 · 28B Overhead · Recommended)</option>
+                                    <option value="quic-udp" data-i18n="tunnels.bpf_carrier_quic">QUIC-UDP (Multi-Port RFC 9000 · 33B Overhead)</option>
+                                    <option value="fake-tcp" data-i18n="tunnels.bpf_carrier_tcp">FakeTCP (TLS 1.3 AppData · 45B Overhead)</option>
+                                </select>
+                            </div>
+                            <div class="form-group" id="rebBpfSniGroup" style="display:none;">
+                                <label for="rebBpfSni" data-i18n="tunnels.wiz_bpf_sni">FakeTCP TLS SNI</label>
+                                <input type="text" id="rebBpfSni" class="form-control font-mono ltr-mono" value="dl.google.com" placeholder="dl.google.com">
+                            </div>
+                        </div>
+                        <div class="wiz-carrier-hint" id="rebBpfCarrierHint"></div>
                     </div>
                     <div id="rebXhttpSplitGroup" style="display:none;">
                         <div class="form-row-2">
