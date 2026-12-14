@@ -52,11 +52,16 @@ def _find_tc_bin() -> Optional[str]:
     return _find_system_bin("tc", ("/sbin", "/usr/sbin", "/bin", "/usr/bin"))
 
 
-def ensure_fq_qdisc(wan_iface: str, flow_limit: int = 1000) -> bool:
+def ensure_fq_qdisc(
+    wan_iface: str,
+    flow_limit: int = 1000,
+    limit: int = 20000,
+    buckets: int = 4096,
+) -> bool:
     """
-    Re-applies `tc qdisc replace dev <wan> root fq flow_limit <N>` on Linux startup
+    Re-applies `tc qdisc replace dev <wan> root fq limit <L> flow_limit <N> buckets <B>` on Linux
     when `fq` is the active default qdisc (e.g. with BBR) so high-PPS tunnel flows
-    avoid the kernel default 100p `flows_plimit` tail drops across reboots.
+    avoid the kernel default 100p `flows_plimit` tail drops and hash collisions across reboots.
     """
     if sys.platform == "win32":
         return False
@@ -64,6 +69,8 @@ def ensure_fq_qdisc(wan_iface: str, flow_limit: int = 1000) -> bool:
     if not clean_iface or not IFACE_NAME_REGEX.match(clean_iface):
         return False
     safe_limit = max(100, min(int(flow_limit or 1000), 100000))
+    safe_pkt_limit = max(1000, min(int(limit or 20000), 200000))
+    safe_buckets = max(256, min(int(buckets or 4096), 65536))
     try:
         if os.path.isfile("/proc/sys/net/core/default_qdisc"):
             with open("/proc/sys/net/core/default_qdisc", "r", encoding="utf-8") as f:
@@ -95,23 +102,22 @@ def ensure_fq_qdisc(wan_iface: str, flow_limit: int = 1000) -> bool:
             q_out = q_show.stdout or ""
             if "qdisc mq " in q_out and "qdisc fq " in q_out:
                 return True
-        res = subprocess.run(
+        candidates = (
+            [tc_bin, "qdisc", "replace", "dev", clean_iface, "root", "fq", "limit", str(safe_pkt_limit), "flow_limit", str(safe_limit), "buckets", str(safe_buckets)],
             [tc_bin, "qdisc", "replace", "dev", clean_iface, "root", "fq", "flow_limit", str(safe_limit)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=2.0,
-            check=False,
-        )
-        if res.returncode == 0:
-            return True
-        res_fb = subprocess.run(
             [tc_bin, "qdisc", "replace", "dev", clean_iface, "root", "fq"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=2.0,
-            check=False,
         )
-        return res_fb.returncode == 0
+        for cmd in candidates:
+            res = subprocess.run(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                check=False,
+            )
+            if res.returncode == 0:
+                return True
+        return False
     except Exception:
         return False
 

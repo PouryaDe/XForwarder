@@ -221,7 +221,7 @@ func (l *muxLane) writerLoop(onErr func(*muxLane)) {
 		if atomic.LoadUint32(&l.dead) != 0 || l.conn == nil {
 			return
 		}
-		_ = l.conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+		_ = l.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 		if err := writeAll(l.conn, frame); err != nil {
 			l.markDead()
 			if onErr != nil {
@@ -261,7 +261,6 @@ type MuxPool struct {
 	reverse      bool
 	backhaulAddr string
 	tlsCfg       *tls.Config
-	obfsKey      [32]byte
 	maxAgeBase   time.Duration
 	lanes        []*muxLane
 	nextIdx      uint64
@@ -306,19 +305,13 @@ func NewMuxPool(
 		effMaxAge = time.Duration(maxAgeSec) * time.Second
 	}
 
-	tlsCfg := &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		NextProtos:   []string{muxALPN},
-		ServerName:   serverName,
-		RootCAs:      caPool,
-		Certificates: []tls.Certificate{clientCert},
-	}
+	tlsCfg := buildBackhaulTLSConfig(backhaulAddr, serverName, caPool, clientCert)
+	tlsCfg.NextProtos = []string{muxALPN}
 
 	pctx, cancel := context.WithCancel(context.Background())
 	p := &MuxPool{
 		backhaulAddr: backhaulAddr,
 		tlsCfg:       tlsCfg,
-		obfsKey:      deriveObfsKey(caPEM),
 		maxAgeBase:   effMaxAge,
 		lanes:        make([]*muxLane, poolLanes),
 		nextStreamID: uint64(time.Now().Unix()&0xFFFFFFFF) << 32,
@@ -375,10 +368,9 @@ func (p *MuxPool) dialLane(ctx context.Context, idx int, ageOffset time.Duration
 	if tc, ok := rawConn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
-	tuneTCPSocket(rawConn, 64*1024)
+	setTCPUserTimeout(rawConn, 10000)
 
-	obfs := newClientObfsConn(rawConn, p.obfsKey)
-	tlsConn := tls.Client(obfs, p.tlsCfg.Clone())
+	tlsConn := tls.Client(rawConn, p.tlsCfg.Clone())
 	t0 := time.Now()
 	_ = tlsConn.SetDeadline(time.Now().Add(8 * time.Second))
 	if err := tlsConn.Handshake(); err != nil {
@@ -453,7 +445,6 @@ func (p *MuxPool) AddAcceptedLane(tlsConn net.Conn, rawConn net.Conn) {
 		if tc, ok := rawConn.(*net.TCPConn); ok {
 			_ = tc.SetNoDelay(true)
 		}
-		tuneTCPSocket(rawConn, 64*1024)
 	}
 	now := time.Now()
 	lane := &muxLane{
@@ -540,23 +531,14 @@ func (p *MuxPool) StartReverse(ctx context.Context) {
 						continue
 					}
 					lastRx := atomic.LoadInt64(&lane.lastRxNs)
-					if now.Sub(time.Unix(0, lastRx)) > 12*time.Second {
+					if now.Sub(time.Unix(0, lastRx)) > 15*time.Second {
 						lane.markDead()
 						continue
 					}
 					if lane.rawConn != nil {
-						rttMs, _, totRetrans, segsOut, backoff, rtoMs, ok := readTCPInfoStall(lane.rawConn)
+						rttMs, _, totRetrans, segsOut, backoff, _, ok := readTCPInfoStall(lane.rawConn)
 						if ok {
 							lane.mu.Lock()
-							prevRet := lane.lastRetrans
-							prevSeg := lane.lastSegsOut
-							var retransDelta, segsDelta uint32
-							if totRetrans >= prevRet {
-								retransDelta = totRetrans - prevRet
-							}
-							if segsOut >= prevSeg {
-								segsDelta = segsOut - prevSeg
-							}
 							lane.lastRetrans = totRetrans
 							lane.lastSegsOut = segsOut
 							if rttMs >= 0.5 {
@@ -566,15 +548,13 @@ func (p *MuxPool) StartReverse(ctx context.Context) {
 									lane.ewmaMs = 0.25*rttMs + 0.75*lane.ewmaMs
 								}
 							}
-							stalled := backoff >= 2 || rtoMs >= 2000.0 ||
-								(time.Since(lane.createdAt) >= 5*time.Second &&
-									((segsDelta >= 12 && retransDelta >= 2 && float64(retransDelta)/float64(segsDelta) >= 0.04) || retransDelta >= 10))
+							stalled := backoff >= 2
 							if stalled {
 								lane.throttled = true
 							}
 							lane.mu.Unlock()
 							if stalled {
-								time.AfterFunc(2*time.Second, lane.markDead)
+								lane.markDead()
 							}
 						}
 					}
@@ -594,7 +574,7 @@ func (p *MuxPool) readerLoop(lane *muxLane) {
 	}()
 	br := bufio.NewReaderSize(lane.conn, 64*1024)
 	for {
-		_ = lane.conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+		_ = lane.conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 		typ, sid, seq, payload, err := readMuxFrame(br)
 		if err != nil {
 			return
@@ -735,9 +715,16 @@ func (p *MuxPool) rotateLaneIdx(idx int, countRotation bool) {
 		atomic.AddUint64(p.rotations, 1)
 	}
 	if old != nil && old != fresh {
-		// Retire immediately so new frames shift to fresh, then wait for in-flight flush.
-		atomic.StoreUint32(&old.retiring, 1)
-		time.AfterFunc(8*time.Second, old.markDead)
+		old.mu.RLock()
+		isThrottled := old.throttled
+		old.mu.RUnlock()
+		if isThrottled {
+			old.markDead()
+		} else {
+			// Retire immediately so new frames shift to fresh, then wait for in-flight flush.
+			atomic.StoreUint32(&old.retiring, 1)
+			time.AfterFunc(8*time.Second, old.markDead)
+		}
 	}
 }
 
@@ -780,24 +767,15 @@ func (p *MuxPool) Start(ctx context.Context) {
 						go p.rotateLaneIdx(i, false)
 						continue
 					}
-					rttMs, _, totRetrans, segsOut, backoff, rtoMs, ok := readTCPInfoStall(lane.rawConn)
+					rttMs, _, totRetrans, segsOut, backoff, _, ok := readTCPInfoStall(lane.rawConn)
 					lastRx := atomic.LoadInt64(&lane.lastRxNs)
-					rxStale := time.Since(time.Unix(0, lastRx)) > 12*time.Second
+					rxStale := time.Since(time.Unix(0, lastRx)) > 15*time.Second
 					if !ok && !rxStale {
 						continue
 					}
 					lane.mu.Lock()
 					shouldRotate := rxStale
 					if ok {
-						prevRet := lane.lastRetrans
-						prevSeg := lane.lastSegsOut
-						var retransDelta, segsDelta uint32
-						if totRetrans >= prevRet {
-							retransDelta = totRetrans - prevRet
-						}
-						if segsOut >= prevSeg {
-							segsDelta = segsOut - prevSeg
-						}
 						lane.lastRetrans = totRetrans
 						lane.lastSegsOut = segsOut
 						if rttMs >= 0.5 {
@@ -808,9 +786,7 @@ func (p *MuxPool) Start(ctx context.Context) {
 							}
 						}
 						age := time.Since(lane.createdAt)
-						if backoff >= 2 || rtoMs >= 2000.0 ||
-							(age >= 5*time.Second &&
-								((segsDelta >= 12 && retransDelta >= 2 && float64(retransDelta)/float64(segsDelta) >= 0.04) || retransDelta >= 10)) {
+						if backoff >= 2 {
 							lane.throttled = true
 							shouldRotate = true
 						}
@@ -914,7 +890,7 @@ func (p *MuxPool) selectPair() (*muxLane, *muxLane) {
 		if !thr && (bestEwma <= 0 || ewma <= 0 || ewma <= bestEwma*1.35+15.0) {
 			if first == nil {
 				first = l
-			} else if second == nil {
+			} else {
 				second = l
 				break
 			}
@@ -951,6 +927,48 @@ func (p *MuxPool) selectPair() (*muxLane, *muxLane) {
 		}
 	}
 	return first, second
+}
+
+func (p *MuxPool) selectSingleHealthyLane() *muxLane {
+	l1, _ := p.selectPair()
+	if l1 == nil && !p.reverse {
+		p.rotateLaneIdx(0, false)
+		l1, _ = p.selectPair()
+	}
+	return l1
+}
+
+func (p *MuxPool) sendFrameOnPinnedLane(ctx context.Context, pinned **muxLane, frame []byte) error {
+	for attempt := 0; attempt < 2; attempt++ {
+		l := *pinned
+		if l == nil || atomic.LoadUint32(&l.dead) != 0 || atomic.LoadUint32(&l.retiring) != 0 {
+			l = p.selectSingleHealthyLane()
+			*pinned = l
+		}
+		if l == nil {
+			return errors.New("no active mux backhaul lanes")
+		}
+		timer := time.NewTimer(3 * time.Second)
+		select {
+		case l.priCh <- frame:
+			timer.Stop()
+			return nil
+		case <-l.stopCh:
+			timer.Stop()
+			*pinned = nil
+			continue
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-p.ctx.Done():
+			timer.Stop()
+			return errors.New("mux pool closed")
+		case <-timer.C:
+			*pinned = nil
+			return errors.New("mux lane enqueue timeout")
+		}
+	}
+	return errors.New("mux lane closed during send")
 }
 
 func (p *MuxPool) sendStreamFrame(ctx context.Context, frame []byte, allowDup bool) error {
@@ -1075,7 +1093,7 @@ func (p *MuxPool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					atomic.StoreInt64(&us.lastActive, time.Now().UnixNano())
 					chunk := make([]byte, n)
 					copy(chunk, buf[:n])
-					if err := p.sendStreamFrame(r.Context(), encodeMuxFrame(muxData, sid, seq, chunk), true); err != nil {
+					if err := p.sendStreamFrame(r.Context(), encodeMuxFrame(muxData, sid, seq, chunk), false); err != nil {
 						return
 					}
 					seq++
@@ -1239,7 +1257,14 @@ func (p *MuxPool) ServeTCP(ctx context.Context, clientConn net.Conn) {
 		_ = clientConn.Close()
 	}()
 
-	if err := p.sendStreamFrame(ctx, encodeMuxFrame(muxTCPOpen, sid, 0, nil), true); err != nil {
+	pinned := p.selectSingleHealthyLane()
+	if pinned == nil {
+		if p.stats != nil {
+			atomic.AddUint64(&p.stats.UpstreamErrors, 1)
+		}
+		return
+	}
+	if err := p.sendFrameOnPinnedLane(ctx, &pinned, encodeMuxFrame(muxTCPOpen, sid, 0, nil)); err != nil {
 		if p.stats != nil {
 			atomic.AddUint64(&p.stats.UpstreamErrors, 1)
 		}
@@ -1268,14 +1293,14 @@ func (p *MuxPool) ServeTCP(ctx context.Context, clientConn net.Conn) {
 				atomic.StoreInt64(&us.lastActive, time.Now().UnixNano())
 				chunk := make([]byte, n)
 				copy(chunk, buf[:n])
-				if err := p.sendStreamFrame(ctx, encodeMuxFrame(muxData, sid, seq, chunk), true); err != nil {
+				if err := p.sendFrameOnPinnedLane(ctx, &pinned, encodeMuxFrame(muxData, sid, seq, chunk)); err != nil {
 					return
 				}
 				seq++
 			}
 			if rerr != nil {
 				if rerr == io.EOF {
-					_ = p.sendStreamFrame(p.ctx, encodeMuxFrame(muxHalfClose, sid, seq, nil), true)
+					_ = p.sendFrameOnPinnedLane(p.ctx, &pinned, encodeMuxFrame(muxHalfClose, sid, seq, nil))
 				} else {
 					us.mu.Lock()
 					if !us.remoteClosed {
@@ -1285,7 +1310,7 @@ func (p *MuxPool) ServeTCP(ctx context.Context, clientConn net.Conn) {
 					}
 					us.mu.Unlock()
 					if ctx.Err() == nil {
-						_ = p.sendStreamFrame(p.ctx, encodeMuxFrame(muxClose, sid, 0, nil), false)
+						_ = p.sendFrameOnPinnedLane(p.ctx, &pinned, encodeMuxFrame(muxClose, sid, 0, nil))
 					}
 				}
 				return
@@ -1394,7 +1419,7 @@ func (ep *exitPeerConn) writerLoop(onErr func(*exitPeerConn)) {
 		if atomic.LoadUint32(&ep.dead) != 0 {
 			return
 		}
-		_ = ep.conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+		_ = ep.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 		if err := writeAll(ep.conn, frame); err != nil {
 			ep.close()
 			if onErr != nil {
@@ -1894,7 +1919,7 @@ func (s *ExitMuxServer) sendToPeers(frame []byte, allowDup bool) error {
 		if p != nil && atomic.LoadUint32(&p.dead) == 0 && atomic.LoadUint32(&p.retiring) == 0 {
 			if p1 == nil {
 				p1 = p
-			} else if p2 == nil {
+			} else {
 				p2 = p
 				break
 			}
@@ -1972,7 +1997,7 @@ func (s *ExitMuxServer) ServeConn(conn net.Conn) {
 
 	br := bufio.NewReaderSize(conn, 64*1024)
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(18 * time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(22 * time.Second))
 		typ, sid, seq, payload, err := readMuxFrame(br)
 		if err != nil {
 			return
@@ -2253,15 +2278,9 @@ func (s *ExitMuxServer) StartReverseDialer(
 	if maxAgeSec > 0 {
 		effMaxAge = time.Duration(maxAgeSec) * time.Second
 	}
-	obfsKey := deriveObfsKey(caPEM)
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 25 * time.Second}
-	tlsCfg := &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		NextProtos:   []string{muxALPN},
-		ServerName:   serverName,
-		RootCAs:      caPool,
-		Certificates: []tls.Certificate{clientCert},
-	}
+	tlsCfg := buildBackhaulTLSConfig(backhaulAddr, serverName, caPool, clientCert)
+	tlsCfg.NextProtos = []string{muxALPN}
 
 	var mu sync.Mutex
 	slots := make([]*reverseExitSlot, poolLanes)
@@ -2292,10 +2311,9 @@ func (s *ExitMuxServer) StartReverseDialer(
 		if tc, ok := rawConn.(*net.TCPConn); ok {
 			_ = tc.SetNoDelay(true)
 		}
-		tuneTCPSocket(rawConn, 64*1024)
+		setTCPUserTimeout(rawConn, 10000)
 
-		obfs := newClientObfsConn(rawConn, obfsKey)
-		tlsConn := tls.Client(obfs, tlsCfg.Clone())
+		tlsConn := tls.Client(rawConn, tlsCfg.Clone())
 		_ = tlsConn.SetDeadline(time.Now().Add(8 * time.Second))
 		if err := tlsConn.Handshake(); err != nil {
 			_ = tlsConn.Close()
@@ -2413,24 +2431,13 @@ func (s *ExitMuxServer) StartReverseDialer(
 						go rotateSlot(i, nil, false)
 						continue
 					}
-					_, _, totRetrans, segsOut, backoff, rtoMs, ok := readTCPInfoStall(sl.rawConn)
+					_, _, totRetrans, segsOut, backoff, _, ok := readTCPInfoStall(sl.rawConn)
 					shouldRotate := false
 					age := time.Since(sl.createdAt)
 					if ok {
-						prevRet := sl.lastRetrans
-						prevSeg := sl.lastSegsOut
-						var retransDelta, segsDelta uint32
-						if totRetrans >= prevRet {
-							retransDelta = totRetrans - prevRet
-						}
-						if segsOut >= prevSeg {
-							segsDelta = segsOut - prevSeg
-						}
 						sl.lastRetrans = totRetrans
 						sl.lastSegsOut = segsOut
-						if backoff >= 2 || rtoMs >= 2000.0 ||
-							(age >= 5*time.Second &&
-								((segsDelta >= 12 && retransDelta >= 2 && float64(retransDelta)/float64(segsDelta) >= 0.04) || retransDelta >= 10)) {
+						if backoff >= 2 {
 							shouldRotate = true
 						}
 					}

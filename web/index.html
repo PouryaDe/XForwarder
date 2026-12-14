@@ -324,7 +324,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.29.1</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.29.2</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2162,7 +2162,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.29.1</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.29.2</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -4094,6 +4094,24 @@
                         <input type="text" id="xhttpLinkRemark" class="form-control" value="XForwarder-XHTTP" maxlength="64">
                     </div>
                     <button type="button" class="btn btn-primary btn-sm" id="btnGenXhttpLink" data-i18n="tunnels.xhttp_link_gen">Generate Link</button>
+                </div>
+                <div id="xhttpLinkRealityFields" class="form-row-2" style="display:none;margin-top:8px;">
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label for="xhttpLinkRealityPbk" data-i18n="tunnels.xhttp_link_pbk">REALITY Public Key (pbk)</label>
+                        <input type="text" id="xhttpLinkRealityPbk" class="form-control font-mono ltr-mono" placeholder="X25519 Public Key">
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label for="xhttpLinkRealitySid" data-i18n="tunnels.xhttp_link_sid">REALITY Short ID (sid, optional)</label>
+                        <input type="text" id="xhttpLinkRealitySid" class="form-control font-mono ltr-mono" placeholder="e.g. 6f">
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label for="xhttpLinkRealitySni" data-i18n="tunnels.xhttp_link_sni">REALITY SNI</label>
+                        <input type="text" id="xhttpLinkRealitySni" class="form-control font-mono ltr-mono" value="www.speedtest.net" placeholder="www.speedtest.net">
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label for="xhttpLinkDownloadPortOverride" data-i18n="tunnels.xhttp_link_dl_port">Kharej Download Port (0 = Single-Path)</label>
+                        <input type="number" id="xhttpLinkDownloadPortOverride" class="form-control font-mono ltr-mono" min="0" max="65535" placeholder="0 or Xray port e.g. 41581">
+                    </div>
                 </div>
                 <div id="xhttpLinkErr" class="login-error" style="display:none;margin-top:8px;"></div>
                 <div id="xhttpLinkOutput" style="display:none;margin-top:10px;">

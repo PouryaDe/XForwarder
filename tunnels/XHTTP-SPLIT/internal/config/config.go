@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -50,8 +51,14 @@ func (c *Config) Defaults() {
 		c.LinkServerName = "xhttp-exit.internal"
 	}
 	if c.PoolLanes <= 0 {
-		// Default to 8 whitened H2 lanes to spread uploads and isolate ECMP/DPI packet loss.
-		c.PoolLanes = 8
+		lanes := runtime.NumCPU() * 2
+		if lanes < 4 {
+			lanes = 4
+		}
+		if lanes > 16 {
+			lanes = 16
+		}
+		c.PoolLanes = lanes
 	}
 	if c.StatusListen == "" {
 		c.StatusListen = "127.0.0.1:19181"

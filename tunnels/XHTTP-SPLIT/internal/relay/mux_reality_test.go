@@ -128,22 +128,7 @@ func TestRealityRawTCPPassthrough(t *testing.T) {
 	}()
 	waitTCPReady(t, uploadListenAddr, 5*time.Second)
 
-	// Wait until all 4 mTLS lanes are prewarmed before blasting streams.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		resp, err := http.Get("http://" + uploadStatusAddr + "/status")
-		if err == nil {
-			var snap StatusSnapshot
-			_ = json.NewDecoder(resp.Body).Decode(&snap)
-			_ = resp.Body.Close()
-			if snap.BackhaulPrewarms >= 2 {
-				break
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	// Verify both upload-mux path and direct download TCP proxy path with concurrent multi-chunk payloads.
+	// Verify both on-demand mTLS upload path and direct download TCP proxy path with concurrent multi-chunk payloads.
 	var wg sync.WaitGroup
 	errCh := make(chan error, 12)
 	for _, target := range []string{uploadListenAddr, dlAddr} {

@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -12,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -60,43 +62,120 @@ func (t *transportConnTracker) closeAll() {
 }
 
 type laneEntry struct {
-	mu          sync.RWMutex
-	transport   *http.Transport
-	conns       *transportConnTracker
-	conn        net.Conn
-	createdAt   time.Time
-	maxAge      time.Duration
-	rotating    uint32
-	ewmaMs      float64
-	failCount   int
-	slowStreak  int
-	lossStreak  int
-	throttled   bool
-	lastRetrans uint32
-	lastSegsOut uint32
-	lastProbe   time.Time
+	mu        sync.RWMutex
+	transport *http.Transport
+	conns     *transportConnTracker
+	conn      net.Conn
+	createdAt time.Time
+	maxAge    time.Duration
+	rotating  uint32
+	ewmaMs    float64
+	failCount int
+	active    int64
+	lastProbe time.Time
 }
 
-// BackhaulPool manages multiple mTLS HTTP/2 transport lanes with pre-warming and max-age rotation.
+// BackhaulPool manages multiple mTLS HTTP/2 transport lanes with pack-first reuse and max-age rotation.
 type BackhaulPool struct {
 	backhaulAddr string
 	tlsCfg       *tls.Config
-	obfsKey      [32]byte
 	maxAgeBase   time.Duration
 	prewarm      bool
 	lanes        []*laneEntry
-	nextIdx      uint64
+	nextLane     uint64
 	prewarms     *uint64
 	rotations    *uint64
 	dialer       *net.Dialer
 	rngMu        sync.Mutex
 	rng          *rand.Rand
+	ctxMu        sync.RWMutex
+	ctx          context.Context
 	onPeerStats  func(active int64, upBytes, dlBytes uint64, ok bool)
 }
 
 // SetPeerStatsCallback registers a handler updated periodically from the exit mTLS /_xfwd_stats endpoint.
 func (p *BackhaulPool) SetPeerStatsCallback(cb func(active int64, upBytes, dlBytes uint64, ok bool)) {
 	p.onPeerStats = cb
+}
+
+func (p *BackhaulPool) poolCtx() context.Context {
+	p.ctxMu.RLock()
+	ctx := p.ctx
+	p.ctxMu.RUnlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func buildBackhaulTLSConfig(backhaulAddr, serverName string, caPool *x509.CertPool, clientCert tls.Certificate) *tls.Config {
+	host, _, _ := net.SplitHostPort(backhaulAddr)
+	host = strings.TrimSpace(host)
+	sn := strings.TrimSpace(serverName)
+
+	isRealDNS := func(s string) bool {
+		if s == "" || net.ParseIP(s) != nil {
+			return false
+		}
+		return !strings.HasSuffix(strings.ToLower(s), ".internal")
+	}
+
+	if isRealDNS(sn) {
+		return &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			NextProtos:   []string{"h2"},
+			ServerName:   sn,
+			RootCAs:      caPool,
+			Certificates: []tls.Certificate{clientCert},
+		}
+	}
+
+	// Keep wire SNI empty when using an internal mTLS identity (or empty serverName)
+	// so public domain SNIs are never leaked in plaintext ClientHello over backhaul.
+	wireSNI := ""
+	if sn == "" && isRealDNS(host) {
+		wireSNI = host
+	}
+
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		NextProtos:         []string{"h2"},
+		ServerName:         wireSNI,
+		Certificates:       []tls.Certificate{clientCert},
+		InsecureSkipVerify: true,
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return errors.New("exit node presented no TLS certificate")
+			}
+			intermediates := x509.NewCertPool()
+			for _, cert := range cs.PeerCertificates[1:] {
+				intermediates.AddCert(cert)
+			}
+			opts := x509.VerifyOptions{
+				Roots:         caPool,
+				Intermediates: intermediates,
+				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			}
+			if host != "" {
+				opts.DNSName = host
+				if _, err := cs.PeerCertificates[0].Verify(opts); err == nil {
+					return nil
+				}
+			}
+			if sn != "" && sn != host {
+				opts.DNSName = sn
+				if _, err := cs.PeerCertificates[0].Verify(opts); err == nil {
+					return nil
+				}
+			}
+			if host == "" && sn == "" {
+				if _, err := cs.PeerCertificates[0].Verify(opts); err == nil {
+					return nil
+				}
+			}
+			return fmt.Errorf("exit mTLS certificate verification failed for host=%q sni=%q", host, sn)
+		},
+	}
 }
 
 // NewBackhaulPool builds a pool of independent mTLS HTTP/2 lanes targeting backhaulAddr.
@@ -119,18 +198,11 @@ func NewBackhaulPool(
 		return nil, fmt.Errorf("load upload mTLS keypair: %w", err)
 	}
 
-	tlsCfg := &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		NextProtos:   []string{"h2", "http/1.1"},
-		ServerName:   serverName,
-		RootCAs:      caPool,
-		Certificates: []tls.Certificate{clientCert},
-	}
+	tlsCfg := buildBackhaulTLSConfig(backhaulAddr, serverName, caPool, clientCert)
 
 	p := &BackhaulPool{
 		backhaulAddr: backhaulAddr,
 		tlsCfg:       tlsCfg,
-		obfsKey:      deriveObfsKey(caPEM),
 		maxAgeBase:   time.Duration(maxAgeSec) * time.Second,
 		prewarm:      prewarm,
 		lanes:        make([]*laneEntry, poolLanes),
@@ -141,6 +213,7 @@ func NewBackhaulPool(
 			KeepAlive: 30 * time.Second,
 		},
 		rng: rand.New(rand.NewSource(time.Now().UnixNano())),
+		ctx: context.Background(),
 	}
 
 	now := time.Now()
@@ -163,15 +236,15 @@ func (p *BackhaulPool) jitteredMaxAge() time.Duration {
 	if p.maxAgeBase <= 0 {
 		return 0
 	}
-	// Apply +/-15% jitter so lanes rotate smoothly instead of all at once.
-	jitterSpan := int64(p.maxAgeBase) * 30 / 100
-	if jitterSpan <= 0 {
+	// Uniformly jitter in [0.75 * maxAgeBase, 1.0 * maxAgeBase] (e.g. 120s -> 90s..120s).
+	span := int64(p.maxAgeBase) / 4
+	if span <= 0 {
 		return p.maxAgeBase
 	}
 	p.rngMu.Lock()
-	offset := p.rng.Int63n(jitterSpan) - jitterSpan/2
+	offset := p.rng.Int63n(span + 1)
 	p.rngMu.Unlock()
-	return p.maxAgeBase + time.Duration(offset)
+	return time.Duration(int64(p.maxAgeBase)*3/4 + offset)
 }
 
 func (p *BackhaulPool) newTransport(entry *laneEntry) (*http.Transport, *transportConnTracker) {
@@ -184,20 +257,16 @@ func (p *BackhaulPool) newTransport(entry *laneEntry) (*http.Transport, *transpo
 		if tc, ok := rawConn.(*net.TCPConn); ok {
 			_ = tc.SetNoDelay(true)
 		}
-		tuneTCPSocket(rawConn, 64*1024)
+		setTCPUserTimeout(rawConn, 5000)
 		tracker.add(rawConn)
 		if entry != nil {
 			entry.mu.Lock()
 			if entry.conns == tracker {
 				entry.conn = rawConn
-				entry.lastRetrans = 0
-				entry.lastSegsOut = 0
-				entry.lossStreak = 0
-				entry.throttled = false
 			}
 			entry.mu.Unlock()
 		}
-		return newClientObfsConn(rawConn, p.obfsKey), nil
+		return rawConn, nil
 	}
 	tr := &http.Transport{
 		DialContext:           dialFn,
@@ -205,9 +274,10 @@ func (p *BackhaulPool) newTransport(entry *laneEntry) (*http.Transport, *transpo
 		ForceAttemptHTTP2:     true,
 		DisableCompression:    true,
 		MaxIdleConns:          4,
-		MaxIdleConnsPerHost:   1,
-		IdleConnTimeout:       120 * time.Second,
+		MaxIdleConnsPerHost:   2,
+		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 6 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 		ReadBufferSize:        64 * 1024,
 		WriteBufferSize:       64 * 1024,
@@ -296,7 +366,6 @@ func (p *BackhaulPool) rotateLane(ctx context.Context, entry *laneEntry) {
 
 	entry.mu.Lock()
 	old := entry.transport
-	oldTracker := entry.conns
 	entry.transport = fresh
 	entry.conns = freshTracker
 	entry.conn = freshTracker.latestConn()
@@ -304,11 +373,6 @@ func (p *BackhaulPool) rotateLane(ctx context.Context, entry *laneEntry) {
 	entry.maxAge = p.jitteredMaxAge()
 	entry.ewmaMs = freshEwma
 	entry.failCount = 0
-	entry.slowStreak = 0
-	entry.lossStreak = 0
-	entry.throttled = false
-	entry.lastRetrans = 0
-	entry.lastSegsOut = 0
 	entry.lastProbe = time.Now()
 	entry.mu.Unlock()
 
@@ -316,32 +380,11 @@ func (p *BackhaulPool) rotateLane(ctx context.Context, entry *laneEntry) {
 		atomic.AddUint64(p.rotations, 1)
 	}
 	if old != nil {
-		// Make-before-break: close idle connections in stages, then force-close remaining after 120s.
+		// True make-before-break: close only idle connections so active streams finish naturally.
 		time.AfterFunc(15*time.Second, old.CloseIdleConnections)
 		time.AfterFunc(60*time.Second, old.CloseIdleConnections)
-		time.AfterFunc(120*time.Second, func() {
-			old.CloseIdleConnections()
-			if oldTracker != nil {
-				oldTracker.closeAll()
-			}
-		})
-	} else if oldTracker != nil {
-		time.AfterFunc(120*time.Second, oldTracker.closeAll)
+		time.AfterFunc(300*time.Second, old.CloseIdleConnections)
 	}
-}
-
-func (p *BackhaulPool) bestHealthyEwma() float64 {
-	best := 0.0
-	for _, lane := range p.lanes {
-		lane.mu.RLock()
-		fails := lane.failCount
-		ewma := lane.ewmaMs
-		lane.mu.RUnlock()
-		if fails == 0 && ewma > 0 && (best == 0 || ewma < best) {
-			best = ewma
-		}
-	}
-	return best
 }
 
 func (p *BackhaulPool) pollPeerStats(ctx context.Context) {
@@ -376,8 +419,12 @@ func (p *BackhaulPool) pollPeerStats(ctx context.Context) {
 	p.onPeerStats(snap.ActiveStreams, snap.UploadBytes, snap.DownloadBytes, true)
 }
 
-// StartWarmers warms lanes sequentially (if prewarm enabled) and runs staggered 30s health maintenance.
+// StartWarmers warms lanes sequentially (if prewarm enabled) and runs 30s health/max-age maintenance.
 func (p *BackhaulPool) StartWarmers(ctx context.Context) {
+	p.ctxMu.Lock()
+	p.ctx = ctx
+	p.ctxMu.Unlock()
+
 	if p.prewarm {
 		go func() {
 			for i, lane := range p.lanes {
@@ -401,9 +448,9 @@ func (p *BackhaulPool) StartWarmers(ctx context.Context) {
 	}
 
 	if p.onPeerStats != nil {
-		// Sync Kharej direct download_bytes every 10s over the already-open warm H2 lane.
+		// Sync Kharej direct download_bytes every 45s so idle lanes can expire at 30s.
 		go func() {
-			stTicker := time.NewTicker(10 * time.Second)
+			stTicker := time.NewTicker(45 * time.Second)
 			defer stTicker.Stop()
 			for {
 				select {
@@ -416,67 +463,37 @@ func (p *BackhaulPool) StartWarmers(ctx context.Context) {
 		}()
 	}
 
-	// 5s kernel TCP_INFO watchdog: rotates lanes showing DPI-induced egress packet loss.
+	// 2s blackhole watchdog: closes & rotates sockets stalled on any retransmission RTO (backoff >= 1).
 	go func() {
-		tcpiTicker := time.NewTicker(5 * time.Second)
-		defer tcpiTicker.Stop()
+		bhTicker := time.NewTicker(2 * time.Second)
+		defer bhTicker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-tcpiTicker.C:
+			case <-bhTicker.C:
 				for _, lane := range p.lanes {
+					if ctx.Err() != nil {
+						return
+					}
 					lane.mu.RLock()
 					c := lane.conn
-					prevRetrans := lane.lastRetrans
-					prevSegs := lane.lastSegsOut
-					alreadyThrottled := lane.throttled
 					lane.mu.RUnlock()
-
-					if c == nil || alreadyThrottled {
+					if c == nil {
 						continue
 					}
-					rttMs, _, totRetrans, segsOut, ok := readTCPInfo(c)
-					if !ok {
-						continue
-					}
-					lane.mu.Lock()
-					if lane.conn == c {
-						var retransDelta, segsDelta uint32
-						if totRetrans >= prevRetrans {
-							retransDelta = totRetrans - prevRetrans
-						}
-						if segsOut >= prevSegs {
-							segsDelta = segsOut - prevSegs
-						}
-						lane.lastRetrans = totRetrans
-						lane.lastSegsOut = segsOut
-						if rttMs >= 0.5 {
-							if lane.ewmaMs <= 0 {
-								lane.ewmaMs = rttMs
-							} else {
-								lane.ewmaMs = 0.25*rttMs + 0.75*lane.ewmaMs
-							}
-						}
-						throttledNow := false
-						if time.Since(lane.createdAt) < 6*time.Second {
-							lane.lossStreak = 0
-						} else {
-							highLoss := (segsDelta >= 15 && retransDelta >= 3 && float64(retransDelta)/float64(segsDelta) >= 0.05) || retransDelta >= 12
-							if highLoss {
-								lane.lossStreak++
-								lane.throttled = true
-								throttledNow = true
-							} else {
-								lane.lossStreak = 0
-							}
+					if _, _, _, _, backoff, _, ok := readTCPInfoStall(c); ok && backoff >= 1 {
+						var oldConn net.Conn
+						lane.mu.Lock()
+						if lane.conn == c {
+							lane.failCount = 3
+							oldConn = c
 						}
 						lane.mu.Unlock()
-						if throttledNow {
-							go p.rotateLane(ctx, lane)
+						if oldConn != nil {
+							_ = oldConn.Close()
 						}
-					} else {
-						lane.mu.Unlock()
+						go p.rotateLane(ctx, lane)
 					}
 				}
 			}
@@ -484,7 +501,7 @@ func (p *BackhaulPool) StartWarmers(ctx context.Context) {
 	}()
 
 	go func() {
-		ticker := time.NewTicker(45 * time.Second)
+		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
@@ -492,29 +509,21 @@ func (p *BackhaulPool) StartWarmers(ctx context.Context) {
 				return
 			case <-ticker.C:
 				now := time.Now()
-				bestEwma := p.bestHealthyEwma()
 				for i, lane := range p.lanes {
 					if ctx.Err() != nil {
 						return
 					}
-					lane.mu.Lock()
+					lane.mu.RLock()
 					age := now.Sub(lane.createdAt)
 					maxAge := lane.maxAge
 					fails := lane.failCount
-					ewma := lane.ewmaMs
 					tr := lane.transport
 					lastProbe := lane.lastProbe
-					if bestEwma > 0 && ewma > bestEwma*1.35+15.0 {
-						lane.slowStreak++
-					} else {
-						lane.slowStreak = 0
-					}
-					slowHits := lane.slowStreak
-					lane.mu.Unlock()
+					lane.mu.RUnlock()
 
-					if fails >= 2 || slowHits >= 2 || (maxAge > 0 && age >= maxAge) {
+					if fails >= 3 || (maxAge > 0 && age >= maxAge) {
 						go p.rotateLane(ctx, lane)
-					} else if p.prewarm && time.Since(lastProbe) >= 40*time.Second {
+					} else if p.prewarm && time.Since(lastProbe) >= 45*time.Second {
 						p.warmTransport(ctx, lane, tr)
 					}
 
@@ -531,63 +540,90 @@ func (p *BackhaulPool) StartWarmers(ctx context.Context) {
 	}()
 }
 
-// selectLane distributes streams across all healthy, unthrottled lanes to avoid single-TCP HoL blocking.
+const backhaulMaxActivePerLane = 32
+
+// selectLane packs requests onto the primary healthy HTTP/2 lane and spills to additional lanes only under load or failure.
 func (p *BackhaulPool) selectLane() *laneEntry {
+	return p.selectLaneExcluding(nil)
+}
+
+func (p *BackhaulPool) selectLaneExcluding(exclude *laneEntry) *laneEntry {
 	n := len(p.lanes)
 	if n == 1 {
 		return p.lanes[0]
 	}
-	startIdx := int(atomic.AddUint64(&p.nextIdx, 1) % uint64(n))
-	bestEwma := p.bestHealthyEwma()
 
-	// Tier 1: round-robin among healthy, unthrottled lanes within 1.6x of best RTT.
-	for off := 0; off < n; off++ {
-		lane := p.lanes[(startIdx+off)%n]
+	start := int(atomic.AddUint64(&p.nextLane, 1)-1) % n
+
+	// Pass 1: round-robin / least-active across all healthy lanes (fails == 0) so
+	// concurrent requests spread across distinct TCP/H2 connections like CP-Tunnel.
+	var bestHealthy *laneEntry
+	bestHealthyActive := int64(1 << 62)
+	for offset := 0; offset < n; offset++ {
+		lane := p.lanes[(start+offset)%n]
+		if lane == exclude {
+			continue
+		}
 		lane.mu.RLock()
 		fails := lane.failCount
-		throttled := lane.throttled
-		ewma := lane.ewmaMs
 		lane.mu.RUnlock()
-		withinCeiling := bestEwma <= 0 || ewma <= 0 || ewma <= bestEwma*1.6
-		if fails == 0 && !throttled && withinCeiling {
-			return lane
+		if fails == 0 {
+			act := atomic.LoadInt64(&lane.active)
+			if act < bestHealthyActive {
+				bestHealthy = lane
+				bestHealthyActive = act
+			}
 		}
 	}
+	if bestHealthy != nil {
+		return bestHealthy
+	}
 
-	// Tier 2: fallback to lowest failCount (unthrottled preferred) then lowest EWMA.
+	// Pass 2: fallback to lowest failCount (breaking ties by lowest active starting from start).
 	var best *laneEntry
 	bestFails := int(1 << 30)
-	bestScore := 1e12
-	for off := 0; off < n; off++ {
-		lane := p.lanes[(startIdx+off)%n]
+	bestAct := int64(1 << 62)
+	for offset := 0; offset < n; offset++ {
+		lane := p.lanes[(start+offset)%n]
+		if lane == exclude {
+			continue
+		}
 		lane.mu.RLock()
 		fails := lane.failCount
-		throttled := lane.throttled
-		ewma := lane.ewmaMs
 		lane.mu.RUnlock()
-		penalty := 0
-		if throttled {
-			penalty = 100
-		}
-		effFails := fails + penalty
-		score := ewma
-		if score <= 0 {
-			score = 999999.0 + float64(off)
-		}
-		if effFails < bestFails || (effFails == bestFails && score < bestScore) {
+		act := atomic.LoadInt64(&lane.active)
+		if fails < bestFails || (fails == bestFails && act < bestAct) {
 			best = lane
-			bestFails = effFails
-			bestScore = score
+			bestFails = fails
+			bestAct = act
 		}
 	}
 	if best == nil {
-		return p.lanes[startIdx]
+		return p.lanes[0]
 	}
 	return best
 }
 
-// RoundTrip dispatches a request across the healthiest low-RTT lane, triggering rotation if aged.
+// RoundTrip dispatches a request across a packed healthy HTTP/2 lane, retrying bounded requests once on a fresh lane on failure.
 func (p *BackhaulPool) RoundTrip(req *http.Request) (*http.Response, error) {
+	canRetry := false
+	var bodyBytes []byte
+	if req.Body == nil || req.ContentLength == 0 {
+		canRetry = true
+	} else if req.ContentLength > 0 && req.ContentLength <= 256*1024 {
+		b, rerr := io.ReadAll(io.LimitReader(req.Body, 256*1024+1))
+		_ = req.Body.Close()
+		if rerr != nil {
+			return nil, rerr
+		}
+		bodyBytes = b
+		canRetry = int64(len(bodyBytes)) == req.ContentLength
+		req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		req.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(bodyBytes)), nil
+		}
+	}
+
 	entry := p.selectLane()
 
 	entry.mu.RLock()
@@ -596,15 +632,70 @@ func (p *BackhaulPool) RoundTrip(req *http.Request) (*http.Response, error) {
 	entry.mu.RUnlock()
 
 	if aged {
-		go p.rotateLane(context.Background(), entry)
+		go p.rotateLane(p.poolCtx(), entry)
 	}
+	start := time.Now()
+	atomic.AddInt64(&entry.active, 1)
 	resp, err := tr.RoundTrip(req)
-	if err != nil && req.Context().Err() == nil {
+	atomic.AddInt64(&entry.active, -1)
+	if err == nil {
+		entry.mu.Lock()
+		if entry.transport == tr && entry.failCount != 0 {
+			entry.failCount = 0
+		}
+		entry.mu.Unlock()
+		return resp, nil
+	}
+	if req.Context().Err() == nil {
 		entry.mu.Lock()
 		if entry.transport == tr {
 			entry.failCount++
 		}
 		entry.mu.Unlock()
+		if canRetry {
+			retryEntry := p.selectLaneExcluding(entry)
+			if retryEntry == entry {
+				p.rotateLane(p.poolCtx(), entry)
+			} else {
+				go p.rotateLane(p.poolCtx(), entry)
+			}
+			retryEntry.mu.RLock()
+			retryTr := retryEntry.transport
+			retryEntry.mu.RUnlock()
+
+			retryReq := req.Clone(req.Context())
+			retryReq.ContentLength = req.ContentLength
+			if len(bodyBytes) > 0 {
+				retryReq.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+				retryReq.GetBody = func() (io.ReadCloser, error) {
+					return io.NopCloser(bytes.NewReader(bodyBytes)), nil
+				}
+			} else if req.Body != nil {
+				retryReq.Body = http.NoBody
+			}
+			atomic.AddInt64(&retryEntry.active, 1)
+			resp2, err2 := retryTr.RoundTrip(retryReq)
+			atomic.AddInt64(&retryEntry.active, -1)
+			if err2 == nil {
+				retryEntry.mu.Lock()
+				if retryEntry.transport == retryTr && retryEntry.failCount != 0 {
+					retryEntry.failCount = 0
+				}
+				retryEntry.mu.Unlock()
+			}
+			return resp2, err2
+		}
+		go p.rotateLane(p.poolCtx(), entry)
+	} else if time.Since(start) >= 3*time.Second {
+		entry.mu.RLock()
+		c := entry.conn
+		sameTr := entry.transport == tr
+		entry.mu.RUnlock()
+		if sameTr && c != nil {
+			if _, _, _, _, backoff, _, ok := readTCPInfoStall(c); ok && backoff >= 1 {
+				go p.rotateLane(p.poolCtx(), entry)
+			}
+		}
 	}
 	return resp, err
 }

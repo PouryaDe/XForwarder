@@ -683,7 +683,8 @@ for cfg in sorted(glob.glob("/etc/xhttp-split/xhttp-*.env")):
     sec_mode = (v.get("SECURITY_MODE") or "tls").lower()
     port = int(v.get("PORT") or 9443)
     pub_port = int(v.get("PUBLIC_PORT") or 443)
-    dl_port = int(v.get("DOWNLOAD_PORT") or 8445)
+    raw_dlp = str(v.get("DOWNLOAD_PORT", "")).strip()
+    dl_port = int(raw_dlp) if raw_dlp.isdigit() else 8445
     listen_p = pub_port if role == "iran" else ((dl_port or port) if dir_val == "reverse" else port)
     svc = f"xhttp-split-{tid}.service"
     st = svc_active(svc)
@@ -698,6 +699,7 @@ for cfg in sorted(glob.glob("/etc/xhttp-split/xhttp-*.env")):
         except Exception:
             st_json = {}
     ltun = v.get("LOCAL_TUN") or (f"10.91.{tid}.2/30" if role == "kharej" else f"10.91.{tid}.1/30")
+    raw_ma = str(v.get("MAX_AGE", "")).strip()
     results.append({
         "id": tid, "protocol": "xhttp_split", "ifname": ifn,
         "role": role, "mode": mode, "direction": dir_val, "security_mode": sec_mode,
@@ -715,7 +717,7 @@ for cfg in sorted(glob.glob("/etc/xhttp-split/xhttp-*.env")):
         "download_tls_name": v.get("DOWNLOAD_TLS_NAME", ""),
         "route_path": v.get("ROUTE_PATH", "/xhttp"),
         "inbound_target": v.get("INBOUND_TARGET", "127.0.0.1:19101"),
-        "max_age": int(v.get("MAX_AGE") or 60),
+        "max_age": int(raw_ma) if raw_ma.isdigit() else 60,
         "prewarm": str(v.get("PREWARM", "1")).lower() in ("1", "true", "yes"),
         "max_streams": int(v.get("MAX_STREAMS") or 0),
         "front_cidrs": v.get("FRONT_CIDRS", ""),
@@ -1015,6 +1017,13 @@ def pair_discovered_tunnels(
             }
             _attach_protocol_pair_fields(pair_rec, ir, mrec)
             if ir["protocol"] == "xhttp_split":
+                for xk in (
+                    "cert_file", "key_file", "inbound_target", "download_domain", "download_tls_name",
+                ):
+                    if not pair_rec.get(xk) and best_kh.get(xk) not in (None, ""):
+                        pair_rec[xk] = best_kh[xk]
+                if best_kh.get("download_port") is not None:
+                    pair_rec["download_port"] = best_kh["download_port"]
                 pair_rec["upload_bytes"] = max(int(ir.get("upload_bytes") or 0), int(best_kh.get("upload_bytes") or 0))
                 pair_rec["download_bytes"] = max(int(best_kh.get("download_bytes") or 0), int(ir.get("download_bytes") or 0))
                 pair_rec["active_streams"] = int(ir.get("active_streams") or 0) + int(best_kh.get("active_streams") or 0)

@@ -24,9 +24,10 @@ var hopByHopHeaders = map[string]bool{
 	"Upgrade":             true,
 }
 
-// localStreamTransport forwards HTTP/1.1 requests to a local loopback upstream with zero
-// request-body buffering so long-lived XHTTP stream-up POST bodies flush immediately,
-// while pooling non-streaming requests to avoid loopback TIME_WAIT churn.
+// localStreamTransport forwards HTTP/1.1 requests to a local loopback upstream using
+// Go's pooled http.Transport for GET and finite-body packet-up POSTs (ContentLength >= 0),
+// while streaming unknown-length chunked POST bodies (ContentLength < 0) unbuffered so
+// long-lived XHTTP stream-up sessions flush immediately without bufio write stalls.
 type localStreamTransport struct {
 	dialer *net.Dialer
 	pooled *http.Transport
@@ -42,11 +43,11 @@ func newLocalStreamTransport() *localStreamTransport {
 		pooled: &http.Transport{
 			DialContext:         d.DialContext,
 			DisableCompression:  true,
-			MaxIdleConns:        128,
-			MaxIdleConnsPerHost: 64,
+			MaxIdleConns:        256,
+			MaxIdleConnsPerHost: 128,
 			IdleConnTimeout:     90 * time.Second,
-			ReadBufferSize:      32 * 1024,
-			WriteBufferSize:     32 * 1024,
+			ReadBufferSize:      64 * 1024,
+			WriteBufferSize:     64 * 1024,
 		},
 	}
 }
@@ -150,9 +151,10 @@ func streamRequestBody(ctx context.Context, conn net.Conn, body io.ReadCloser, c
 	}
 }
 
-// RoundTrip pools non-streaming requests and streams chunked/finite bodies unbuffered.
+// RoundTrip pools GET, bodyless, and finite-body POST requests (ContentLength >= 0)
+// and streams unknown-length chunked POST bodies (ContentLength < 0) unbuffered.
 func (t *localStreamTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Body == nil || req.ContentLength == 0 {
+	if req.Body == nil || req.ContentLength >= 0 {
 		return t.pooled.RoundTrip(req)
 	}
 	conn, err := t.dialer.DialContext(req.Context(), "tcp", req.URL.Host)

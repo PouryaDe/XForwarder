@@ -60,8 +60,7 @@ type StatusSnapshot struct {
 }
 
 const (
-	streamIdleTimeout  = 90 * time.Second
-	streamWatchdogTick = 15 * time.Second
+	streamIdleTimeout = 90 * time.Second
 )
 
 type countedReadCloser struct {
@@ -103,44 +102,17 @@ func (c *countedResponseWriter) Write(p []byte) (int, error) {
 }
 
 func serveTrackedStream(w http.ResponseWriter, r *http.Request, stats *Stats, h http.Handler) {
-	lastActive := time.Now().UnixNano()
-	streamCtx, cancel := context.WithCancel(r.Context())
-	done := make(chan struct{})
-	defer func() {
-		close(done)
-		cancel()
-	}()
-
-	go func() {
-		ticker := time.NewTicker(streamWatchdogTick)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-streamCtx.Done():
-				return
-			case <-ticker.C:
-				if time.Now().UnixNano()-atomic.LoadInt64(&lastActive) > int64(streamIdleTimeout) {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
-
-	reqCopy := r.WithContext(streamCtx)
-	if reqCopy.Body != nil {
+	reqCopy := r
+	if r.Body != nil {
+		reqCopy = r.Clone(r.Context())
 		reqCopy.Body = &countedReadCloser{
-			ReadCloser: reqCopy.Body,
+			ReadCloser: r.Body,
 			counter:    &stats.UploadBytes,
-			lastActive: &lastActive,
 		}
 	}
 	cw := &countedResponseWriter{
 		ResponseWriter: w,
 		counter:        &stats.DownloadBytes,
-		lastActive:     &lastActive,
 	}
 	h.ServeHTTP(cw, reqCopy)
 }
@@ -150,6 +122,11 @@ func (c *countedResponseWriter) Flush() {
 	if fl, ok := c.ResponseWriter.(http.Flusher); ok {
 		fl.Flush()
 	}
+}
+
+// Unwrap exposes the underlying ResponseWriter for http.ResponseController.
+func (c *countedResponseWriter) Unwrap() http.ResponseWriter {
+	return c.ResponseWriter
 }
 
 func matchRoute(reqPath string, routes map[string]string) (string, string, bool) {
@@ -190,6 +167,7 @@ func newStreamingProxy(target *url.URL, tr http.RoundTripper, stats *Stats) *htt
 			if errors.Is(err, context.Canceled) || r.Context().Err() != nil {
 				return
 			}
+			log.Printf("[upstream-err] %s %s: %v", r.Method, r.URL.Path, err)
 			atomic.AddUint64(&stats.UpstreamErrors, 1)
 			http.Error(w, "upstream unavailable", http.StatusBadGateway)
 		},
@@ -285,20 +263,12 @@ func serveRawUploadAcceptLoop(ctx context.Context, ln net.Listener, muxPool *Mux
 	})
 }
 
-func relayBidirectionalTCP(clientConn net.Conn, targetHostPort string, stats *Stats) {
+func relayBidirectionalConns(clientConn, upConn net.Conn, stats *Stats) {
 	defer clientConn.Close()
+	defer upConn.Close()
 	if tc, ok := clientConn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
-	dialer := net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
-	upConn, err := dialer.Dial("tcp", targetHostPort)
-	if err != nil {
-		if stats != nil {
-			atomic.AddUint64(&stats.UpstreamErrors, 1)
-		}
-		return
-	}
-	defer upConn.Close()
 	if tc, ok := upConn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
@@ -320,8 +290,8 @@ func relayBidirectionalTCP(clientConn net.Conn, targetHostPort string, stats *St
 				_ = dst.SetWriteDeadline(time.Time{})
 			}
 			if rerr != nil {
-				if tc, ok := dst.(*net.TCPConn); ok {
-					_ = tc.CloseWrite()
+				if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+					_ = cw.CloseWrite()
 				} else {
 					_ = dst.Close()
 				}
@@ -341,6 +311,55 @@ func relayBidirectionalTCP(clientConn net.Conn, targetHostPort string, stats *St
 		copyHalf(clientConn, upConn, &stats.DownloadBytes)
 	}()
 	wg.Wait()
+}
+
+func relayBidirectionalTCP(clientConn net.Conn, targetHostPort string, stats *Stats) {
+	dialer := net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+	upConn, err := dialer.Dial("tcp", targetHostPort)
+	if err != nil {
+		_ = clientConn.Close()
+		if stats != nil {
+			atomic.AddUint64(&stats.UpstreamErrors, 1)
+		}
+		return
+	}
+	relayBidirectionalConns(clientConn, upConn, stats)
+}
+
+func serveDirectRealityUpload(ctx context.Context, ln net.Listener, cfg config.Config, sem chan struct{}, stats *Stats) error {
+	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
+
+	return runRawAcceptLoop(ctx, ln, sem, stats, func(clientConn net.Conn) {
+		dialCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		rawConn, derr := dialer.DialContext(dialCtx, "tcp", cfg.BackhaulAddr)
+		cancel()
+		if derr != nil {
+			if stats != nil {
+				atomic.AddUint64(&stats.UpstreamErrors, 1)
+			}
+			_ = clientConn.Close()
+			return
+		}
+		if tc, ok := rawConn.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
+		}
+		setTCPUserTimeout(rawConn, 10000)
+		if stats != nil {
+			atomic.StoreUint32(&stats.PeerOK, 1)
+			atomic.AddUint64(&stats.BackhaulPrewarms, 1)
+		}
+		relayBidirectionalConns(clientConn, rawConn, stats)
+	})
+}
+
+func serveDirectRealityExit(ctx context.Context, ln net.Listener, _ *tls.Config, targetHostPort string, sem chan struct{}, stats *Stats) error {
+	return runRawAcceptLoop(ctx, ln, sem, stats, func(c net.Conn) {
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
+		}
+		setTCPUserTimeout(c, 10000)
+		relayBidirectionalTCP(c, targetHostPort, stats)
+	})
 }
 
 func serveRawDownloadTCPProxy(ctx context.Context, ln net.Listener, targetHostPort string, sem chan struct{}, stats *Stats) error {
@@ -410,24 +429,59 @@ func Run(ctx context.Context, cfg config.Config) error {
 		}
 	}
 
+	useDirectH2 := cfg.SecurityMode == "tls" && cfg.Direction == "direct"
+	useDirectReality := cfg.SecurityMode == "reality" && cfg.Direction == "direct"
+
 	var tlsCfg *tls.Config
 	var handler http.Handler
+	var backhaulPool *BackhaulPool
+	var uploadProxy *httputil.ReverseProxy
 	var muxPool *MuxPool
 	var exitMux *ExitMuxServer
 	var dlSrv *http.Server
 	var dlFrontLn *FrontListener
 	var dlTlsCfg *tls.Config
 	var bhAcceptLn net.Listener
-	var obfsKey [32]byte
 
 	if cfg.Role == "upload" {
-		if cfg.Direction == "reverse" {
+		if useDirectReality {
+			return serveDirectRealityUpload(ctx, frontLn, cfg, sem, stats)
+		}
+		if useDirectH2 {
+			var err error
+			backhaulPool, err = NewBackhaulPool(
+				cfg.BackhaulAddr,
+				cfg.LinkCAFile,
+				cfg.LinkCertFile,
+				cfg.LinkKeyFile,
+				cfg.LinkServerName,
+				cfg.PoolLanes,
+				cfg.BackhaulMaxAgeSeconds,
+				cfg.BackhaulPrewarm,
+				&stats.BackhaulPrewarms,
+				&stats.BackhaulRotations,
+			)
+			if err != nil {
+				closeFront()
+				return fmt.Errorf("init backhaul h2 pool: %w", err)
+			}
+			defer backhaulPool.Close()
+			backhaulPool.SetPeerStatsCallback(func(active int64, upBytes, dlBytes uint64, ok bool) {
+				atomic.StoreInt64(&stats.PeerActiveStreams, active)
+				atomic.StoreUint64(&stats.PeerUploadBytes, upBytes)
+				atomic.StoreUint64(&stats.PeerDownloadBytes, dlBytes)
+				if ok {
+					atomic.StoreUint32(&stats.PeerOK, 1)
+				}
+			})
+			backhaulPool.StartWarmers(ctx)
+			uploadProxy = newStreamingProxy(&url.URL{Scheme: "https", Host: cfg.BackhaulAddr}, backhaulPool, stats)
+		} else if cfg.Direction == "reverse" {
 			caPEM, err := os.ReadFile(cfg.LinkCAFile)
 			if err != nil {
 				closeFront()
 				return fmt.Errorf("read link_ca_file: %w", err)
 			}
-			bhObfsKey := deriveObfsKey(caPEM)
 			caPool := x509.NewCertPool()
 			if !caPool.AppendCertsFromPEM(caPEM) {
 				closeFront()
@@ -443,7 +497,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 				closeFront()
 				return fmt.Errorf("backhaul_listen_addr %s: %w", cfg.BackhaulListenAddr, err)
 			}
-			bhAcceptLn = newServerObfsListener(bhRawLn, bhObfsKey)
+			bhAcceptLn = bhRawLn
 			bhTlsCfg := &tls.Config{
 				MinVersion:     tls.VersionTLS12,
 				NextProtos:     []string{muxALPN, "h2", "http/1.1"},
@@ -534,11 +588,17 @@ func Run(ctx context.Context, cfg config.Config) error {
 			atomic.AddInt64(&stats.ActiveStreams, 1)
 			defer atomic.AddInt64(&stats.ActiveStreams, -1)
 
-			muxPool.ServeHTTP(w, r)
+			if uploadProxy != nil {
+				serveTrackedStream(w, r, stats, uploadProxy)
+			} else {
+				muxPool.ServeHTTP(w, r)
+			}
 		})
 	} else {
 		localTr := newLocalStreamTransport()
-		exitMux = newExitMuxServer(ctx, cfg.InboundRoutes, cfg.DefaultInboundTarget(), cfg.MaxStreams, sem, localTr, stats)
+		if !useDirectH2 && !useDirectReality {
+			exitMux = newExitMuxServer(ctx, cfg.InboundRoutes, cfg.DefaultInboundTarget(), cfg.MaxStreams, sem, localTr, stats)
+		}
 
 		proxies := make(map[string]*httputil.ReverseProxy, len(cfg.InboundRoutes))
 		for prefix, targetHostPort := range cfg.InboundRoutes {
@@ -604,7 +664,6 @@ func Run(ctx context.Context, cfg config.Config) error {
 				closeFront()
 				return fmt.Errorf("read link_ca_file: %w", err)
 			}
-			obfsKey = deriveObfsKey(caPEM)
 			caPool := x509.NewCertPool()
 			if !caPool.AppendCertsFromPEM(caPEM) {
 				closeFront()
@@ -615,9 +674,13 @@ func Run(ctx context.Context, cfg config.Config) error {
 				closeFront()
 				return fmt.Errorf("load exit mTLS cert: %w", err)
 			}
+			nextProtos := []string{"h2", "http/1.1"}
+			if !useDirectH2 && !useDirectReality {
+				nextProtos = []string{muxALPN, "h2", "http/1.1"}
+			}
 			tlsCfg = &tls.Config{
 				MinVersion:     tls.VersionTLS12,
-				NextProtos:     []string{muxALPN, "h2", "http/1.1"},
+				NextProtos:     nextProtos,
 				ClientAuth:     tls.RequireAndVerifyClientCert,
 				ClientCAs:      caPool,
 				GetCertificate: reloader.GetCertificate,
@@ -659,19 +722,22 @@ func Run(ctx context.Context, cfg config.Config) error {
 	}
 
 	var srv *http.Server
+	hasFrontRunner := false
 	errCh := make(chan error, 2)
-	if frontLn != nil && (cfg.Role == "upload" || cfg.Direction != "reverse") {
+	if frontLn != nil && cfg.Role == "exit" && useDirectReality {
+		hasFrontRunner = true
+		go func() {
+			errCh <- serveDirectRealityExit(ctx, frontLn, tlsCfg, cfg.DefaultInboundTarget(), sem, stats)
+		}()
+	} else if frontLn != nil && (cfg.Role == "upload" || cfg.Direction != "reverse") {
+		hasFrontRunner = true
 		srv = &http.Server{
 			Handler:           handler,
 			TLSConfig:         tlsCfg,
 			ReadHeaderTimeout: 15 * time.Second,
 			IdleTimeout:       120 * time.Second,
 		}
-		var baseLn net.Listener = frontLn
-		if cfg.Role == "exit" {
-			baseLn = newServerObfsListener(frontLn, obfsKey)
-		}
-		tlsLn := tls.NewListener(baseLn, tlsCfg)
+		tlsLn := tls.NewListener(frontLn, tlsCfg)
 		if cfg.Role == "exit" && exitMux != nil {
 			tlsLn = newMuxInterceptListener(tlsLn, exitMux)
 		}
@@ -698,7 +764,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 			errCh <- serveRawDownloadTCPProxy(ctx, dlFrontLn, cfg.DefaultInboundTarget(), sem, stats)
 		}()
 	}
-	if srv == nil && dlSrv == nil && dlFrontLn == nil {
+	if !hasFrontRunner && dlSrv == nil && dlFrontLn == nil {
 		<-ctx.Done()
 		return nil
 	}

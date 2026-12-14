@@ -14,7 +14,7 @@ if [[ "${NONINTERACTIVE:-0}" != "1" && "${YES:-0}" != "1" && ! -t 0 && -r /dev/t
     fi
 fi
 
-SCRIPT_VERSION="1.29.1"
+SCRIPT_VERSION="1.29.2"
 INSTALL_DIR="/opt/xforwarder"
 CONFIG_DIR="/etc/xforwarder"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -637,6 +637,10 @@ net.ipv4.tcp_fastopen = 3
 net.ipv4.tcp_mtu_probing = 1
 net.ipv4.tcp_base_mss = 1024
 net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_notsent_lowat = 16384
+net.ipv4.tcp_autocorking = 1
+net.ipv4.route.min_pmtu = 1440
+net.ipv4.route.mtu_expires = 60
 
 # Idle connection health checks & keepalive
 net.ipv4.tcp_keepalive_time = 300
@@ -742,13 +746,16 @@ EOF
         fi
     fi
 
-    # Raise fq flow_limit from kernel default 100p to 1000p to prevent tail drops on single-tuple UDP tunnels;
-    # skip replacing root qdisc if fq flow_limit 1000p is already active to avoid flushing live queues.
+    # Raise fq limit/flow_limit/buckets (20000p / 1000p / 4096) to prevent tail drops and hash collisions;
+    # skip replacing root qdisc if multi-queue mq+fq or matching fq parameters are already active.
     if (( bbr )) && command -v tc >/dev/null 2>&1 && [[ -n "$def_iface" ]]; then
         local cur_qdisc
         cur_qdisc=$(tc qdisc show dev "$def_iface" 2>/dev/null || true)
-        if ! grep -qE 'qdisc fq .*flow_limit 1000p' <<<"$cur_qdisc"; then
-            tc qdisc replace dev "$def_iface" root fq flow_limit 1000 >/dev/null 2>&1 || tc qdisc replace dev "$def_iface" root fq >/dev/null 2>&1 || true
+        if ! { grep -qE 'qdisc mq ' <<<"$cur_qdisc" && grep -qE 'qdisc fq ' <<<"$cur_qdisc"; } && \
+           ! grep -qE 'qdisc fq .*limit 20000p.*flow_limit 1000p.*buckets 4096' <<<"$cur_qdisc"; then
+            tc qdisc replace dev "$def_iface" root fq limit 20000 flow_limit 1000 buckets 4096 >/dev/null 2>&1 \
+                || tc qdisc replace dev "$def_iface" root fq flow_limit 1000 >/dev/null 2>&1 \
+                || tc qdisc replace dev "$def_iface" root fq >/dev/null 2>&1 || true
         fi
     fi
 

@@ -604,6 +604,8 @@ class TestKernelTuner(unittest.TestCase):
             self.assertIn("net.core.rps_sock_flow_entries = 32768", xfw_txt)
             self.assertIn("net.ipv4.tcp_mem =", xfw_txt)
             self.assertIn("net.ipv4.tcp_orphan_retries = 2", xfw_txt)
+            self.assertIn("net.ipv4.tcp_autocorking = 1", xfw_txt)
+            self.assertIn("net.ipv4.tcp_mtu_probing = 1", xfw_txt)
             # Half-Spoof `tx-checksumming: off` must skip `tso on` while still running `gro off` and `gso on`
             self.assertIn(["-K", "ens3", "gro", "off"], ethtool_calls)
             self.assertIn(["-K", "ens3", "gso", "on"], ethtool_calls)

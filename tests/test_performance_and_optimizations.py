@@ -719,7 +719,7 @@ class TestPerformanceAndOptimizations(unittest.TestCase):
              patch("subprocess.run", return_value=MagicMock(returncode=0)) as mock_tc:
             self.assertTrue(ensure_fq_qdisc("eth0", flow_limit=1000))
             mock_tc.assert_called_once_with(
-                ["/sbin/tc", "qdisc", "replace", "dev", "eth0", "root", "fq", "flow_limit", "1000"],
+                ["/sbin/tc", "qdisc", "replace", "dev", "eth0", "root", "fq", "limit", "20000", "flow_limit", "1000", "buckets", "4096"],
                 stdout=-3,
                 stderr=-3,
                 timeout=2.0,
@@ -729,13 +729,18 @@ class TestPerformanceAndOptimizations(unittest.TestCase):
         # Invalid interface name is rejected cleanly
         self.assertFalse(ensure_fq_qdisc("eth0; rm -rf /", flow_limit=1000))
 
-        # Verify xforwarder.sh enforces gro off + udp tnl off + fq flow_limit 1000 + NAPI/conntrack values
+        # Verify xforwarder.sh enforces gro off + udp tnl off + fq limit/flow_limit/buckets + PMTU/NAPI/conntrack values
         sh_path = os.path.join(REPO_ROOT, "xforwarder.sh")
         with open(sh_path, "r", encoding="utf-8") as f:
             sh_text = f.read()
         self.assertIn("ethtool -K \"$def_iface\" tso on gso on gro off", sh_text)
         self.assertIn("tx-udp_tnl-segmentation off tx-udp_tnl-csum-segmentation off", sh_text)
-        self.assertIn("tc qdisc replace dev \"$def_iface\" root fq flow_limit 1000", sh_text)
+        self.assertIn("tc qdisc replace dev \"$def_iface\" root fq limit 20000 flow_limit 1000 buckets 4096", sh_text)
+        self.assertIn("net.ipv4.tcp_notsent_lowat = 16384", sh_text)
+        self.assertIn("net.ipv4.tcp_autocorking = 1", sh_text)
+        self.assertIn("net.ipv4.tcp_mtu_probing = 1", sh_text)
+        self.assertIn("net.ipv4.route.min_pmtu = 1440", sh_text)
+        self.assertIn("net.ipv4.route.mtu_expires = 60", sh_text)
         self.assertIn("net.core.netdev_max_backlog = 100000", sh_text)
         self.assertIn("net.core.netdev_budget=1200", sh_text)
         self.assertIn("net.core.netdev_budget_usecs=8000", sh_text)
@@ -781,11 +786,15 @@ class TestPerformanceAndOptimizations(unittest.TestCase):
              patch("core.firewall.os.path.isfile", return_value=True), \
              patch("builtins.open", unittest.mock.mock_open(read_data="fq\n")), \
              patch("core.firewall._find_tc_bin", return_value="/sbin/tc"), \
-             patch("subprocess.run", side_effect=[MagicMock(returncode=1), MagicMock(returncode=0)]) as mock_tc_fb:
+             patch("subprocess.run", side_effect=[MagicMock(returncode=1), MagicMock(returncode=1), MagicMock(returncode=0)]) as mock_tc_fb:
             self.assertTrue(fw.ensure_fq_qdisc("eth0", flow_limit=1000))
-            self.assertEqual(mock_tc_fb.call_count, 2)
+            self.assertEqual(mock_tc_fb.call_count, 3)
             self.assertEqual(
                 mock_tc_fb.call_args_list[1][0][0],
+                ["/sbin/tc", "qdisc", "replace", "dev", "eth0", "root", "fq", "flow_limit", "1000"],
+            )
+            self.assertEqual(
+                mock_tc_fb.call_args_list[2][0][0],
                 ["/sbin/tc", "qdisc", "replace", "dev", "eth0", "root", "fq"],
             )
 

@@ -11,7 +11,26 @@ import (
 
 const (
 	linuxTCPNotsentLowat = 25
+	linuxTCPUserTimeout  = 18
 )
+
+// setTCPUserTimeout bounds kernel TCP retransmission stalls (TCP_USER_TIMEOUT) so blackholed flows abort promptly.
+func setTCPUserTimeout(conn net.Conn, timeoutMs int) {
+	if conn == nil || timeoutMs <= 0 {
+		return
+	}
+	sc, ok := conn.(syscall.Conn)
+	if !ok {
+		return
+	}
+	rc, err := sc.SyscallConn()
+	if err != nil {
+		return
+	}
+	_ = rc.Control(func(fd uintptr) {
+		_ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, linuxTCPUserTimeout, timeoutMs)
+	})
+}
 
 // tuneTCPSocket bounds kernel unsent TX queues (TCP_NOTSENT_LOWAT) to prevent TCP bufferbloat.
 func tuneTCPSocket(conn net.Conn, lowatBytes int) {

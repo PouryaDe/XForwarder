@@ -3971,6 +3971,19 @@ class TestXhttpSplitRelay(unittest.TestCase):
         self.assertIn("--upload-domain up.example.org", cmd_ir)
         self.assertIn("--inbound-target 127.0.0.1:19101", cmd_kh)
 
+        ok_cert, err_cert, cfg_cert = tunnel_manager.validate_create_tunnel_payload({
+            "protocol": "xhttp_split", "iran_node_id": "primary", "kharej_node_id": "kh-1",
+            "tunnel_id": 8, "iran_public_ip": "198.51.100.10", "kharej_public_ip": "203.0.113.20",
+            "port": 9445, "public_port": 2095, "download_port": 8445,
+            "upload_domain": "api.example.org", "download_domain": "api.example.org",
+            "cert_file": "/root/cert/api.example.org/fullchain.pem",
+            "key_file": "/root/cert/api.example.org/privkey.pem",
+        })
+        self.assertTrue(ok_cert, err_cert)
+        cmd_cert_kh = tunnel_manager.build_install_command("/opt/xhttp-split.sh", "kharej", cfg_cert)
+        self.assertIn("--cert-file /root/cert/api.example.org/fullchain.pem", cmd_cert_kh)
+        self.assertIn("--key-file /root/cert/api.example.org/privkey.pem", cmd_cert_kh)
+
         with tempfile.TemporaryDirectory() as tmpdir:
             nodes_path = os.path.join(tmpdir, "nodes.json")
             tunnels_path = os.path.join(tmpdir, "tunnels.json")
@@ -4089,12 +4102,13 @@ class TestXhttpSplitRelay(unittest.TestCase):
         ok_r_val, err_r_val, cfg_r = tunnel_manager.validate_create_tunnel_payload({
             "protocol": "xhttp_split", "iran_node_id": "primary", "kharej_node_id": "kh-1",
             "tunnel_id": 5, "iran_public_ip": "198.51.100.10", "kharej_public_ip": "203.0.113.20",
-            "port": 9443, "public_port": 2087, "download_port": 8445,
+            "port": 9443, "public_port": 2087, "download_port": 0,
             "route_path": "/connect/reality", "inbound_target": "127.0.0.1:19101",
             "security_mode": "reality",
         })
         self.assertTrue(ok_r_val, err_r_val)
         self.assertEqual(cfg_r["security_mode"], "reality")
+        self.assertEqual(cfg_r["download_port"], 0)
         ok_bad_sec, _, _ = tunnel_manager.validate_create_tunnel_payload({
             "protocol": "xhttp_split", "iran_node_id": "primary", "kharej_node_id": "kh-1",
             "tunnel_id": 5, "iran_public_ip": "198.51.100.10", "kharej_public_ip": "203.0.113.20",
@@ -4105,6 +4119,48 @@ class TestXhttpSplitRelay(unittest.TestCase):
         self.assertIn("--security-mode reality", cmd_r_ir)
         self.assertIn("--direction direct", cmd_r_ir)
         self.assertNotIn("--cert-file", cmd_r_ir)
+
+        # Shared upload/download domain pointing to Kharej dials Iran IP directly while keeping domain SNI
+        ok_sh, err_sh, res_sh = tunnel_manager.build_xhttp_split_client_profile(
+            {
+                "upload_domain": "api.example.org",
+                "iran_public_ip": "198.51.100.10",
+                "public_port": 2095,
+                "download_domain": "api.example.org",
+                "download_port": 8445,
+                "kharej_public_ip": "203.0.113.20",
+                "route_path": "/connect/xfwd-test",
+            },
+            "11111111-2222-3333-4444-555555555555",
+            "SharedDomain",
+        )
+        self.assertTrue(ok_sh, err_sh)
+        self.assertTrue(res_sh["uri"].startswith("vless://11111111-2222-3333-4444-555555555555@198.51.100.10:2095?"))
+        self.assertIn("sni=api.example.org", res_sh["uri"])
+        self.assertEqual(res_sh["json_profile"]["outbounds"][0]["streamSettings"]["tlsSettings"]["serverName"], "api.example.org")
+
+        # Single-path REALITY (download_port=0) omits downloadSettings and uses mode=auto
+        ok_sp, err_sp, res_sp = tunnel_manager.build_xhttp_split_client_profile(
+            {
+                "security_mode": "reality",
+                "iran_public_ip": "198.51.100.10",
+                "kharej_public_ip": "203.0.113.20",
+                "public_port": 2097,
+                "download_port": 0,
+                "route_path": "/",
+                "reality_public_key": "F1Yw-R_mtJm5rU1xUtqkF_x16V9b3RUrFGNtMM87OQs",
+                "reality_short_id": "6f",
+                "reality_server_name": "www.speedtest.net",
+            },
+            "11111111-2222-3333-4444-555555555555",
+            "RealitySingle",
+        )
+        self.assertTrue(ok_sp, err_sp)
+        self.assertIn("mode=auto", res_sp["uri"])
+        self.assertNotIn("downloadSettings", res_sp["uri"])
+        sp_xss = res_sp["json_profile"]["outbounds"][0]["streamSettings"]["xhttpSettings"]
+        self.assertEqual(sp_xss["mode"], "auto")
+        self.assertNotIn("extra", sp_xss)
 
         # Verify direction='reverse' validation & install flag
         ok_rev, err_rev, cfg_rev = tunnel_manager.validate_create_tunnel_payload({

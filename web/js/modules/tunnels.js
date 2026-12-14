@@ -1469,10 +1469,16 @@ export function openRebuildTunnelModal(idx) {
             const el = document.getElementById(id);
             if (el) el.value = v !== undefined && v !== null ? String(v) : "";
         };
+        const pickXhttpPort = (fallback, ...vals) => {
+            for (const v of vals) {
+                if (v !== undefined && v !== null && v !== "" && !Number.isNaN(Number(v))) return Number(v);
+            }
+            return fallback;
+        };
         setRX("rebXhttpUploadDomain", tun.upload_domain || ir?.upload_domain || "");
-        setRX("rebXhttpPublicPort", tun.public_port || ir?.public_port || 443);
+        setRX("rebXhttpPublicPort", pickXhttpPort(443, tun.public_port, ir?.public_port));
         setRX("rebXhttpDownloadDomain", tun.download_domain || ir?.download_domain || kh?.download_domain || "");
-        setRX("rebXhttpDownloadPort", tun.download_port || kh?.download_port || ir?.download_port || 8445);
+        setRX("rebXhttpDownloadPort", pickXhttpPort(8445, tun.download_port, kh?.download_port, ir?.download_port));
         setRX("rebXhttpDownloadTlsName", tun.download_tls_name || ir?.download_tls_name || kh?.download_tls_name || "");
         setRX("rebXhttpRoutePath", tun.route_path || ir?.route_path || kh?.route_path || "/xhttp");
         setRX("rebXhttpInboundTarget", tun.inbound_target || kh?.inbound_target || "127.0.0.1:19101");
@@ -1591,8 +1597,11 @@ async function handleRebuildTunnelSubmit(e) {
     if (tun.protocol === "xhttp_split") {
         const pp = parseInt(document.getElementById("rebXhttpPublicPort")?.value || "443", 10);
         if (pp >= 1 && pp <= 65535) payload.public_port = pp;
-        const dp = parseInt(document.getElementById("rebXhttpDownloadPort")?.value || "8445", 10);
-        if (dp >= 1 && dp <= 65535) payload.download_port = dp;
+        const rawDp = (document.getElementById("rebXhttpDownloadPort")?.value || "").trim();
+        if (rawDp !== "") {
+            const dp = parseInt(rawDp, 10);
+            if (Number.isFinite(dp) && dp >= 0 && dp <= 65535) payload.download_port = dp;
+        }
         payload.upload_domain = (document.getElementById("rebXhttpUploadDomain")?.value || "").trim();
         payload.download_domain = (document.getElementById("rebXhttpDownloadDomain")?.value || "").trim();
         payload.download_tls_name = (document.getElementById("rebXhttpDownloadTlsName")?.value || "").trim();
@@ -1982,6 +1991,16 @@ function renderTunnelDetailsModalBody(tun) {
         linkBox.style.display = model.protocol === "xhttp_split" ? "block" : "none";
         const outBox = document.getElementById("xhttpLinkOutput");
         const errBox = document.getElementById("xhttpLinkErr");
+        const realityBox = document.getElementById("xhttpLinkRealityFields");
+        const dlPortInp = document.getElementById("xhttpLinkDownloadPortOverride");
+        const secMode = String(tun?.security_mode || tun?.iran?.security_mode || tun?.kharej?.security_mode || "tls").toLowerCase();
+        if (realityBox) {
+            realityBox.style.display = (model.protocol === "xhttp_split" && secMode === "reality") ? "grid" : "none";
+        }
+        if (dlPortInp) {
+            const rawDp = tun?.download_port ?? tun?.kharej?.download_port ?? tun?.iran?.download_port;
+            dlPortInp.value = (rawDp !== undefined && rawDp !== null && rawDp !== "") ? String(rawDp) : (secMode === "reality" ? "0" : "8445");
+        }
         if (outBox) outBox.style.display = "none";
         if (errBox) errBox.style.display = "none";
     }
@@ -2247,22 +2266,40 @@ export function initTunnelsSection() {
         if (errBox) errBox.style.display = "none";
         const uuidVal = (document.getElementById("xhttpLinkUuid")?.value || "").trim();
         const remarkVal = (document.getElementById("xhttpLinkRemark")?.value || "XForwarder-XHTTP").trim();
+        const secMode = String(tun.security_mode || tun.iran?.security_mode || tun.kharej?.security_mode || "tls").toLowerCase();
+        const pickPort = (fallback, ...vals) => {
+            for (const v of vals) {
+                if (v !== undefined && v !== null && v !== "" && !Number.isNaN(Number(v))) return Number(v);
+            }
+            return fallback;
+        };
+        const rawDlOverride = (document.getElementById("xhttpLinkDownloadPortOverride")?.value || "").trim();
+        const dlPort = rawDlOverride !== "" && !Number.isNaN(Number(rawDlOverride))
+            ? Number(rawDlOverride)
+            : pickPort(secMode === "reality" ? 0 : 8445, tun.download_port, tun.kharej?.download_port, tun.iran?.download_port);
+        const linkReq = {
+            uuid: uuidVal,
+            remark: remarkVal,
+            security_mode: secMode,
+            upload_domain: tun.upload_domain || tun.iran?.upload_domain || "",
+            iran_public_ip: tun.iran?.local_real || "",
+            public_port: pickPort(443, tun.public_port, tun.iran?.public_port),
+            download_domain: tun.download_domain || tun.iran?.download_domain || tun.kharej?.download_domain || "",
+            download_port: dlPort,
+            kharej_public_ip: tun.kharej?.local_real || tun.iran?.remote_real || "",
+            download_tls_name: tun.download_tls_name || tun.iran?.download_tls_name || tun.kharej?.download_tls_name || "",
+            route_path: tun.route_path || tun.iran?.route_path || tun.kharej?.route_path || "/xhttp",
+        };
+        if (secMode === "reality") {
+            linkReq.reality_public_key = (document.getElementById("xhttpLinkRealityPbk")?.value || "").trim();
+            linkReq.reality_short_id = (document.getElementById("xhttpLinkRealitySid")?.value || "").trim();
+            linkReq.reality_server_name = (document.getElementById("xhttpLinkRealitySni")?.value || "").trim() || "www.speedtest.net";
+        }
         try {
             const res = await fetch(`${API_BASE}/tunnels/xhttp-link`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    uuid: uuidVal,
-                    remark: remarkVal,
-                    upload_domain: tun.upload_domain || tun.iran?.upload_domain || "",
-                    iran_public_ip: tun.iran?.local_real || "",
-                    public_port: tun.public_port || tun.iran?.public_port || 443,
-                    download_domain: tun.download_domain || tun.iran?.download_domain || tun.kharej?.download_domain || "",
-                    download_port: tun.download_port || tun.kharej?.download_port || tun.iran?.download_port || 8445,
-                    kharej_public_ip: tun.kharej?.local_real || tun.iran?.remote_real || "",
-                    download_tls_name: tun.download_tls_name || tun.iran?.download_tls_name || tun.kharej?.download_tls_name || "",
-                    route_path: tun.route_path || tun.iran?.route_path || tun.kharej?.route_path || "/xhttp",
-                }),
+                body: JSON.stringify(linkReq),
             });
             const data = await res.json();
             if (!res.ok || !data.ok) throw new Error(data.error || "Failed to generate link");

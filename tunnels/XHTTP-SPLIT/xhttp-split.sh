@@ -371,17 +371,37 @@ write_configs_and_unit() {
     local eff_cert="$CERT_FILE"
     local eff_key="$KEY_FILE"
     if [ "$SECURITY_MODE" = "tls" ] && { [ "$ROLE" = "iran" ] || { [ "$ROLE" = "kharej" ] && [ "$DOWNLOAD_PORT" -gt 0 ]; }; }; then
-        if { [ -z "$eff_cert" ] || [ -z "$eff_key" ]; } && [ -s "/root/cert/ip/fullchain.pem" ] && [ -s "/root/cert/ip/privkey.pem" ]; then
-            eff_cert="/root/cert/ip/fullchain.pem"
-            eff_key="/root/cert/ip/privkey.pem"
+        local target_dom="$UPLOAD_DOMAIN"
+        if [ "$ROLE" = "kharej" ]; then
+            target_dom="${DOWNLOAD_TLS_NAME:-$DOWNLOAD_DOMAIN}"
+        fi
+        if [ -n "$eff_cert" ] && [ -n "$eff_key" ] && [ -s "$eff_cert" ] && [ -s "$eff_key" ]; then
+            :
+        else
+            eff_cert=""
+            eff_key=""
+            if [ -n "$target_dom" ] && ! validate_ipv4 "$target_dom"; then
+                if [ -s "/root/cert/$target_dom/fullchain.pem" ] && [ -s "/root/cert/$target_dom/privkey.pem" ]; then
+                    eff_cert="/root/cert/$target_dom/fullchain.pem"
+                    eff_key="/root/cert/$target_dom/privkey.pem"
+                elif [ -s "/etc/letsencrypt/live/$target_dom/fullchain.pem" ] && [ -s "/etc/letsencrypt/live/$target_dom/privkey.pem" ]; then
+                    eff_cert="/etc/letsencrypt/live/$target_dom/fullchain.pem"
+                    eff_key="/etc/letsencrypt/live/$target_dom/privkey.pem"
+                fi
+            fi
+            if { [ -z "$eff_cert" ] || [ -z "$eff_key" ]; } && { [ -z "$target_dom" ] || [ "$target_dom" = "$LOCAL_REAL" ]; }; then
+                if [ -s "/root/cert/ip/fullchain.pem" ] && [ -s "/root/cert/ip/privkey.pem" ]; then
+                    eff_cert="/root/cert/ip/fullchain.pem"
+                    eff_key="/root/cert/ip/privkey.pem"
+                fi
+            fi
         fi
         if [ -z "$eff_cert" ] || [ -z "$eff_key" ] || [ ! -s "$eff_cert" ] || [ ! -s "$eff_key" ]; then
             eff_cert="$certs_dir/public.pem"
             eff_key="$certs_dir/public.key"
             if [ ! -s "$eff_cert" ] || [ ! -s "$eff_key" ]; then
                 log_warn "Public TLS cert/key not provided or missing; generating fallback self-signed cert in $eff_cert"
-                local fb_dom="${UPLOAD_DOMAIN:-$LOCAL_REAL}"
-                [ "$ROLE" = "kharej" ] && fb_dom="${DOWNLOAD_TLS_NAME:-${DOWNLOAD_DOMAIN:-$LOCAL_REAL}}"
+                local fb_dom="${target_dom:-$LOCAL_REAL}"
                 "$BIN_PATH" self-signed --cert "$eff_cert" --key "$eff_key" --domain "$fb_dom"
             fi
         fi
