@@ -8463,6 +8463,31 @@ input:-webkit-autofill:active {
     text-align: left !important;
 }
 
+.updates-settings-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-top: 18px;
+    align-items: stretch;
+}
+
+.updates-settings-row > .updates-transport-box {
+    margin-top: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.updates-settings-row .updates-transport-controls {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+}
+
+@media (max-width: 1120px) {
+    .updates-settings-row {
+        grid-template-columns: 1fr;
+    }
+}
+
 .updates-transport-box {
     margin-top: 18px;
     padding: 16px 18px;
