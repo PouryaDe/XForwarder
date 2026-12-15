@@ -38,6 +38,8 @@ function syncUpdateTransportVisibility() {
  */
 function renderRepoTokenStatus(configured, source = "none") {
     const badge = document.getElementById("badgeRepoTokenStatus");
+    const wrap = document.getElementById("wrapRepoTokenInput");
+    const iconSaved = document.getElementById("iconRepoTokenSaved");
     const inp = document.getElementById("inpUpdateRepoToken");
     const btnClear = document.getElementById("btnClearRepoToken");
     const isSet = Boolean(configured);
@@ -56,10 +58,16 @@ function renderRepoTokenStatus(configured, source = "none") {
         badge.textContent = t(key, {}, fallback);
         badge.className = isSet ? "stat-badge badge-good" : "stat-badge badge-neutral";
     }
+    if (wrap) {
+        wrap.classList.toggle("is-configured", isSet);
+    }
+    if (iconSaved) {
+        iconSaved.style.display = isSet ? "inline-flex" : "none";
+    }
     if (inp) {
         inp.value = "";
         const phKey = isSet ? "updates.token_placeholder_replace" : "updates.token_placeholder";
-        const phFallback = isSet ? "Token saved on server — paste a new token to replace" : "github_pat_...";
+        const phFallback = isSet ? "••••••••••••••••••••••••••••••••••••" : "github_pat_...";
         inp.setAttribute("data-i18n-placeholder", phKey);
         inp.placeholder = t(phKey, {}, phFallback);
     }

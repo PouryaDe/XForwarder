@@ -84,7 +84,7 @@
             href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=Hanken+Grotesk:wght@400;500;600;700&family=Inter:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Vazirmatn:wght@300;400;500;600;700;800;900&display=swap"
             rel="stylesheet">
     </noscript>
-    <link rel="stylesheet" href="style.css?v=3.2.46">
+    <link rel="stylesheet" href="style.css?v=3.2.47">
 </head>
 
 <body>
@@ -2183,7 +2183,7 @@
                                 <div class="updates-transport-head">
                                     <div class="updates-transport-title-group">
                                         <span class="updates-transport-title" data-i18n="updates.auto_title">Automatic Panel Updates</span>
-                                        <span class="xfwd-info-tip" tabindex="0" data-tip-key="updates.auto_tip" data-tip-pos="top" aria-label="Info">?</span>
+                                        <span class="xfwd-info-tip" tabindex="0" data-tip="When enabled, the background engine periodically checks GitHub via your configured/auto-discovered connection route and applies new updates cleanly using systemd-run without manual intervention." data-i18n-tip="updates.auto_tip" data-tip-pos="top" aria-label="Info">?</span>
                                         <span class="stat-badge badge-good ltr-mono" id="badgeAutoUpdateStatus" data-i18n="updates.auto_badge_on">Active · Every 1h</span>
                                     </div>
                                     <div class="updates-auto-controls">
@@ -2216,7 +2216,7 @@
                                 <div class="updates-transport-head">
                                     <div class="updates-transport-title-group">
                                         <span class="updates-transport-title" data-i18n="updates.transport_title">GitHub Connection &amp; Active Tunnel Fallback</span>
-                                        <span class="xfwd-info-tip" tabindex="0" data-tip-key="updates.transport_tip" data-tip-pos="top" aria-label="Info">?</span>
+                                        <span class="xfwd-info-tip" tabindex="0" data-tip="For servers with restricted or unstable direct access to GitHub: automatically or manually route update checks and downloads through active L3 tunnel interfaces (wg/awg/tun/gre/ipip), local SOCKS5/HTTP proxies (Xray/Sing-box/SSH -D), or a GitHub mirror without disturbing active relay ports." data-i18n-tip="updates.transport_tip" data-tip-pos="top" aria-label="Info">?</span>
                                         <span class="stat-badge badge-neutral ltr-mono" id="badgeUpdateTransportSummary" data-i18n="updates.transport_auto_short">Auto Discovery</span>
                                     </div>
                                     <div class="updates-transport-actions">
@@ -2280,7 +2280,7 @@
                                 <div class="updates-transport-head">
                                     <div class="updates-transport-title-group">
                                         <span class="updates-transport-title" data-i18n="updates.token_title">GitHub Private Repo Token</span>
-                                        <span class="xfwd-info-tip" tabindex="0" data-tip-key="updates.token_tip" data-tip-pos="top" aria-label="Info">?</span>
+                                        <span class="xfwd-info-tip" tabindex="0" data-tip="Optional read-only Fine-grained PAT stored securely on the server (/etc/xforwarder/.repo_token) for private repository updates. The token is never displayed back in the panel." data-i18n-tip="updates.token_tip" data-tip-pos="top" aria-label="Info">?</span>
                                         <span class="stat-badge badge-neutral" id="badgeRepoTokenStatus" data-i18n="updates.token_status_unset">Not Configured</span>
                                     </div>
                                     <div class="updates-transport-actions">
@@ -2299,7 +2299,14 @@
                                 <div class="updates-transport-controls">
                                     <div class="updates-transport-field form-group">
                                         <label for="inpUpdateRepoToken" data-i18n="updates.token_label">Personal Access Token (Write-Only)</label>
-                                        <input type="password" id="inpUpdateRepoToken" class="form-control font-mono ltr-mono" placeholder="github_pat_..." data-i18n-placeholder="updates.token_placeholder" autocomplete="new-password" spellcheck="false" />
+                                        <div class="repo-token-input-wrap" id="wrapRepoTokenInput">
+                                            <input type="password" id="inpUpdateRepoToken" class="form-control font-mono ltr-mono" placeholder="github_pat_..." data-i18n-placeholder="updates.token_placeholder" autocomplete="new-password" spellcheck="false" />
+                                            <span class="repo-token-saved-check" id="iconRepoTokenSaved" aria-hidden="true" style="display:none;">
+                                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+                                                    <polyline points="20 6 9 17 4 12" />
+                                                </svg>
+                                            </span>
+                                        </div>
                                     </div>
                                     <div class="updates-transport-field updates-transport-hint">
                                         <span class="text-secondary" id="valRepoTokenHint" style="font-size:0.79rem; line-height:1.55;" data-i18n="updates.token_hint">Stored on server with 0600 permissions and never shown again. Automatically used for GitHub checks and updates if the repository becomes private.</span>
@@ -4468,7 +4475,7 @@
     <!-- Notification Toast Container -->
     <div class="toast-container" id="toastContainer"></div>
 
-    <script type="module" src="app.js?v=3.2.46"></script>
+    <script type="module" src="app.js?v=3.2.47"></script>
 </body>
 
 </html>

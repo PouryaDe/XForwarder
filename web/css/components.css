@@ -6360,6 +6360,37 @@
     border: 1px dashed var(--line-strong);
 }
 
+.repo-token-input-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.repo-token-input-wrap.is-configured .form-control {
+    padding-inline-end: 40px;
+    border-color: color-mix(in srgb, var(--accent-emerald, #10b981) 45%, var(--line-strong));
+}
+
+.repo-token-input-wrap.is-configured .form-control::placeholder {
+    color: var(--ink-2, var(--text-secondary));
+    letter-spacing: 0.14em;
+    opacity: 0.9;
+}
+
+.repo-token-saved-check {
+    position: absolute;
+    inset-inline-end: 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.16);
+    color: var(--accent-emerald, #10b981);
+    pointer-events: none;
+}
+
 .updates-proxy-chips {
     display: flex;
     flex-wrap: wrap;
