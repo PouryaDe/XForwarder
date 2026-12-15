@@ -162,6 +162,7 @@ _write_bpftun_scripts_and_service() {
     local TUN_ID="$1" IFNAME="$2" ROLE="$3" LOCAL_REAL="$4" REMOTE_REAL="$5" IF_WAN="$6"
     local CARRIER="$7" PORT="$8" PSK="$9" SNI="${10}" DIRECTION="${11}"
     local LOCAL_SPOOF="${12}" REMOTE_SPOOF="${13}" LOCAL_TUN="${14}" REMOTE_TUN="${15}" MTU="${16}"
+    local CLIENT_PORT="${17:-0}"
 
     ensure_bpftun_artifacts || return 1
     apply_kernel_tuning
@@ -196,6 +197,7 @@ IF_WAN=${IF_WAN}
 LOCAL_TUN=${LOCAL_TUN}
 REMOTE_TUN=${REMOTE_TUN}
 MTU=${MTU}
+CLIENT_PORT=${CLIENT_PORT}
 EOF
     chmod 600 "$CFG_PATH"
 
@@ -232,7 +234,8 @@ assert len(mname) == 12
 open(dst, "wb").write(data.replace(b"bpftun_sl_00", mname))
 PY
 
-ip link add "\${IFNAME}" type veth peer name "\${PEER_IF}"
+HEX_ID=\$(printf '%02x' "\$(( TUN_ID & 255 ))")
+ip link add "\${IFNAME}" address "02:bf:70:00:01:\${HEX_ID}" type veth peer name "\${PEER_IF}" address "02:bf:70:00:02:\${HEX_ID}"
 sysctl -w "net.ipv6.conf.\${IFNAME}.disable_ipv6=1" >/dev/null 2>&1 || true
 sysctl -w "net.ipv6.conf.\${PEER_IF}.disable_ipv6=1" >/dev/null 2>&1 || true
 ip link set "\${IFNAME}" mtu "\${MTU}" arp off txqueuelen 1000
@@ -240,6 +243,7 @@ ip link set "\${PEER_IF}" mtu "\${MTU}" arp off txqueuelen 1000
 ip addr add "\${LOCAL_TUN}" dev "\${IFNAME}"
 ip link set "\${IFNAME}" up
 ip link set "\${PEER_IF}" up
+command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=2 >/dev/null 2>&1 || true
 
 if command -v ethtool >/dev/null 2>&1; then
     ethtool -K "\${IFNAME}" tso off gso off gro off tx off rx off >/dev/null 2>&1 || true
@@ -279,7 +283,7 @@ WAN_MAC=\$(cat "/sys/class/net/\${IF_WAN}/address")
     --local-spoof "\${LOCAL_SPOOF}" --remote-spoof "\${REMOTE_SPOOF}" \\
     --wan-ifindex "\${WAN_IDX}" --peer-ifindex "\${PEER_IDX}" \\
     --tun-mac "\${TUN_MAC}" --wan-mac "\${WAN_MAC}" \\
-    --port "\${PORT}" --psk "\${PSK}"
+    --port "\${PORT}" --client-port "\${CLIENT_PORT:-0}" --psk "\${PSK}"
 
 if command -v nft >/dev/null 2>&1; then
     MSS=\$(( MTU - 40 ))
@@ -454,6 +458,50 @@ ARG_SNI="dl.google.com"
 ARG_DIRECTION="direct"
 ARG_LOCAL_SPOOF=""
 ARG_REMOTE_SPOOF=""
+ARG_HALF_SPOOF=0
+ARG_CLIENT_PORT="0"
+
+pick_free_half_spoof_ip() {
+    local pref="${1:-1}"
+    local excl_id="${2:-}"
+    python3 - "$pref" "$excl_id" <<'PY'
+import glob, os, re, sys
+
+pref = int(sys.argv[1]) if sys.argv[1].isdigit() else 1
+pref = max(1, min(254, pref))
+excl_id = str(sys.argv[2] or "").strip()
+used = set()
+pat = re.compile(r"194\.225\.152\.(\d{1,3})\b")
+patterns = [
+    "/etc/bpftun/bpftun-*.conf",
+    "/etc/tcptun/tcptun-*.conf",
+    "/etc/udptun/udptun-*.conf",
+    "/etc/backhaul/bh-*.env",
+    "/usr/local/bin/ipip*-up.sh",
+    "/usr/local/bin/gre*-up.sh",
+    "/usr/local/bin/esp*-up.sh",
+]
+for g in patterns:
+    for p in glob.glob(g):
+        if excl_id and os.path.basename(p) == f"bpftun-{excl_id}.conf":
+            continue
+        try:
+            with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                txt = f.read(65536)
+            for m in pat.finditer(txt):
+                val = int(m.group(1))
+                if 1 <= val <= 254:
+                    used.add(val)
+        except Exception:
+            pass
+
+for cand in [pref] + list(range(1, 255)):
+    if cand not in used:
+        print(f"194.225.152.{cand}")
+        sys.exit(0)
+print(f"194.225.152.{pref}")
+PY
+}
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -468,11 +516,13 @@ while [ $# -gt 0 ]; do
         --wan) ARG_WAN="$2"; shift 2 ;;
         --carrier) ARG_CARRIER="$2"; shift 2 ;;
         --port) ARG_PORT="$2"; shift 2 ;;
+        --client-port) ARG_CLIENT_PORT="$2"; shift 2 ;;
         --psk) ARG_PSK="$2"; shift 2 ;;
         --sni) ARG_SNI="$2"; shift 2 ;;
         --direction) ARG_DIRECTION="$2"; shift 2 ;;
         --local-spoof) ARG_LOCAL_SPOOF="$2"; shift 2 ;;
         --remote-spoof) ARG_REMOTE_SPOOF="$2"; shift 2 ;;
+        --half-spoof) ARG_HALF_SPOOF=1; shift ;;
         --list-json) ACTION="list-json"; shift ;;
         *) shift ;;
     esac
@@ -500,6 +550,20 @@ if [ "$NON_INTERACTIVE" -eq 1 ]; then
             case "$ARG_DIRECTION" in direct|reverse) ;; *) msg_err "Invalid --direction: $ARG_DIRECTION"; exit 1 ;; esac
             validate_ipv4 "$ARG_LOCAL_IP" || { msg_err "Invalid local IP: $ARG_LOCAL_IP"; exit 1; }
             validate_ipv4 "$ARG_REMOTE_IP" || { msg_err "Invalid remote IP: $ARG_REMOTE_IP"; exit 1; }
+            if [ "$ARG_HALF_SPOOF" -eq 1 ]; then
+                if [ "$ARG_ROLE" = "iran" ]; then
+                    ARG_LOCAL_SPOOF="${ARG_LOCAL_SPOOF:-$ARG_LOCAL_IP}"
+                    if [ -z "$ARG_REMOTE_SPOOF" ]; then
+                        ARG_REMOTE_SPOOF="$(pick_free_half_spoof_ip "$ARG_ID" "$ARG_ID")"
+                    fi
+                else
+                    if [ -z "$ARG_LOCAL_SPOOF" ]; then
+                        ARG_LOCAL_SPOOF="$(pick_free_half_spoof_ip "$ARG_ID" "$ARG_ID")"
+                    fi
+                    ARG_REMOTE_SPOOF="${ARG_REMOTE_SPOOF:-$ARG_REMOTE_IP}"
+                fi
+                msg_info "Half-Spoof enabled (local_spoof=${ARG_LOCAL_SPOOF}, remote_spoof=${ARG_REMOTE_SPOOF})"
+            fi
             if [ -n "$ARG_LOCAL_SPOOF" ]; then
                 validate_ipv4 "$ARG_LOCAL_SPOOF" || { msg_err "Invalid local spoof IP: $ARG_LOCAL_SPOOF"; exit 1; }
             fi
@@ -533,6 +597,10 @@ if [ "$NON_INTERACTIVE" -eq 1 ]; then
             [[ "$PORT" =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || {
                 msg_err "Invalid --port (1..65535): $PORT"; exit 1;
             }
+            CLIENT_PORT="${ARG_CLIENT_PORT:-0}"
+            [[ "$CLIENT_PORT" =~ ^[0-9]+$ ]] && [ "$CLIENT_PORT" -ge 0 ] && [ "$CLIENT_PORT" -le 65535 ] || {
+                msg_err "Invalid --client-port (0..65535): $CLIENT_PORT"; exit 1;
+            }
             if ! [[ "$ARG_SNI" =~ ^[A-Za-z0-9.-]+$ ]]; then
                 msg_err "Invalid --sni: $ARG_SNI"; exit 1;
             fi
@@ -543,7 +611,7 @@ if [ "$NON_INTERACTIVE" -eq 1 ]; then
             _write_bpftun_scripts_and_service \
                 "$ARG_ID" "bpftun${ARG_ID}" "$ARG_ROLE" "$ARG_LOCAL_IP" "$ARG_REMOTE_IP" "$IF_WAN" \
                 "$ARG_CARRIER" "$PORT" "$PSK" "$ARG_SNI" "$ARG_DIRECTION" \
-                "$ARG_LOCAL_SPOOF" "$ARG_REMOTE_SPOOF" "$L_TUN" "$R_TUN" "$MTU"
+                "$ARG_LOCAL_SPOOF" "$ARG_REMOTE_SPOOF" "$L_TUN" "$R_TUN" "$MTU" "$CLIENT_PORT"
             exit $?
             ;;
         uninstall)

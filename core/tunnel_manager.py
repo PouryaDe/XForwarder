@@ -6,6 +6,7 @@ automatic rollback, manages lifecycle actions, and runs ICMP/PMTU diagnostics.
 """
 
 import base64
+import glob
 import io
 import ipaddress
 import json
@@ -39,6 +40,8 @@ try:
     )
     from core.tunnel_discovery import (
         TUNNEL_PROTOCOLS,
+        _DISCOVERY_CACHE,
+        _DISCOVERY_CACHE_LOCK,
         _pick_node_public_ipv4,
         discover_all_tunnels as _discover_all_tunnels_impl,
         discover_tunnels_fast as _discover_tunnels_fast_impl,
@@ -72,6 +75,8 @@ except ImportError:
     )
     from tunnel_discovery import (
         TUNNEL_PROTOCOLS,
+        _DISCOVERY_CACHE,
+        _DISCOVERY_CACHE_LOCK,
         _pick_node_public_ipv4,
         discover_all_tunnels as _discover_all_tunnels_impl,
         discover_tunnels_fast as _discover_tunnels_fast_impl,
@@ -102,6 +107,102 @@ _ROUTE_PATH_REGEX = re.compile(r"^/[a-zA-Z0-9._/-]{1,64}$")
 _ABS_FILE_PATH_REGEX = re.compile(r"^/[a-zA-Z0-9_./+-]{1,256}$")
 _REALITY_PBK_REGEX = re.compile(r"^[A-Za-z0-9_-]{40,48}={0,2}$")
 _HEX_SID_REGEX = re.compile(r"^[0-9a-fA-F]{0,16}$")
+
+
+_HALF_SPOOF_OCTET_REGEX = re.compile(r"194\.225\.152\.(\d{1,3})\b")
+
+
+def allocate_free_half_spoof_ip(
+    preferred_octet: int = 1,
+    exclude_record_id: str = "",
+    extra_used: Optional[Set[str]] = None,
+    tunnels_path_override: Optional[str] = None,
+) -> str:
+    """
+    Returns the first unused `194.225.152.<X>` Half-Spoof IP across managed tunnels,
+    cached discovered pairs, and local tunnel configuration files, starting at
+    `preferred_octet` (falling back sequentially from .1 to .254 on collision).
+    """
+    try:
+        pref = max(1, min(254, int(preferred_octet or 1)))
+    except (TypeError, ValueError):
+        pref = 1
+
+    excl = str(exclude_record_id or "").strip()
+    used: Set[int] = set()
+
+    def _add_ip(val: Any) -> None:
+        m = _HALF_SPOOF_OCTET_REGEX.search(str(val or ""))
+        if m:
+            oct_val = int(m.group(1))
+            if 1 <= oct_val <= 254:
+                used.add(oct_val)
+
+    for ip_str in extra_used or ():
+        _add_ip(ip_str)
+
+    try:
+        for rec in load_managed_tunnels(tunnels_path_override):
+            rec_id = str(rec.get("id") or "").strip()
+            rec_key = f"{rec.get('protocol', '')}:{rec.get('tunnel_id', '')}"
+            if excl and excl in (rec_id, rec_key):
+                continue
+            _add_ip(rec.get("local_spoof"))
+            _add_ip(rec.get("remote_spoof"))
+    except Exception:
+        pass
+
+    try:
+        with _DISCOVERY_CACHE_LOCK:
+            cached = _DISCOVERY_CACHE.get("data") or _DISCOVERY_CACHE.get("stale") or {}
+            cached_tuns = list(cached.get("tunnels") or [])
+        for pair in cached_tuns:
+            if not isinstance(pair, dict):
+                continue
+            ir = pair.get("iran") or {}
+            kh = pair.get("kharej") or {}
+            pair_id = str(pair.get("record_id") or "").strip()
+            pair_key = f"{pair.get('protocol', '')}:{ir.get('id') or kh.get('id') or ''}"
+            if excl and excl in (pair_id, pair_key):
+                continue
+            _add_ip(pair.get("local_spoof"))
+            _add_ip(pair.get("remote_spoof"))
+            _add_ip(ir.get("local_spoof"))
+            _add_ip(ir.get("remote_spoof"))
+            _add_ip(kh.get("local_spoof"))
+            _add_ip(kh.get("remote_spoof"))
+    except Exception:
+        pass
+
+    if os.name != "nt":
+        excl_bpftun_file = ""
+        if excl.startswith("bpf_tun:") and excl.split(":", 1)[1].isdigit():
+            excl_bpftun_file = f"bpftun-{excl.split(':', 1)[1]}.conf"
+        for pattern in (
+            "/etc/bpftun/bpftun-*.conf",
+            "/etc/tcptun/tcptun-*.conf",
+            "/etc/udptun/udptun-*.conf",
+            "/etc/backhaul/bh-*.env",
+            "/usr/local/bin/ipip*-up.sh",
+            "/usr/local/bin/gre*-up.sh",
+            "/usr/local/bin/esp*-up.sh",
+        ):
+            for path in glob.glob(pattern):
+                if excl_bpftun_file and os.path.basename(path) == excl_bpftun_file:
+                    continue
+                try:
+                    with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                        for m in _HALF_SPOOF_OCTET_REGEX.finditer(f.read(65536)):
+                            oct_val = int(m.group(1))
+                            if 1 <= oct_val <= 254:
+                                used.add(oct_val)
+                except Exception:
+                    pass
+
+    for cand in [pref] + list(range(1, 255)):
+        if cand not in used:
+            return f"194.225.152.{cand}"
+    return f"194.225.152.{pref}"
 
 
 def _validate_host_port(val: str) -> bool:
@@ -508,13 +609,15 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
             return False, "gre_key must be between 1 and 4294967295", {}
         clean["gre_key"] = gkey
 
+    exclude_rec_id = str(raw.get("_exclude_record_id") or raw.get("id") or raw.get("record_id") or "").strip()
+
     if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "backhaul") and clean.get("carrier") != "4in6":
         ls = str(raw.get("local_spoof", "") or "").strip()
         rs = str(raw.get("remote_spoof", "") or "").strip()
         half_spoof = bool(raw.get("half_spoof", False))
         if half_spoof:
             ls = ls or clean["iran_public_ip"]
-            rs = rs or f"194.225.152.{tid}"
+            rs = rs or allocate_free_half_spoof_ip(tid, exclude_record_id=exclude_rec_id)
         elif ls and not rs:
             rs = clean["kharej_public_ip"]
         elif rs and not ls:
@@ -629,7 +732,12 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
 
     if proto == "bpf_tun":
         ok_b, err_b = validate_bpftun_fields(
-            raw, clean, tid, is_valid_ipv4=_is_valid_ipv4, psk_regex=_PSK_SAFE_REGEX,
+            raw,
+            clean,
+            tid,
+            is_valid_ipv4=_is_valid_ipv4,
+            psk_regex=_PSK_SAFE_REGEX,
+            half_spoof_allocator=lambda pref: allocate_free_half_spoof_ip(pref, exclude_record_id=exclude_rec_id),
         )
         if not ok_b:
             return False, err_b or "Invalid BPF-TUN parameters", {}
@@ -1942,6 +2050,7 @@ def _collect_rebuild_cfg(
 
     meta = TUNNEL_PROTOCOLS[proto]
     raw_cfg: Dict[str, Any] = {
+        "_exclude_record_id": str((mrec or {}).get("id") or f"{proto}:{iran_tid}"),
         "protocol": proto,
         "iran_node_id": iran_nid,
         "kharej_node_id": kharej_nid,

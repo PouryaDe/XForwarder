@@ -1106,7 +1106,7 @@ async function refreshTunnelRecommendation() {
         const wizRsEl = document.getElementById("wizRemoteSpoof");
         if (wizRsEl) {
             const tidNum = Math.min(254, Math.max(1, parseInt(rec.tunnel_id || "1", 10) || 1));
-            wizRsEl.placeholder = `e.g. 194.225.152.${tidNum}`;
+            wizRsEl.placeholder = `e.g. ${pickFreeHalfSpoofIp(tidNum)}`;
         }
 
         const bn = rec.bottleneck || {};
@@ -1391,13 +1391,40 @@ function pollTunnelDeploymentJob(jobId, prevTunnelKeys = null, pollToken = "") {
     });
 }
 
-function applyHalfSpoofInputs(lsId, rsId, iranIp, rawTunnelId) {
+function pickFreeHalfSpoofIp(preferredOctet, excludeIdx = -1) {
+    const pref = (Number.isFinite(preferredOctet) && preferredOctet >= 1 && preferredOctet <= 254) ? preferredOctet : 1;
+    const used = new Set();
+    const re = /194\.225\.152\.(\d{1,3})\b/;
+    const recordIp = val => {
+        const m = re.exec(String(val || ""));
+        if (m) {
+            const o = parseInt(m[1], 10);
+            if (o >= 1 && o <= 254) used.add(o);
+        }
+    };
+    (cachedTunnels || []).forEach((tun, idx) => {
+        if (idx === excludeIdx || !tun) return;
+        recordIp(tun.local_spoof);
+        recordIp(tun.remote_spoof);
+        recordIp(tun.iran?.local_spoof);
+        recordIp(tun.iran?.remote_spoof);
+        recordIp(tun.kharej?.local_spoof);
+        recordIp(tun.kharej?.remote_spoof);
+    });
+    if (!used.has(pref)) return `194.225.152.${pref}`;
+    for (let cand = 1; cand <= 254; cand++) {
+        if (!used.has(cand)) return `194.225.152.${cand}`;
+    }
+    return `194.225.152.${pref}`;
+}
+
+function applyHalfSpoofInputs(lsId, rsId, iranIp, rawTunnelId, excludeIdx = -1) {
     const tidRaw = parseInt(rawTunnelId || "1", 10);
     const octet = (Number.isFinite(tidRaw) && tidRaw >= 1 && tidRaw <= 254) ? tidRaw : 1;
     const lsEl = document.getElementById(lsId);
     const rsEl = document.getElementById(rsId);
     if (lsEl && iranIp) lsEl.value = String(iranIp).trim();
-    if (rsEl) rsEl.value = `194.225.152.${octet}`;
+    if (rsEl) rsEl.value = pickFreeHalfSpoofIp(octet, excludeIdx);
 }
 
 function syncRebuildCarrierVisibility() {
@@ -1594,7 +1621,7 @@ export function openRebuildTunnelModal(idx) {
         if (lsEl) lsEl.value = hasCustomSpoof ? curLs : "";
         if (rsEl) {
             const tidNum = Math.min(254, Math.max(1, parseInt(ir?.id || "1", 10) || 1));
-            rsEl.placeholder = `e.g. 194.225.152.${tidNum}`;
+            rsEl.placeholder = `e.g. ${pickFreeHalfSpoofIp(tidNum, rebuildTargetIdx)}`;
             rsEl.value = hasCustomSpoof ? curRs : "";
         }
     }
@@ -2299,7 +2326,7 @@ export function initTunnelsSection() {
         const rsEl = document.getElementById("wizRemoteSpoof");
         if (rsEl) {
             const tidNum = Math.min(254, Math.max(1, parseInt(document.getElementById("wizTunnelId")?.value || "1", 10) || 1));
-            rsEl.placeholder = `e.g. 194.225.152.${tidNum}`;
+            rsEl.placeholder = `e.g. ${pickFreeHalfSpoofIp(tidNum)}`;
         }
     });
     document.getElementById("wizIranNode")?.addEventListener("change", refreshTunnelRecommendation);
@@ -2316,7 +2343,7 @@ export function initTunnelsSection() {
         const tun = cachedTunnels[rebuildTargetIdx];
         if (!tun || !tun.iran) return;
         const iranIp = tun.iran.local_real || getNodeById(tun.iran.node_id)?.host || "";
-        applyHalfSpoofInputs("rebLocalSpoof", "rebRemoteSpoof", iranIp, tun.iran.id);
+        applyHalfSpoofInputs("rebLocalSpoof", "rebRemoteSpoof", iranIp, tun.iran.id, rebuildTargetIdx);
     });
     document.getElementById("btnRebClearSpoof")?.addEventListener("click", () => {
         const lsEl = document.getElementById("rebLocalSpoof");

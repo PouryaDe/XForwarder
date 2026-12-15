@@ -12,6 +12,7 @@
 #endif
 #endif
 
+#define TC_ACT_UNSPEC (-1)
 #define TC_ACT_OK   0
 #define TC_ACT_SHOT 2
 
@@ -441,7 +442,9 @@ int bpftun_tc_encap(struct __sk_buff *skb)
         if (bpf_skb_store_bytes(skb, 14U + 20U, &esp, sizeof(esp), 0) < 0)
             return TC_ACT_SHOT;
     } else if (slot->carrier == BPFTUN_CARRIER_QUIC_UDP) {
-        bpftun_u16 dyn_port = (bpftun_u16)(49152U + (sym_hash & 0x3fffU));
+        bpftun_u16 dyn_port = slot->client_port
+            ? slot->client_port
+            : (bpftun_u16)(49152U + (sym_hash & 0x3fffU));
         struct bpftun_udphdr udp;
         udp.source = slot->is_server ? bpf_htons(slot->wan_port) : bpf_htons(dyn_port);
         udp.dest = slot->is_server ? bpf_htons(dyn_port) : bpf_htons(slot->wan_port);
@@ -521,33 +524,33 @@ int bpftun_tc_decap(struct __sk_buff *skb)
     bpftun_u32 key = 0;
     struct bpftun_slot *slot = bpf_map_lookup_elem(&bpftun_sl_00, &key);
     if (!slot || slot->magic != BPFTUN_MAGIC)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     if (skb->len < 14U + 20U)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     struct bpftun_ethhdr eth;
     if (bpf_skb_load_bytes(skb, 0, &eth, sizeof(eth)) < 0)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
     if (eth.h_proto != bpf_htons(ETH_P_IP))
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     struct bpftun_iphdr ip;
     if (bpf_skb_load_bytes(skb, 14U, &ip, sizeof(ip)) < 0)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     bpftun_u32 ihl = ((bpftun_u32)(ip.ver_ihl & 0x0f)) * 4U;
     if ((ip.ver_ihl >> 4) != 4U || ihl < 20U || ihl > 60U)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     if (ip.daddr != slot->local_ip)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
     if (ip.saddr != slot->remote_ip && (!slot->remote_spoof_ip || ip.saddr != slot->remote_spoof_ip))
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     bpftun_u32 ip_tot = (bpftun_u32)bpf_ntohs(ip.tot_len);
     if (ip_tot < ihl || 14U + ip_tot > skb->len)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     bpftun_u32 strip_len = 0;
     bpftun_u32 inner_len = 0;
@@ -555,35 +558,47 @@ int bpftun_tc_decap(struct __sk_buff *skb)
 
     if (slot->carrier == BPFTUN_CARRIER_ESP_SLIM) {
         if (ip.protocol != IPPROTO_ESP || ip_tot < ihl + 8U + 20U)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
         struct bpftun_esphdr esp;
         if (bpf_skb_load_bytes(skb, 14U + ihl, &esp, sizeof(esp)) < 0)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
         if (esp.spi != slot->spi)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
         nonce = bpf_ntohl(esp.seq_no);
         strip_len = ihl + 8U;
         inner_len = ip_tot - strip_len;
     } else if (slot->carrier == BPFTUN_CARRIER_QUIC_UDP) {
         if (ip.protocol != IPPROTO_UDP || ip_tot < ihl + 8U + 5U + 20U)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
         struct bpftun_udphdr udp;
         if (bpf_skb_load_bytes(skb, 14U + ihl, &udp, sizeof(udp)) < 0)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
         bpftun_u16 sp = bpf_ntohs(udp.source);
         bpftun_u16 dp = bpf_ntohs(udp.dest);
         if (slot->is_server) {
-            if (dp != slot->wan_port || (sp != slot->wan_port && sp < 49152U))
-                return TC_ACT_OK;
+            if (dp != slot->wan_port)
+                return TC_ACT_UNSPEC;
+            if (slot->client_port) {
+                if (sp != slot->client_port)
+                    return TC_ACT_UNSPEC;
+            } else if (sp != slot->wan_port && sp < 49152U) {
+                return TC_ACT_UNSPEC;
+            }
         } else {
-            if (sp != slot->wan_port || (dp != slot->wan_port && dp < 49152U))
-                return TC_ACT_OK;
+            if (sp != slot->wan_port)
+                return TC_ACT_UNSPEC;
+            if (slot->client_port) {
+                if (dp != slot->client_port)
+                    return TC_ACT_UNSPEC;
+            } else if (dp != slot->wan_port && dp < 49152U) {
+                return TC_ACT_UNSPEC;
+            }
         }
         bpftun_u8 qhdr[5];
         if (bpf_skb_load_bytes(skb, 14U + ihl + 8U, qhdr, sizeof(qhdr)) < 0)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
         if ((qhdr[0] & 0xe3U) != 0x43U)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
         bpftun_u32 masked_pn = ((bpftun_u32)qhdr[1] << 24) | ((bpftun_u32)qhdr[2] << 16) |
                                ((bpftun_u32)qhdr[3] << 8) | (bpftun_u32)qhdr[4];
         nonce = masked_pn ^ slot->spi;
@@ -591,37 +606,37 @@ int bpftun_tc_decap(struct __sk_buff *skb)
         inner_len = ip_tot - strip_len;
     } else if (slot->carrier == BPFTUN_CARRIER_FAKE_TCP) {
         if (ip.protocol != IPPROTO_TCP || ip_tot < ihl + 20U)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
         struct bpftun_tcphdr tcp;
         if (bpf_skb_load_bytes(skb, 14U + ihl, &tcp, sizeof(tcp)) < 0)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
         bpftun_u16 sp = bpf_ntohs(tcp.source);
         bpftun_u16 dp = bpf_ntohs(tcp.dest);
         if (slot->is_server) {
             if (dp != slot->wan_port)
-                return TC_ACT_OK;
+                return TC_ACT_UNSPEC;
         } else {
             if (sp != slot->wan_port)
-                return TC_ACT_OK;
+                return TC_ACT_UNSPEC;
             if (slot->client_port != 0 && dp != slot->client_port)
-                return TC_ACT_OK;
+                return TC_ACT_UNSPEC;
         }
         if (tcp.flags & 0x07U) /* FIN | SYN | RST -> let kernel socket handle */
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
 
         bpftun_u32 tcph_len = ((bpftun_u32)(tcp.doff_res >> 4)) * 4U;
         if (tcph_len < 20U || tcph_len > 60U || ip_tot <= ihl + tcph_len)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
 
         bpftun_u32 tcp_plen = ip_tot - ihl - tcph_len;
         if (tcp_plen < 5U)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
 
         bpftun_u8 tlshdr[5];
         if (bpf_skb_load_bytes(skb, 14U + ihl + tcph_len, tlshdr, sizeof(tlshdr)) < 0)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
         if (tlshdr[0] != 0x17U || tlshdr[1] != 0x03U || tlshdr[2] != 0x03U)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
 
         bpftun_u32 rec_len = ((bpftun_u32)tlshdr[3] << 8) | (bpftun_u32)tlshdr[4];
         bpftun_u32 tcp_seq_val = bpf_ntohl(tcp.seq);
@@ -644,26 +659,26 @@ int bpftun_tc_decap(struct __sk_buff *skb)
         }
 
         if (rec_len < 20U || rec_len > 1460U || 5U + rec_len != tcp_plen)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
 
         nonce = tcp_seq_val;
         strip_len = ihl + tcph_len + 5U;
         inner_len = rec_len;
     } else {
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
     }
 
     if (inner_len < 20U || inner_len > 1460U)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     bpftun_u32 peek4 = 0;
     if (bpf_skb_load_bytes(skb, 14U + strip_len, &peek4, 4) < 0)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
     peek4 ^= (bpftun_u32)bpftun_keystream64(slot->psk_k0, slot->psk_k1, nonce, 0U);
     bpftun_u8 *pbytes = (bpftun_u8 *)&peek4;
     bpftun_u16 peek_tot = ((bpftun_u16)pbytes[2] << 8) | (bpftun_u16)pbytes[3];
     if ((pbytes[0] >> 4) != 4U || peek_tot != (bpftun_u16)inner_len)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     if (slot->carrier == BPFTUN_CARRIER_FAKE_TCP) {
         struct bpftun_tcphdr tcp_upd;

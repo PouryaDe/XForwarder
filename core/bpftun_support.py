@@ -47,6 +47,7 @@ def validate_bpftun_fields(
     *,
     is_valid_ipv4: Callable[[str], bool],
     psk_regex: re.Pattern,
+    half_spoof_allocator: Optional[Callable[[int], str]] = None,
 ) -> Tuple[bool, Optional[str]]:
     """Validates and normalizes `bpf_tun` payload fields into `clean`."""
     carrier = str(raw.get("carrier", "esp-slim") or "esp-slim").strip().lower()
@@ -93,7 +94,8 @@ def validate_bpftun_fields(
     rs = str(raw.get("remote_spoof", "") or "").strip()
     if bool(raw.get("half_spoof", False)):
         ls = ls or clean["iran_public_ip"]
-        rs = rs or f"194.225.152.{tid}"
+        if not rs:
+            rs = half_spoof_allocator(tid) if callable(half_spoof_allocator) else f"194.225.152.{tid}"
     elif ls and not rs:
         rs = clean["kharej_public_ip"]
     elif rs and not ls:

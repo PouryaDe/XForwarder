@@ -125,6 +125,7 @@ static int cmd_init_map(int argc, char **argv)
     uint32_t wan_idx = (uint32_t)strtoul(arg_val(argc, argv, "--wan-ifindex", "0"), NULL, 10);
     uint32_t peer_idx = (uint32_t)strtoul(arg_val(argc, argv, "--peer-ifindex", "0"), NULL, 10);
     uint16_t port = (uint16_t)strtoul(arg_val(argc, argv, "--port", "8443"), NULL, 10);
+    uint16_t client_port = (uint16_t)strtoul(arg_val(argc, argv, "--client-port", "0"), NULL, 10);
     uint8_t is_srv = (uint8_t)(atoi(arg_val(argc, argv, "--is-server", "0")) ? 1 : 0);
 
     if (!pin || !*local_ip || !*remote_ip || wan_idx == 0 || peer_idx == 0) {
@@ -162,7 +163,7 @@ static int cmd_init_map(int argc, char **argv)
     slot.wan_ifindex = wan_idx;
     slot.peer_veth_ifindex = peer_idx;
     slot.wan_port = port;
-    slot.client_port = 0;
+    slot.client_port = client_port;
     slot.tx_seq = 0x10000U;
     slot.peer_seq = 0U;
     slot.carrier = parse_carrier(carrier_str);

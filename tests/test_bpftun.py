@@ -281,6 +281,41 @@ class TestBpfTunSuite(unittest.TestCase):
         self.assertIn("disable_ipv6=1", sh_src)
         self.assertIn("tcp flags & (syn|ack) == (syn|ack)", sh_src)
         self.assertIn("Invalid --psk characters", sh_src)
+        self.assertIn("--half-spoof", sh_src)
+        self.assertIn("pick_free_half_spoof_ip", sh_src)
+
+    def test_collision_free_half_spoof_allocator(self):
+        managed = [
+            {"id": "rec-1", "protocol": "bpf_tun", "tunnel_id": 1, "local_spoof": "198.51.100.10", "remote_spoof": "194.225.152.1"},
+            {"id": "rec-2", "protocol": "ipip_fou", "tunnel_id": 2, "local_spoof": "198.51.100.10", "remote_spoof": "194.225.152.2"},
+        ]
+        with patch("core.tunnel_manager.load_managed_tunnels", return_value=managed), \
+             patch.dict(tunnel_discovery._DISCOVERY_CACHE, {"data": None, "stale": None}):
+            self.assertEqual(tunnel_manager.allocate_free_half_spoof_ip(1), "194.225.152.3")
+            # Excluding rec-1 preserves its own .1 during rebuild
+            self.assertEqual(tunnel_manager.allocate_free_half_spoof_ip(1, exclude_record_id="rec-1"), "194.225.152.1")
+
+            ok_b, err_b, clean_b = tunnel_manager.validate_create_tunnel_payload(
+                self._base_payload(tunnel_id=1, carrier="quic-udp", half_spoof=True)
+            )
+            self.assertTrue(ok_b, err_b)
+            self.assertEqual(clean_b["remote_spoof"], "194.225.152.3")
+
+            ok_i, err_i, clean_i = tunnel_manager.validate_create_tunnel_payload({
+                "label": "IPIP #1",
+                "protocol": "ipip_fou",
+                "iran_node_id": "primary",
+                "kharej_node_id": "node-de",
+                "tunnel_id": 1,
+                "iran_public_ip": "198.51.100.10",
+                "kharej_public_ip": "203.0.113.20",
+                "subnet_prefix": "10.81.1",
+                "carrier": "fou",
+                "port": 51820,
+                "half_spoof": True,
+            })
+            self.assertTrue(ok_i, err_i)
+            self.assertEqual(clean_i["remote_spoof"], "194.225.152.3")
 
 
 if __name__ == "__main__":

@@ -15,5 +15,7 @@
 ```bash
 sudo bash bpftun.sh --non-interactive --action install \
   --id 1 --role iran --local-ip <IRAN_IP> --remote-ip <KHAREJ_IP> \
-  --carrier esp-slim --psk <SHARED_PSK>
+  --carrier quic-udp --port 8443 --psk <SHARED_PSK> --half-spoof
 ```
+
+> پرچم `--half-spoof` به صورت خودکار اولین آی‌پی آزاد رنج `194.225.152.x` را (بدون تداخل با سایر تانل‌های موجود روی هاست) برای مسیر برگشت انتخاب می‌کند.
