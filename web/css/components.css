@@ -6331,7 +6331,7 @@
     display: grid;
     grid-template-columns: minmax(230px, 1fr) minmax(260px, 1.35fr);
     gap: 16px;
-    align-items: start;
+    align-items: end;
 }
 
 .updates-transport-field {
@@ -6351,9 +6351,10 @@
 
 .updates-transport-hint {
     justify-content: center;
+    box-sizing: border-box;
     min-height: 42px;
-    padding: 10px 14px;
-    margin-top: 22px;
+    padding: 9px 14px;
+    margin-top: 0;
     border-radius: 10px;
     background: rgba(150, 150, 150, 0.04);
     border: 1px dashed var(--line-strong);
