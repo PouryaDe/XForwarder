@@ -21,11 +21,12 @@ import ssl
 import ipaddress
 import shlex
 import re
+import base64
 from contextlib import contextmanager
 from typing import Dict, Any, Tuple, Optional, List, Set
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-APP_VERSION = "1.30.0"
+APP_VERSION = "1.31.0"
 
 _GITHUB_REPO_URL = "https://github.com/PouryaDe/XForwarder.git"
 _GITHUB_API_URL = "https://api.github.com/repos/PouryaDe/XForwarder/commits/main"
@@ -36,6 +37,93 @@ _EXCLUDED_SYSTEM_PORTS = {22, 25, 53, 80, 443, 3306, 5432, 6379, 27017}
 _REMOTE_VERSION_CACHE: Dict[str, Any] = {"data": None, "key": None, "expires": 0}
 _REMOTE_VERSION_LOCK = threading.Lock()
 _IFACE_ROUTE_LOCK = threading.Lock()
+_REPO_TOKEN_PATHS = ("/etc/xforwarder/.repo_token", "/etc/forward-manager/.repo_token")
+
+
+def _get_repo_token() -> str:
+    """Resolves GitHub private-repo token from env or root-only token file."""
+    for env_key in ("XFWD_REPO_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            return val
+    for token_path in _REPO_TOKEN_PATHS:
+        try:
+            if os.path.isfile(token_path):
+                with open(token_path, "r", encoding="utf-8", errors="ignore") as f:
+                    val = f.read().strip()
+                    if val:
+                        return val
+        except OSError:
+            pass
+    return ""
+
+
+def get_repo_token_status() -> Dict[str, Any]:
+    """Returns write-only token registration state without ever exposing the secret."""
+    for env_key in ("XFWD_REPO_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"):
+        if (os.environ.get(env_key) or "").strip():
+            return {"configured": True, "source": "env"}
+    for token_path in _REPO_TOKEN_PATHS:
+        try:
+            if os.path.isfile(token_path):
+                with open(token_path, "r", encoding="utf-8", errors="ignore") as f:
+                    if f.read().strip():
+                        return {"configured": True, "source": "file"}
+        except OSError:
+            pass
+    return {"configured": False, "source": "none"}
+
+
+def save_repo_token(token: str) -> Tuple[bool, str]:
+    """Validates and atomically stores the GitHub repo token with 0600 permissions."""
+    if not isinstance(token, str):
+        return False, "Invalid token format"
+    tok = token.strip()
+    if not tok:
+        return False, "Token cannot be empty"
+    if any(c.isspace() or ord(c) < 32 for c in tok):
+        return False, "Token must not contain spaces or control characters"
+    if len(tok) < 10 or len(tok) > 512:
+        return False, "Token length must be between 10 and 512 characters"
+
+    target = _REPO_TOKEN_PATHS[0]
+    parent = os.path.dirname(target)
+    tmp_path = f"{target}.tmp.{os.getpid()}.{threading.get_ident()}"
+    try:
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        # Create temp file directly with 0600 mode to avoid a world-readable TOCTOU window.
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(tok + "\n")
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_path, target)
+    except OSError as exc:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        return False, f"Failed to persist token: {exc}"
+
+    invalidate_remote_version_cache()
+    return True, "Token saved"
+
+
+def clear_repo_token() -> Tuple[bool, str]:
+    """Removes any persisted GitHub repo token files."""
+    for token_path in _REPO_TOKEN_PATHS:
+        try:
+            os.remove(token_path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            return False, f"Failed to remove token: {exc}"
+    invalidate_remote_version_cache()
+    return True, "Token removed"
 
 
 def invalidate_remote_version_cache() -> None:
@@ -593,12 +681,11 @@ def _fetch_github_commit_single(
         "User-Agent": "XForwarder-Updater/1.0",
         "Accept": "application/vnd.github.v3+json",
     }
-    gh_token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    if gh_token:
-        headers["Authorization"] = f"Bearer {gh_token.strip()}"
-
+    gh_token = _get_repo_token()
     api_url = build_mirror_api_url(mirror_url) if mode == "mirror" else _GITHUB_API_URL
     git_url = build_mirror_git_url(mirror_url) if mode == "mirror" else _GITHUB_REPO_URL
+    if gh_token and api_url.startswith("https://api.github.com/"):
+        headers["Authorization"] = f"Bearer {gh_token}"
 
     result = {
         "remote_commit": None,
@@ -666,7 +753,10 @@ def _fetch_github_commit_single(
                     if resp.status == 200 and _parse_api_json(resp.read().decode("utf-8")):
                         return True
         except Exception as e:
-            last_err = str(e)
+            err_str = str(e)
+            if gh_token:
+                err_str = err_str.replace(gh_token, "***")
+            last_err = err_str
 
         # 2. Fallback: git ls-remote (works reliably even on API rate limits or Git mirrors)
         try:
@@ -675,6 +765,9 @@ def _fetch_github_commit_single(
             env["GIT_HTTP_LOW_SPEED_LIMIT"] = "1024"
             env["GIT_HTTP_LOW_SPEED_TIME"] = "5"
             git_cmd = ["git"]
+            if gh_token and git_url.startswith("https://github.com/"):
+                basic_auth = base64.b64encode(f"x-access-token:{gh_token}".encode("utf-8")).decode("ascii")
+                git_cmd.extend(["-c", f"http.https://github.com/.extraheader=AUTHORIZATION: basic {basic_auth}"])
             if active_proxy:
                 git_cmd.extend(["-c", f"http.proxy={active_proxy}"])
             git_cmd.extend(["ls-remote", git_url, "refs/heads/main"])
@@ -686,7 +779,10 @@ def _fetch_github_commit_single(
                     result["remote_commit_msg"] = "Latest release on main"
                     return True
             elif res.stderr.strip() and not last_err:
-                last_err = res.stderr.strip().splitlines()[-1]
+                err_line = res.stderr.strip().splitlines()[-1]
+                if gh_token:
+                    err_line = err_line.replace(gh_token, "***")
+                last_err = err_line
         except Exception as e:
             if not last_err:
                 last_err = str(e)

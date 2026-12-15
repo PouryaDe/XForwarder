@@ -291,6 +291,249 @@ class TestSystemUpdateTransports(unittest.TestCase):
         self.assertIn("_xfwd_cleanup_temp_routes", sh)
         with open(os.path.join(BASE_DIR, "core", "service_manager.py"), "r", encoding="utf-8") as smf:
             self.assertIn("NONINTERACTIVE=1", smf.read())
+        self.assertIn("_xfwd_get_repo_token", sh)
+        self.assertIn("_xfwd_save_repo_token", sh)
+        self.assertIn("_xfwd_git_basic_header", sh)
+        self.assertIn("https://api.github.com/repos/PouryaDe/XForwarder/tarball/main", sh)
+        self.assertIn("uninstall_xforwarder()", sh)
+        self.assertNotIn("github_pat_", sh)
+
+    def test_private_repo_token_resolution_and_git_auth(self):
+        import tempfile
+        from unittest import mock
+        from core import service_manager as sm
+
+        # 1. File fallback when env vars are absent
+        with tempfile.TemporaryDirectory() as td:
+            tok_file = os.path.join(td, ".repo_token")
+            with open(tok_file, "w", encoding="utf-8") as f:
+                f.write("  test_pat_from_file  \n")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                for k in ("XFWD_REPO_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"):
+                    os.environ.pop(k, None)
+                with mock.patch.object(sm, "_REPO_TOKEN_PATHS", (tok_file,)):
+                    self.assertEqual(sm._get_repo_token(), "test_pat_from_file")
+
+        # 2. _fetch_github_commit_single passes Bearer header & git extraheader on direct mode, not mirror
+        captured = {"headers": None, "git_cmd": None}
+
+        class _FakeResp:
+            status = 200
+            def read(self):
+                return b'{"sha": "abcdef1234567", "commit": {"message": "ok", "author": {"date": "2026-12-15T00:00:00Z"}}}'
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        def _fake_urlopen(req, timeout=4.0):
+            captured["headers"] = dict(req.header_items())
+            return _FakeResp()
+
+        with mock.patch.dict(os.environ, {"XFWD_REPO_TOKEN": "tok_secret_123"}):
+            with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+                ok, data, err = sm._fetch_github_commit_single("direct", timeout=2.0)
+                self.assertTrue(ok)
+                self.assertIsNone(err)
+                self.assertEqual(data["remote_commit"], "abcdef1")
+                self.assertEqual(captured["headers"].get("Authorization"), "Bearer tok_secret_123")
+
+            # Git ls-remote fallback should include extraheader and scrub token from errors
+            def _fake_run(cmd, **kwargs):
+                captured["git_cmd"] = cmd
+                return mock.Mock(returncode=1, stdout="", stderr="fatal: auth failed for tok_secret_123")
+
+            with mock.patch("urllib.request.urlopen", side_effect=OSError("api down")):
+                with mock.patch("subprocess.run", side_effect=_fake_run):
+                    ok2, _, err2 = sm._fetch_github_commit_single("direct", timeout=2.0)
+                    self.assertFalse(ok2)
+                    self.assertTrue(any("http.https://github.com/.extraheader=AUTHORIZATION: basic " in c for c in captured["git_cmd"]))
+                    self.assertNotIn("tok_secret_123", err2 or "")
+
+            # Mirror mode must not leak GitHub PAT to third-party mirror
+            captured["headers"] = None
+            with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+                ok3, _, _ = sm._fetch_github_commit_single("mirror", mirror_url="https://mirror.example.com", timeout=2.0)
+                self.assertTrue(ok3)
+                self.assertNotIn("Authorization", captured["headers"])
+
+    def test_write_only_repo_token_helpers_api_and_ui(self):
+        import tempfile
+        from unittest import mock
+        from core import service_manager as sm
+
+        secret_val = "github_pat_11TESTVALUE_0123456789abcdef"
+        with tempfile.TemporaryDirectory() as td:
+            tok_file = os.path.join(td, ".repo_token")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                for k in ("XFWD_REPO_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"):
+                    os.environ.pop(k, None)
+                with mock.patch.object(sm, "_REPO_TOKEN_PATHS", (tok_file,)):
+                    # Validation rejections
+                    self.assertFalse(sm.save_repo_token("short")[0])
+                    self.assertFalse(sm.save_repo_token("bad token with space")[0])
+                    self.assertEqual(sm.get_repo_token_status(), {"configured": False, "source": "none"})
+
+                    # Save, inspect status (must never include secret), and clear
+                    ok_s, _ = sm.save_repo_token(f"  {secret_val}  ")
+                    self.assertTrue(ok_s)
+                    st = sm.get_repo_token_status()
+                    self.assertEqual(st, {"configured": True, "source": "file"})
+                    self.assertEqual(sm._get_repo_token(), secret_val)
+
+                    # HTTP API verification
+                    cfg_tok = load_config()
+                    sec_tok = str(cfg_tok.get("web", {}).get("secret_path", "")).strip().strip("/")
+                    sec_prefix = f"/{sec_tok}" if sec_tok else ""
+                    server = HTTPServer(("127.0.0.1", 0), XForwarderWebHandler)
+                    port = server.server_port
+                    threading.Thread(target=server.serve_forever, daemon=True).start()
+                    sess_tok = "test_repo_token_api_sess"
+                    with SESSION_LOCK:
+                        ACTIVE_SESSIONS[sess_tok] = {
+                            "username": "admin",
+                            "created_at": 9999999999.0,
+                            "last_active": 9999999999.0,
+                            "expires_at": 9999999999.0,
+                        }
+                    try:
+                        # Unauth GET -> 401
+                        with self.assertRaises(urllib.error.HTTPError) as ctx_unauth:
+                            urllib.request.urlopen(f"http://127.0.0.1:{port}{sec_prefix}/api/system/update/token", timeout=3.0)
+                        self.assertEqual(ctx_unauth.exception.code, 401)
+
+                        # Bad Origin CSRF on POST & DELETE -> 403
+                        bad_post_csrf = urllib.request.Request(
+                            f"http://127.0.0.1:{port}/api/system/update/token",
+                            data=json.dumps({"token": secret_val}).encode("utf-8"),
+                            headers={
+                                "Content-Type": "application/json",
+                                "Cookie": f"xfwd_session={sess_tok}",
+                                "Origin": "https://evil.example",
+                            },
+                        )
+                        with self.assertRaises(urllib.error.HTTPError) as ctx_pcsrf:
+                            urllib.request.urlopen(bad_post_csrf, timeout=3.0)
+                        self.assertEqual(ctx_pcsrf.exception.code, 403)
+
+                        bad_del_csrf = urllib.request.Request(
+                            f"http://127.0.0.1:{port}/api/system/update/token",
+                            method="DELETE",
+                            headers={
+                                "Cookie": f"xfwd_session={sess_tok}",
+                                "Origin": "https://evil.example",
+                            },
+                        )
+                        with self.assertRaises(urllib.error.HTTPError) as ctx_dcsrf:
+                            urllib.request.urlopen(bad_del_csrf, timeout=3.0)
+                        self.assertEqual(ctx_dcsrf.exception.code, 403)
+
+                        # Invalid payloads on POST -> 400
+                        for bad_tok in ("short", "has space inside", "\ncontrol"):
+                            bad_tok_req = urllib.request.Request(
+                                f"http://127.0.0.1:{port}/api/system/update/token",
+                                data=json.dumps({"token": bad_tok}).encode("utf-8"),
+                                headers={
+                                    "Content-Type": "application/json",
+                                    "Cookie": f"xfwd_session={sess_tok}",
+                                    "Origin": f"http://127.0.0.1:{port}",
+                                },
+                            )
+                            with self.assertRaises(urllib.error.HTTPError) as ctx_bad:
+                                urllib.request.urlopen(bad_tok_req, timeout=3.0)
+                            self.assertEqual(ctx_bad.exception.code, 400)
+
+                        # POST save
+                        post_req = urllib.request.Request(
+                            f"http://127.0.0.1:{port}/api/system/update/token",
+                            data=json.dumps({"token": secret_val}).encode("utf-8"),
+                            headers={
+                                "Content-Type": "application/json",
+                                "Cookie": f"xfwd_session={sess_tok}",
+                                "Origin": f"http://127.0.0.1:{port}",
+                            },
+                        )
+                        with urllib.request.urlopen(post_req, timeout=3.0) as r_post:
+                            raw_post = r_post.read().decode("utf-8")
+                            self.assertNotIn(secret_val, raw_post)
+                            d_post = json.loads(raw_post)
+                            self.assertTrue(d_post["ok"])
+                            self.assertTrue(d_post["configured"])
+                            self.assertEqual(d_post["source"], "file")
+
+                        # GET token status, version, transports -> all report configured without leaking secret
+                        for ep in ("/api/system/update/token", "/api/system/update/transports", "/api/system/version"):
+                            g_req = urllib.request.Request(
+                                f"http://127.0.0.1:{port}{ep}",
+                                headers={"Cookie": f"xfwd_session={sess_tok}"},
+                            )
+                            with patch("core.web_server.get_remote_version_info", return_value={"remote_commit": None, "error": None}):
+                                with urllib.request.urlopen(g_req, timeout=3.0) as r_get:
+                                    raw_get = r_get.read().decode("utf-8")
+                                    self.assertNotIn(secret_val, raw_get)
+                                    self.assertNotIn("github_pat_", raw_get)
+                                    d_get = json.loads(raw_get)
+                                    if ep == "/api/system/update/token":
+                                        self.assertTrue(d_get["configured"])
+                                    else:
+                                        self.assertTrue(d_get["repo_token_configured"])
+
+                        # POST {"clear": true} clears token
+                        clr_post_req = urllib.request.Request(
+                            f"http://127.0.0.1:{port}/api/system/update/token",
+                            data=json.dumps({"clear": True}).encode("utf-8"),
+                            headers={
+                                "Content-Type": "application/json",
+                                "Cookie": f"xfwd_session={sess_tok}",
+                                "Origin": f"http://127.0.0.1:{port}",
+                            },
+                        )
+                        with urllib.request.urlopen(clr_post_req, timeout=3.0) as r_clr:
+                            d_clr = json.loads(r_clr.read().decode("utf-8"))
+                            self.assertTrue(d_clr["ok"])
+                            self.assertFalse(d_clr["configured"])
+                            self.assertEqual(d_clr["source"], "none")
+
+                        # Re-save then DELETE clears token
+                        with urllib.request.urlopen(post_req, timeout=3.0) as r_post2:
+                            self.assertTrue(json.loads(r_post2.read().decode("utf-8"))["configured"])
+
+                        del_req = urllib.request.Request(
+                            f"http://127.0.0.1:{port}/api/system/update/token",
+                            method="DELETE",
+                            headers={
+                                "Cookie": f"xfwd_session={sess_tok}",
+                                "Origin": f"http://127.0.0.1:{port}",
+                            },
+                        )
+                        with urllib.request.urlopen(del_req, timeout=3.0) as r_del:
+                            d_del = json.loads(r_del.read().decode("utf-8"))
+                            self.assertTrue(d_del["ok"])
+                            self.assertFalse(d_del["configured"])
+                            self.assertEqual(d_del["source"], "none")
+
+                        # Env-var precedence check
+                        with mock.patch.dict(os.environ, {"XFWD_REPO_TOKEN": "env_pat_precedence_123"}):
+                            self.assertEqual(sm.get_repo_token_status(), {"configured": True, "source": "env"})
+                            self.assertEqual(sm._get_repo_token(), "env_pat_precedence_123")
+                    finally:
+                        with SESSION_LOCK:
+                            ACTIVE_SESSIONS.pop(sess_tok, None)
+                        server.shutdown()
+                        server.server_close()
+
+        # Verify write-only password field and status badge exist in web/index.html
+        with open(os.path.join(BASE_DIR, "web", "index.html"), "r", encoding="utf-8") as hf:
+            html = hf.read()
+        for needle in (
+            'id="updateRepoTokenBox"',
+            'id="badgeRepoTokenStatus"',
+            'id="inpUpdateRepoToken"',
+            'type="password"',
+            'id="btnSaveRepoToken"',
+            'id="btnClearRepoToken"',
+        ):
+            self.assertIn(needle, html)
 
 
 if __name__ == "__main__":

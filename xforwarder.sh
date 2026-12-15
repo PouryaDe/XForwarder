@@ -14,7 +14,7 @@ if [[ "${NONINTERACTIVE:-0}" != "1" && "${YES:-0}" != "1" && ! -t 0 && -r /dev/t
     fi
 fi
 
-SCRIPT_VERSION="1.30.0"
+SCRIPT_VERSION="1.31.0"
 INSTALL_DIR="/opt/xforwarder"
 CONFIG_DIR="/etc/xforwarder"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -819,6 +819,38 @@ is_installed() {
     return 1
 }
 
+# Resolve private-repo GitHub PAT from environment or root-only token file.
+_xfwd_get_repo_token() {
+    local tok="${XFWD_REPO_TOKEN:-${GITHUB_TOKEN:-${GH_TOKEN:-}}}"
+    if [[ -z "$tok" ]]; then
+        local f
+        for f in "$CONFIG_DIR/.repo_token" "/etc/xforwarder/.repo_token" "/etc/forward-manager/.repo_token"; do
+            if [[ -f "$f" ]]; then
+                tok=$(tr -d ' \t\r\n' < "$f" 2>/dev/null || true)
+                [[ -n "$tok" ]] && break
+            fi
+        done
+    fi
+    printf '%s' "$tok"
+}
+
+# Atomically persist env-supplied GitHub PAT with 0600 permissions for future updates.
+_xfwd_save_repo_token() {
+    local tok="${XFWD_REPO_TOKEN:-${GITHUB_TOKEN:-${GH_TOKEN:-}}}"
+    tok="${tok//[[:space:]]/}"
+    [[ -z "$tok" ]] && return 0
+    mkdir -p "$CONFIG_DIR"
+    local target="$CONFIG_DIR/.repo_token"
+    local tmp_f="${target}.tmp.$$"
+    (umask 077 && printf '%s\n' "$tok" > "$tmp_f") && chmod 600 "$tmp_f" && mv -f "$tmp_f" "$target"
+}
+
+# Build Git HTTP extraheader value without embedding the token inside repo URLs or .git/config.
+_xfwd_git_basic_header() {
+    local tok="$1"
+    printf 'AUTHORIZATION: basic %s' "$(printf 'x-access-token:%s' "$tok" | base64 | tr -d '\r\n')"
+}
+
 install_xforwarder() {
     check_root
     ui_header big "Linux Multi-Path Relay Setup"
@@ -833,15 +865,41 @@ install_xforwarder() {
 
     if [[ ! -d "$script_dir/core" || ! -d "$script_dir/web" ]]; then
         msg_info "Remote installation detected. Fetching latest XForwarder repository..."
-        local tmp_clone
+        local tmp_clone repo_tok
         tmp_clone=$(mktemp -d /tmp/xfwd_install.XXXXXX)
-        git clone --depth 1 https://github.com/PouryaDe/XForwarder.git "$tmp_clone"
+        repo_tok=$(_xfwd_get_repo_token)
+        local git_clone_cmd=(git)
+        if [[ -n "$repo_tok" ]]; then
+            git_clone_cmd+=(-c "http.https://github.com/.extraheader=$(_xfwd_git_basic_header "$repo_tok")")
+        fi
+        git_clone_cmd+=(clone --depth 1 https://github.com/PouryaDe/XForwarder.git "$tmp_clone")
+        if ! GIT_TERMINAL_PROMPT=0 "${git_clone_cmd[@]}"; then
+            if command -v curl >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
+                local curl_inst=(curl -fsSL --connect-timeout 10 --max-time 45)
+                local inst_tar_url="https://github.com/PouryaDe/XForwarder/archive/refs/heads/main.tar.gz"
+                if [[ -n "$repo_tok" ]]; then
+                    # GitHub web archive URLs reject Bearer PATs on private repos; use the REST API tarball endpoint.
+                    inst_tar_url="https://api.github.com/repos/PouryaDe/XForwarder/tarball/main"
+                    curl_inst+=(-H "Authorization: Bearer $repo_tok" -H "Accept: application/vnd.github+json")
+                fi
+                if ! "${curl_inst[@]}" "$inst_tar_url" | tar -xz --strip-components=1 -C "$tmp_clone" || [[ ! -d "$tmp_clone/core" || ! -d "$tmp_clone/web" ]]; then
+                    rm -rf "$tmp_clone"
+                    msg_err "Failed to fetch XForwarder repository."
+                    exit 1
+                fi
+            else
+                rm -rf "$tmp_clone"
+                msg_err "Failed to fetch XForwarder repository."
+                exit 1
+            fi
+        fi
         script_dir="$tmp_clone"
         cleanup_tmp="$tmp_clone"
     fi
 
     msg_info "Installing XForwarder into $INSTALL_DIR..."
     mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
+    _xfwd_save_repo_token
 
     cp -r "$script_dir/core" "$INSTALL_DIR/"
     cp -r "$script_dir/web" "$INSTALL_DIR/"
@@ -1176,8 +1234,13 @@ xfwd_try_fetch_repo() {
     fi
 
     local fetch_ok=1
+    local repo_tok
+    repo_tok=$(_xfwd_get_repo_token)
     if command -v git >/dev/null 2>&1; then
         local git_cmd=(git)
+        if [[ -n "$repo_tok" && "$repo_url" == https://github.com/* ]]; then
+            git_cmd+=(-c "http.https://github.com/.extraheader=$(_xfwd_git_basic_header "$repo_tok")")
+        fi
         if [[ "$mode" == "proxy" && -n "$target" ]]; then
             git_cmd+=(-c "http.proxy=$target")
         fi
@@ -1191,6 +1254,10 @@ xfwd_try_fetch_repo() {
         rm -rf "$dest_dir"
         mkdir -p "$dest_dir"
         local curl_cmd=(curl -fsSL --connect-timeout 8 --max-time 35)
+        if [[ -n "$repo_tok" && "$archive_url" == https://github.com/* ]]; then
+            archive_url="https://api.github.com/repos/PouryaDe/XForwarder/tarball/main"
+            curl_cmd+=(-H "Authorization: Bearer $repo_tok" -H "Accept: application/vnd.github+json")
+        fi
         if [[ "$mode" == "proxy" && -n "$target" ]]; then
             curl_cmd+=(--proxy "$target")
         elif [[ "$mode" == "iface" && -n "$iface_name" ]]; then
@@ -1297,6 +1364,7 @@ PYEOF
 update_xforwarder() {
     check_root
     msg_info "Starting XForwarder update & automatic migration..."
+    _xfwd_save_repo_token
 
     local script_dir
     script_dir=$(dirname "$(readlink -f "$0")")

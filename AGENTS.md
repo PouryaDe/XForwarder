@@ -147,6 +147,7 @@ XForwarder/
 
 12. **In-Panel System Updates & Service Control (Mandatory)**:
     - Remote Release & Update Engine: Web dashboard compares local git commit/version against remote GitHub repository (`/api/system/version`) and initiates decoupled update executions via `systemd-run` (`/api/system/update`, `/api/system/update/status`).
+    - Write-Only Private Repo Token Support: Dashboard Updates view supports registering an optional read-only GitHub PAT (`/api/system/update/token` stored atomically with `0600` permissions in `/etc/xforwarder/.repo_token`, or via `XFWD_REPO_TOKEN` env fallback). The token is never returned or displayed in API responses or UI inputs; only registration status (`configured`, `source`) is exposed.
     - Controlled Service Lifecycle: Dashboard provides controlled service restart/reload capabilities (`POST /api/services/restart`) supporting individual reload and dedicated restart targets (`engine`, `haproxy`, `haproxy_restart`, `nginx`, `nginx_restart`, `nftables`, `nftables_restart`) and graceful delayed self-restarts for `web` and `all` with UI reconnection polling, dynamic action confirmation dialogs (`askConfirm` with context-aware buttons), and immediate telemetry cache invalidation.
 
 13. **Active Rules Auto-Discovery, Import, Port Ranges & Deconfliction (Mandatory)**:

@@ -33,6 +33,41 @@ function syncUpdateTransportVisibility() {
     if (wrapAuto) wrapAuto.style.display = (mode === "auto" || mode === "direct") ? "flex" : "none";
 }
 
+/**
+ * Updates write-only GitHub token badge and placeholder without ever populating the input.
+ */
+function renderRepoTokenStatus(configured, source = "none") {
+    const badge = document.getElementById("badgeRepoTokenStatus");
+    const inp = document.getElementById("inpUpdateRepoToken");
+    const btnClear = document.getElementById("btnClearRepoToken");
+    const isSet = Boolean(configured);
+
+    if (badge) {
+        let key = "updates.token_status_unset";
+        let fallback = "Not Configured";
+        if (isSet && source === "env") {
+            key = "updates.token_status_env";
+            fallback = "Registered (Env)";
+        } else if (isSet) {
+            key = "updates.token_status_set";
+            fallback = "Token Registered";
+        }
+        badge.setAttribute("data-i18n", key);
+        badge.textContent = t(key, {}, fallback);
+        badge.className = isSet ? "stat-badge badge-good" : "stat-badge badge-neutral";
+    }
+    if (inp) {
+        inp.value = "";
+        const phKey = isSet ? "updates.token_placeholder_replace" : "updates.token_placeholder";
+        const phFallback = isSet ? "Token saved on server — paste a new token to replace" : "github_pat_...";
+        inp.setAttribute("data-i18n-placeholder", phKey);
+        inp.placeholder = t(phKey, {}, phFallback);
+    }
+    if (btnClear) {
+        btnClear.style.display = (isSet && source === "file") ? "inline-flex" : "none";
+    }
+}
+
 function validateUpdateTransportClient(payload) {
     if (payload.transport_mode === "iface" && !payload.tunnel_iface) {
         return "Please select an active server tunnel interface first.";
@@ -130,6 +165,10 @@ export async function fetchUpdateTransports(showFeedback = false, preserveInputs
                 { tunnels: upTunnels, proxies: proxies.length },
                 `${upTunnels} UP tunnel(s) · ${proxies.length} local proxy(s) ready`
             );
+        }
+
+        if (typeof data.repo_token_configured === "boolean") {
+            renderRepoTokenStatus(data.repo_token_configured, data.repo_token_source || "none");
         }
 
         syncUpdateTransportVisibility();
@@ -337,6 +376,61 @@ export function initSystemUpdateManager() {
         });
     }
 
+    const btnSaveRepoToken = document.getElementById("btnSaveRepoToken");
+    const btnClearRepoToken = document.getElementById("btnClearRepoToken");
+    const inpUpdateRepoToken = document.getElementById("inpUpdateRepoToken");
+
+    if (btnSaveRepoToken) {
+        btnSaveRepoToken.addEventListener("click", async () => {
+            const tok = (inpUpdateRepoToken?.value || "").trim();
+            if (!tok) {
+                showToast(t("updates.token_empty_err", {}, "Please enter a GitHub token first"), "error");
+                return;
+            }
+            btnSaveRepoToken.disabled = true;
+            try {
+                const res = await fetch(`${API_BASE}/system/update/token`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", "Accept": "application/json" },
+                    body: JSON.stringify({ token: tok })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    throw new Error(data.error || `HTTP ${res.status}`);
+                }
+                if (inpUpdateRepoToken) inpUpdateRepoToken.value = "";
+                renderRepoTokenStatus(Boolean(data.configured), data.source || "file");
+                showToast(t("updates.token_saved_toast", {}, "GitHub token saved securely on server"), "success");
+            } catch (err) {
+                showToast(err.message || "Failed to save token", "error");
+            } finally {
+                btnSaveRepoToken.disabled = false;
+            }
+        });
+    }
+
+    if (btnClearRepoToken) {
+        btnClearRepoToken.addEventListener("click", async () => {
+            btnClearRepoToken.disabled = true;
+            try {
+                const res = await fetch(`${API_BASE}/system/update/token`, {
+                    method: "DELETE",
+                    headers: { "Accept": "application/json" }
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    throw new Error(data.error || `HTTP ${res.status}`);
+                }
+                renderRepoTokenStatus(Boolean(data.configured), data.source || "none");
+                showToast(t("updates.token_cleared_toast", {}, "GitHub token removed"), "info");
+            } catch (err) {
+                showToast(err.message || "Failed to remove token", "error");
+            } finally {
+                btnClearRepoToken.disabled = false;
+            }
+        });
+    }
+
     if (btnTriggerUpdate) {
         btnTriggerUpdate.disabled = true;
         btnTriggerUpdate.title = "Click 'Check for Updates' to scan GitHub for new releases";
@@ -418,6 +512,9 @@ function renderVersionStatusData(data) {
     }
     if (data.auto_update_state || data.transport_config) {
         renderAutoUpdateState(data.auto_update_state, data.transport_config);
+    }
+    if (typeof data.repo_token_configured === "boolean") {
+        renderRepoTokenStatus(data.repo_token_configured, data.repo_token_source || "none");
     }
     const brandVersionBadge = document.getElementById("brandVersionBadge");
     if (brandVersionBadge && data.current_version) {

@@ -74,6 +74,7 @@ from core.service_manager import (
     get_update_log_path as sm_get_update_log_path,
     save_update_state as sm_save_update_state,
     load_update_state as sm_load_update_state,
+    get_repo_token_status, save_repo_token, clear_repo_token,
     APP_VERSION, _UPDATE_STATE, _UPDATE_LOCK
 )
 
@@ -1108,6 +1109,9 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 cfg = load_config()
                 data["transport_config"] = cfg.get("system_update", {})
                 data["auto_update_state"] = get_auto_update_status(config=cfg)
+                tok_st = get_repo_token_status()
+                data["repo_token_configured"] = tok_st["configured"]
+                data["repo_token_source"] = tok_st["source"]
                 self.send_json(data)
                 return
             elif subpath == "/api/system/update/auto":
@@ -1123,7 +1127,13 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
             elif subpath == "/api/system/update/transports":
                 cfg = load_config()
                 data = discover_update_transports(config=cfg)
+                tok_st = get_repo_token_status()
+                data["repo_token_configured"] = tok_st["configured"]
+                data["repo_token_source"] = tok_st["source"]
                 self.send_json(data)
+                return
+            elif subpath == "/api/system/update/token":
+                self.send_json({"ok": True, **get_repo_token_status()})
                 return
             elif subpath == "/api/system/update/status":
                 data = get_update_status()
@@ -2415,6 +2425,24 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
             self.send_json(resp_payload)
             return
 
+        elif subpath == "/api/system/update/token":
+            if not _require_scope(self, "admin"):
+                return
+            if not isinstance(body, dict):
+                self.send_json({"ok": False, "error": "Invalid JSON body"}, 400)
+                return
+            raw_tok = body.get("token")
+            if body.get("clear") is True or (isinstance(raw_tok, str) and raw_tok.strip() == ""):
+                ok_tok, msg_tok = clear_repo_token()
+            else:
+                ok_tok, msg_tok = save_repo_token(raw_tok if isinstance(raw_tok, str) else "")
+            if not ok_tok:
+                code = 500 if msg_tok.startswith("Failed to") else 400
+                self.send_json({"ok": False, "error": msg_tok}, code)
+                return
+            self.send_json({"ok": True, **get_repo_token_status()})
+            return
+
         elif subpath == "/api/system/update":
             if not _require_scope(self, "admin"):
                 return
@@ -2797,6 +2825,16 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
 
         if subpath.startswith("/api/"):
             subpath = _normalize_api_subpath(subpath)
+
+        if subpath == "/api/system/update/token":
+            if not _require_scope(self, "admin"):
+                return
+            ok_tok, msg_tok = clear_repo_token()
+            if not ok_tok:
+                self.send_json({"ok": False, "error": msg_tok}, 500)
+                return
+            self.send_json({"ok": True, **get_repo_token_status()})
+            return
 
         if subpath.startswith("/api/api-keys/") or subpath.startswith("/api/security/api-keys/"):
             if not _require_scope(self, "admin"):

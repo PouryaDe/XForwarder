@@ -324,7 +324,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.30.0</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.31.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2162,7 +2162,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.30.0</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.31.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -2271,6 +2271,38 @@
                                     <div class="updates-transport-field updates-transport-hint" id="wrapUpdateAutoInfo">
                                         <span class="text-secondary" style="font-size:0.79rem; line-height:1.55;" data-i18n="updates.auto_hint">Tries Direct GitHub first; on timeout or block, automatically fails over through detected local proxies and UP tunnel interfaces using isolated host routes.</span>
                                         <span class="text-muted font-mono ltr-mono" id="valDetectedTransportCounts" style="font-size:0.75rem; margin-top:6px; display:block;"></span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Write-Only GitHub Private Repository Token -->
+                            <div class="updates-transport-box" id="updateRepoTokenBox" style="margin-top:14px;">
+                                <div class="updates-transport-head">
+                                    <div class="updates-transport-title-group">
+                                        <span class="updates-transport-title" data-i18n="updates.token_title">GitHub Private Repo Token</span>
+                                        <span class="xfwd-info-tip" tabindex="0" data-tip-key="updates.token_tip" data-tip-pos="top" aria-label="Info">?</span>
+                                        <span class="stat-badge badge-neutral" id="badgeRepoTokenStatus" data-i18n="updates.token_status_unset">Not Configured</span>
+                                    </div>
+                                    <div class="updates-transport-actions">
+                                        <button type="button" class="btn btn-secondary btn-sm" id="btnClearRepoToken" style="display:none;">
+                                            <span data-i18n="updates.token_clear">Remove Token</span>
+                                        </button>
+                                        <button type="button" class="btn btn-primary btn-sm" id="btnSaveRepoToken">
+                                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                                <polyline points="20 6 9 17 4 12" />
+                                            </svg>
+                                            <span data-i18n="updates.token_save">Save Token</span>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="updates-transport-controls">
+                                    <div class="updates-transport-field form-group">
+                                        <label for="inpUpdateRepoToken" data-i18n="updates.token_label">Personal Access Token (Write-Only)</label>
+                                        <input type="password" id="inpUpdateRepoToken" class="form-control font-mono ltr-mono" placeholder="github_pat_..." data-i18n-placeholder="updates.token_placeholder" autocomplete="new-password" spellcheck="false" />
+                                    </div>
+                                    <div class="updates-transport-field updates-transport-hint">
+                                        <span class="text-secondary" id="valRepoTokenHint" style="font-size:0.79rem; line-height:1.55;" data-i18n="updates.token_hint">Stored on server with 0600 permissions and never shown again. Automatically used for GitHub checks and updates if the repository becomes private.</span>
                                     </div>
                                 </div>
                             </div>
