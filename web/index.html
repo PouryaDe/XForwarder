@@ -511,7 +511,7 @@
                     <span class="terminal-cmd-hint"
                         title="Command to install dependencies in Linux terminal">xfwd</span>
                     <button type="button" class="btn btn-secondary btn-sm"
-                        id="btnDismissServicesWarning" data-i18n="services_warning.dismiss" onclick="sessionStorage.setItem('xfwd_dismiss_services_warning', '1'); const b=document.getElementById('servicesWarningBanner'); if(b) b.style.display='none';">Dismiss</button>
+                        id="btnDismissServicesWarning" data-i18n="services_warning.dismiss" onclick="sessionStorage.setItem('xfwd_dismiss_services_warning', '1'); document.getElementById('servicesWarningBanner')?.style.setProperty('display', 'none');">Dismiss</button>
                 </div>
             </div>
 
