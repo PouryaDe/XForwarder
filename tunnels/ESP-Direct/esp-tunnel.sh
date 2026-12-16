@@ -477,7 +477,7 @@ net.ipv4.conf.default.accept_redirects = 0
 net.ipv4.conf.default.send_redirects = 0
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
-net.ipv4.tcp_mtu_probing = 1
+net.ipv4.tcp_mtu_probing = 0
 net.ipv4.tcp_base_mss = 1024
 net.ipv4.tcp_slow_start_after_idle = 0
 net.ipv4.tcp_no_metrics_save = 1
@@ -1142,7 +1142,7 @@ table ip \${NFT_TABLE} {
     }
     chain forward {
         type filter hook forward priority -5; policy accept;
-        iifname "\${IF_WAN}" oifname "\${TUN_IF}" ip daddr \${REMOTE_TUN} tcp dport \${BACKEND_PORT} tcp flags & (syn | ack) == syn tcp option maxseg size > 1440 tcp option maxseg size set 1440
+        iifname "\${IF_WAN}" oifname "\${TUN_IF}" ip daddr \${REMOTE_TUN} tcp dport \${BACKEND_PORT} tcp flags & (syn | rst) == syn tcp option maxseg size > 1340 tcp option maxseg size set 1340
         iifname "\${IF_WAN}" oifname "\${TUN_IF}" ip daddr \${REMOTE_TUN} tcp dport \${BACKEND_PORT} counter accept
         iifname "\${TUN_IF}" oifname "\${IF_WAN}" ip saddr \${REMOTE_TUN} tcp sport \${BACKEND_PORT} tcp flags & (syn | ack) == (syn | ack) counter accept
         iifname "\${TUN_IF}" counter drop

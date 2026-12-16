@@ -318,8 +318,8 @@ table ip xfwd_bpftun_\${TUN_ID} {
     }
     chain forward_mss {
         type filter hook forward priority mangle; policy accept;
-        iifname "\${IFNAME}" tcp flags & (syn|ack) == (syn|ack) tcp option maxseg size > \${MSS} tcp option maxseg size set \${MSS}
-        oifname "\${IFNAME}" tcp flags & (syn|ack) == (syn|ack) tcp option maxseg size > \${MSS} tcp option maxseg size set \${MSS}
+        iifname "\${IFNAME}" tcp flags & (syn|rst) == syn tcp option maxseg size > \${MSS} tcp option maxseg size set \${MSS}
+        oifname "\${IFNAME}" tcp flags & (syn|rst) == syn tcp option maxseg size > \${MSS} tcp option maxseg size set \${MSS}
     }
 }
 NFT

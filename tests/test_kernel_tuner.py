@@ -546,7 +546,7 @@ class TestKernelTuner(unittest.TestCase):
             dsr_sysctl = os.path.join(sysctl_d, "99-xforwarder-dsr.conf")
             tcptun_dropin = os.path.join(sysctl_d, "99-xmanager-tcptun.conf")
             with open(tcptun_dropin, "w", encoding="utf-8") as f:
-                f.write("net.ipv4.tcp_mtu_probing = 0\n")
+                f.write("net.ipv4.tcp_mtu_probing = 1\n")
 
             st = get_kernel_tuning_status(
                 meminfo_path=meminfo,
@@ -605,7 +605,9 @@ class TestKernelTuner(unittest.TestCase):
             self.assertIn("net.ipv4.tcp_mem =", xfw_txt)
             self.assertIn("net.ipv4.tcp_orphan_retries = 2", xfw_txt)
             self.assertIn("net.ipv4.tcp_autocorking = 1", xfw_txt)
-            self.assertIn("net.ipv4.tcp_mtu_probing = 1", xfw_txt)
+            self.assertIn("net.ipv4.tcp_mtu_probing = 0", xfw_txt)
+            self.assertIn("net.ipv4.tcp_notsent_lowat = 131072", xfw_txt)
+            self.assertIn("net.ipv4.route.min_pmtu = 1280", xfw_txt)
             # Half-Spoof `tx-checksumming: off` must skip `tso on` while still running `gro off` and `gso on`
             self.assertIn(["-K", "ens3", "gro", "off"], ethtool_calls)
             self.assertIn(["-K", "ens3", "gso", "on"], ethtool_calls)
@@ -677,6 +679,136 @@ class TestKernelTuner(unittest.TestCase):
             )
             self.assertIn("99-legacy-tcp-mem.conf", joined)
             self.assertIn("net.ipv4.tcp_mem", joined)
+
+    def test_heal_legacy_tunnel_mss_and_sysctls(self):
+        """Verifies on-disk tunnel script/sysctl healing and live nftables MSS chain reconciliation."""
+        from core.kernel_tuner import heal_legacy_tunnel_mss_and_sysctls
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sysctl_d = os.path.join(tmp, "sysctl.d")
+            bpftun_d = os.path.join(tmp, "bpftun")
+            bin_d = os.path.join(tmp, "bin")
+            os.makedirs(sysctl_d, exist_ok=True)
+            os.makedirs(bpftun_d, exist_ok=True)
+            os.makedirs(bin_d, exist_ok=True)
+
+            standalone_conf = os.path.join(sysctl_d, "90-xmanager-tunnel.conf")
+            with open(standalone_conf, "w", encoding="utf-8") as f:
+                f.write(
+                    "net.ipv4.tcp_mtu_probing = 1\n"
+                    "net.ipv4.tcp_notsent_lowat = 16384\n"
+                    "net.ipv4.route.min_pmtu = 1440\n"
+                )
+
+            bpftun_up = os.path.join(bpftun_d, "bpftun-1_up.sh")
+            with open(bpftun_up, "w", encoding="utf-8") as f:
+                f.write(
+                    "#!/bin/bash\n"
+                    'iifname "bpftun1" tcp flags & (syn|ack) == (syn|ack) tcp option maxseg size > 1380 tcp option maxseg size set 1380\n'
+                    'oifname "bpftun1" tcp flags & (syn|ack) == (syn|ack) tcp option maxseg size > 1380 tcp option maxseg size set 1380\n'
+                )
+            os.chmod(bpftun_up, 0o755)
+
+            bpftun_bin_up = os.path.join(bin_d, "bpftun-up-18.sh")
+            with open(bpftun_bin_up, "w", encoding="utf-8") as f:
+                f.write(
+                    "#!/bin/bash\n"
+                    'iifname "bpftun18" tcp flags & (syn|ack) == (syn|ack) tcp option maxseg size > 1380 tcp option maxseg size set 1380\n'
+                    'oifname "bpftun18" tcp flags & (syn|ack) == (syn|ack) tcp option maxseg size > 1380 tcp option maxseg size set 1380\n'
+                )
+            os.chmod(bpftun_bin_up, 0o755)
+
+            ipip_up = os.path.join(bin_d, "ipip1-up.sh")
+            with open(ipip_up, "w", encoding="utf-8") as f:
+                f.write(
+                    "#!/bin/bash\n"
+                    '        oifname "ipip1" tcp flags & (syn | rst) == syn tcp option maxseg size > 1380 tcp option maxseg size set 1380\n'
+                    '        iifname "ipip1" tcp flags & (syn | ack) == (syn | ack) tcp option maxseg size > 1380 tcp option maxseg size set 1380\n'
+                )
+            os.chmod(ipip_up, 0o755)
+
+            esp_up = os.path.join(bin_d, "esp1-up.sh")
+            with open(esp_up, "w", encoding="utf-8") as f:
+                f.write(
+                    "#!/bin/bash\n"
+                    '        iifname "eth0" oifname "esp1" ip daddr 10.1.0.2 tcp dport 443 tcp flags & (syn | ack) == syn tcp option maxseg size > 1440 tcp option maxseg size set 1440\n'
+                )
+
+            nft_scripts_applied = []
+
+            def fake_run(cmd, **kwargs):
+                res = MagicMock(returncode=0, stderr="")
+                if cmd[1:3] == ["list", "tables"]:
+                    res.stdout = "table inet fw_ipip_1\ntable ip xfwd_bpftun_1\n"
+                elif cmd[1:4] == ["list", "table", "inet"]:
+                    res.stdout = (
+                        "table inet fw_ipip_1 {\n"
+                        "    chain fwd_mss {\n"
+                        '        oifname "ipip1" tcp flags syn / syn,rst tcp option maxseg size > 1380 tcp option maxseg size set 1380\n'
+                        '        iifname "ipip1" tcp flags syn,ack / syn,ack tcp option maxseg size > 1380 tcp option maxseg size set 1380\n'
+                        "    }\n"
+                        "    chain in_mss {\n"
+                        '        iifname "ipip1" tcp flags syn,ack / syn,ack tcp option maxseg size > 1380 tcp option maxseg size set 1380\n'
+                        "    }\n"
+                        "}\n"
+                    )
+                elif cmd[1:4] == ["list", "table", "ip"]:
+                    res.stdout = (
+                        "table ip xfwd_bpftun_1 {\n"
+                        "    chain forward_mss {\n"
+                        '        iifname "bpftun1" tcp flags syn,ack / syn,ack tcp option maxseg size > 1380 tcp option maxseg size set 1380\n'
+                        '        oifname "bpftun1" tcp flags syn,ack / syn,ack tcp option maxseg size > 1380 tcp option maxseg size set 1380\n'
+                        "    }\n"
+                        "}\n"
+                    )
+                elif cmd[1:3] == ["-f", "-"]:
+                    nft_scripts_applied.append(kwargs.get("input", ""))
+                    res.stdout = ""
+                else:
+                    res.stdout = ""
+                return res
+
+            with patch("core.kernel_tuner._find_system_bin", return_value="/usr/sbin/nft"):
+                heal_res = heal_legacy_tunnel_mss_and_sysctls(
+                    sysctl_d_dir=sysctl_d,
+                    bpftun_dir=bpftun_d,
+                    bin_dir=bin_d,
+                    apply_live_nft=True,
+                    run_fn=fake_run,
+                )
+
+            self.assertEqual(sorted(heal_res["healed_tables"]), ["inet:fw_ipip_1", "ip:xfwd_bpftun_1"])
+            self.assertIn(standalone_conf, heal_res["healed_files"])
+            self.assertIn(bpftun_up, heal_res["healed_files"])
+            self.assertIn(bpftun_bin_up, heal_res["healed_files"])
+            self.assertIn(ipip_up, heal_res["healed_files"])
+            self.assertIn(esp_up, heal_res["healed_files"])
+
+            with open(standalone_conf, "r", encoding="utf-8") as f:
+                c_txt = f.read()
+            self.assertIn("net.ipv4.tcp_mtu_probing = 0", c_txt)
+            self.assertIn("net.ipv4.tcp_notsent_lowat = 131072", c_txt)
+            self.assertIn("net.ipv4.route.min_pmtu = 1280", c_txt)
+
+            with open(bpftun_up, "r", encoding="utf-8") as f:
+                b_txt = f.read()
+            self.assertNotIn("(syn|ack)", b_txt)
+            self.assertIn("tcp flags & (syn | rst) == syn", b_txt)
+
+            with open(esp_up, "r", encoding="utf-8") as f:
+                e_txt = f.read()
+            self.assertIn("maxseg size > 1340 tcp option maxseg size set 1340", e_txt)
+            self.assertIn("tcp flags & (syn | rst) == syn", e_txt)
+
+            if os.name != "nt":
+                self.assertEqual(os.stat(bpftun_up).st_mode & 0o777, 0o755)
+                self.assertEqual(os.stat(ipip_up).st_mode & 0o777, 0o755)
+
+            joined_nft = "\n".join(nft_scripts_applied)
+            self.assertIn("flush chain inet fw_ipip_1 fwd_mss", joined_nft)
+            self.assertIn("flush chain inet fw_ipip_1 in_mss", joined_nft)
+            self.assertIn("flush chain ip xfwd_bpftun_1 forward_mss", joined_nft)
+            self.assertIn("tcp flags & (syn | rst) == syn", joined_nft)
 
 
 if __name__ == "__main__":

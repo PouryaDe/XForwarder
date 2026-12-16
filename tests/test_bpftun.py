@@ -279,7 +279,7 @@ class TestBpfTunSuite(unittest.TestCase):
         with open(os.path.join(REPO_ROOT, "tunnels", "BPF-TUN", "bpftun.sh"), "r", encoding="utf-8") as f:
             sh_src = f.read()
         self.assertIn("disable_ipv6=1", sh_src)
-        self.assertIn("tcp flags & (syn|ack) == (syn|ack)", sh_src)
+        self.assertIn("tcp flags & (syn|rst) == syn", sh_src)
         self.assertIn("Invalid --psk characters", sh_src)
         self.assertIn("--half-spoof", sh_src)
         self.assertIn("pick_free_half_spoof_ip", sh_src)

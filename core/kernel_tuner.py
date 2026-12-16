@@ -9,6 +9,7 @@ Native Python Standard Library only.
 import os
 import sys
 import re
+import glob
 import json
 import time
 import uuid
@@ -667,12 +668,12 @@ def _render_xforwarder_sysctl(
         "net.ipv4.tcp_sack = 1",
         "net.ipv4.tcp_dsack = 1",
         "net.ipv4.tcp_slow_start_after_idle = 0",
-        "net.ipv4.tcp_notsent_lowat = 16384",
+        "net.ipv4.tcp_notsent_lowat = 131072",
         "net.ipv4.tcp_autocorking = 1",
         "net.ipv4.tcp_no_metrics_save = 1",
         "net.ipv4.tcp_moderate_rcvbuf = 1",
-        "net.ipv4.tcp_mtu_probing = 1",
-        "net.ipv4.route.min_pmtu = 1440",
+        "net.ipv4.tcp_mtu_probing = 0",
+        "net.ipv4.route.min_pmtu = 1280",
         "net.ipv4.route.mtu_expires = 60",
         "net.ipv4.tcp_base_mss = 1024",
         "net.ipv4.tcp_keepalive_time = 300",
@@ -913,11 +914,23 @@ def apply_kernel_tuning(
                     runner([ethtool_bin] + offload_args, capture_output=True, text=True, timeout=2.0, check=False)
                 except Exception:
                     pass
-        if bbr_ok:
-            try:
-                ensure_fq_qdisc(wan_iface, flow_limit=1000)
-            except Exception:
-                pass
+    if bbr_ok:
+        try:
+            ensure_fq_qdisc(wan_iface, flow_limit=1000)
+        except Exception:
+            pass
+
+    if proc_sys_root == "/proc/sys" and sys.platform != "win32":
+        try:
+            heal_res = heal_legacy_tunnel_mss_and_sysctls(
+                sysctl_d_dir=sysctl_d_dir,
+                apply_live_nft=True,
+                run_fn=runner,
+            )
+            if heal_res.get("warnings"):
+                warnings.extend(heal_res["warnings"])
+        except Exception as e:
+            warnings.append(f"tunnel MSS heal warning: {e}")
 
     status_after = get_kernel_tuning_status(
         meminfo_path=meminfo_path,
@@ -944,6 +957,194 @@ def apply_kernel_tuning(
         "reset": reset_report,
         "warnings": warnings,
         "status": status_after,
+    }
+
+
+def _atomic_write_preserving_mode(path: str, content: str, default_mode: int = 0o755) -> None:
+    """Atomically writes text while preserving original Unix file permissions (e.g. 0755 on scripts)."""
+    mode = default_mode
+    try:
+        mode = os.stat(path).st_mode & 0o7777
+    except OSError:
+        pass
+    tmp_path = f"{path}.tmp.{os.getpid()}"
+    with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(content)
+    try:
+        os.chmod(tmp_path, mode)
+    except OSError:
+        pass
+    os.replace(tmp_path, path)
+
+
+def heal_legacy_tunnel_mss_and_sysctls(
+    *,
+    sysctl_d_dir: str = SYSCTL_D_DIR,
+    bpftun_dir: str = "/etc/bpftun",
+    bin_dir: str = "/usr/local/bin",
+    apply_live_nft: bool = True,
+    run_fn: Optional[Callable] = None,
+) -> Dict[str, Any]:
+    """
+    Heals stale tunnel *-up.sh scripts, standalone 90-xmanager-tunnel.conf sysctls,
+    and live per-tunnel nftables MSS chains without restarting active tunnel interfaces.
+    """
+    runner = run_fn or subprocess.run
+    healed_files: List[str] = []
+    healed_tables: List[str] = []
+    warnings: List[str] = []
+
+    # 1. Heal standalone tunnel sysctl drop-ins when present
+    if sysctl_d_dir:
+        for fname in ("90-xmanager-tunnel.conf", "90-xmanager-tcptun.conf"):
+            standalone_conf = os.path.join(sysctl_d_dir, fname)
+            if not os.path.isfile(standalone_conf):
+                continue
+            try:
+                with open(standalone_conf, "r", encoding="utf-8", errors="replace") as rf:
+                    raw_conf = rf.read()
+                new_conf = re.sub(
+                    r"^(\s*net\.ipv4\.tcp_mtu_probing\s*=\s*)1\b",
+                    r"\g<1>0",
+                    raw_conf,
+                    flags=re.M,
+                )
+                new_conf = re.sub(
+                    r"^(\s*net\.ipv4\.tcp_notsent_lowat\s*=\s*)16384\b",
+                    r"\g<1>131072",
+                    new_conf,
+                    flags=re.M,
+                )
+                new_conf = re.sub(
+                    r"^(\s*net\.ipv4\.route\.min_pmtu\s*=\s*)1440\b",
+                    r"\g<1>1280",
+                    new_conf,
+                    flags=re.M,
+                )
+                if new_conf != raw_conf:
+                    _atomic_write_preserving_mode(standalone_conf, new_conf, default_mode=0o644)
+                    healed_files.append(standalone_conf)
+            except Exception as e:
+                warnings.append(f"{standalone_conf}: {e}")
+
+    # 2. Heal existing tunnel *-up.sh scripts on disk
+    script_patterns: List[Tuple[str, str]] = []
+    if bpftun_dir and os.path.isdir(bpftun_dir):
+        script_patterns.append((os.path.join(bpftun_dir, "bpftun-*_up.sh"), "synack_to_synrst"))
+        script_patterns.append((os.path.join(bpftun_dir, "bpftun-up-*.sh"), "synack_to_synrst"))
+    if bin_dir and os.path.isdir(bin_dir):
+        script_patterns.append((os.path.join(bin_dir, "bpftun-up-*.sh"), "synack_to_synrst"))
+        script_patterns.append((os.path.join(bin_dir, "ipip*-up.sh"), "synack_to_synrst"))
+        script_patterns.append((os.path.join(bin_dir, "gre*-up.sh"), "synack_to_synrst"))
+        script_patterns.append((os.path.join(bin_dir, "esp*-up.sh"), "esp_1440_to_1340"))
+
+    seen_scripts: Set[str] = set()
+    for pattern, kind in script_patterns:
+        for script_path in sorted(glob.glob(pattern)):
+            norm_sp = os.path.normpath(script_path)
+            if norm_sp in seen_scripts or not os.path.isfile(script_path):
+                continue
+            seen_scripts.add(norm_sp)
+            try:
+                with open(script_path, "r", encoding="utf-8", errors="replace") as rf:
+                    raw_txt = rf.read()
+                lines_out: List[str] = []
+                changed = False
+                for ln in raw_txt.splitlines(True):
+                    new_ln = ln
+                    if "maxseg size" in ln:
+                        if kind == "synack_to_synrst":
+                            new_ln = re.sub(
+                                r"tcp\s+flags\s+&\s*\(\s*syn\s*\|\s*ack\s*\)\s*==\s*\(\s*syn\s*\|\s*ack\s*\)",
+                                "tcp flags & (syn | rst) == syn",
+                                ln,
+                            )
+                        elif kind == "esp_1440_to_1340":
+                            new_ln = re.sub(
+                                r"tcp\s+flags\s+&\s*\(\s*syn\s*\|\s*ack\s*\)\s*==\s*syn\s+tcp\s+option\s+maxseg\s+size\s*>\s*1440\s+tcp\s+option\s+maxseg\s+size\s+set\s+1440",
+                                "tcp flags & (syn | rst) == syn tcp option maxseg size > 1340 tcp option maxseg size set 1340",
+                                ln,
+                            )
+                    if new_ln != ln:
+                        changed = True
+                    lines_out.append(new_ln)
+                if changed:
+                    _atomic_write_preserving_mode(script_path, "".join(lines_out), default_mode=0o755)
+                    healed_files.append(script_path)
+            except Exception as e:
+                warnings.append(f"{script_path}: {e}")
+
+    # 3. Heal live per-tunnel nftables MSS chains without touching active tunnel links
+    if apply_live_nft:
+        nft_bin = _find_system_bin("nft", ("/sbin", "/usr/sbin", "/bin", "/usr/bin"))
+        if nft_bin:
+            try:
+                tbl_res = runner([nft_bin, "list", "tables"], capture_output=True, text=True, timeout=3.0, check=False)
+                if tbl_res.returncode == 0 and tbl_res.stdout:
+                    for raw_ln in tbl_res.stdout.splitlines():
+                        m = re.match(r"^\s*table\s+(inet|ip)\s+((?:fw_ipip|fw_gre|xfwd_bpftun)_\d+)\s*$", raw_ln)
+                        if not m:
+                            continue
+                        family, tbl_name = m.group(1), m.group(2)
+                        show_res = runner(
+                            [nft_bin, "list", "table", family, tbl_name],
+                            capture_output=True, text=True, timeout=3.0, check=False
+                        )
+                        if show_res.returncode != 0 or not show_res.stdout:
+                            continue
+                        tbl_txt = show_res.stdout
+                        has_stale_synack = any(
+                            "maxseg size" in tl and ("syn,ack" in tl or "(syn | ack) == (syn | ack)" in tl or "(syn|ack) == (syn|ack)" in tl)
+                            for tl in tbl_txt.splitlines()
+                        )
+                        if not has_stale_synack:
+                            continue
+                        if_mss_match = re.search(
+                            r'[io]ifname\s+"([^"]+)".*?tcp\s+option\s+maxseg\s+size\s+set\s+(\d+)',
+                            tbl_txt,
+                        )
+                        if not if_mss_match:
+                            continue
+                        tun_if = if_mss_match.group(1).strip()
+                        mss_val = int(if_mss_match.group(2))
+                        if not IFACE_NAME_REGEX.match(tun_if) or not (1000 <= mss_val <= 1460):
+                            continue
+                        if tbl_name.startswith("xfwd_bpftun_"):
+                            nft_script = (
+                                f"flush chain {family} {tbl_name} forward_mss\n"
+                                f'add rule {family} {tbl_name} forward_mss iifname "{tun_if}" tcp flags & (syn | rst) == syn tcp option maxseg size > {mss_val} tcp option maxseg size set {mss_val}\n'
+                                f'add rule {family} {tbl_name} forward_mss oifname "{tun_if}" tcp flags & (syn | rst) == syn tcp option maxseg size > {mss_val} tcp option maxseg size set {mss_val}\n'
+                            )
+                        else:
+                            script_lines: List[str] = []
+                            if "chain fwd_mss" in tbl_txt:
+                                script_lines += [
+                                    f"flush chain {family} {tbl_name} fwd_mss",
+                                    f'add rule {family} {tbl_name} fwd_mss oifname "{tun_if}" tcp flags & (syn | rst) == syn tcp option maxseg size > {mss_val} tcp option maxseg size set {mss_val}',
+                                    f'add rule {family} {tbl_name} fwd_mss iifname "{tun_if}" tcp flags & (syn | rst) == syn tcp option maxseg size > {mss_val} tcp option maxseg size set {mss_val}',
+                                ]
+                            if "chain in_mss" in tbl_txt:
+                                script_lines += [
+                                    f"flush chain {family} {tbl_name} in_mss",
+                                    f'add rule {family} {tbl_name} in_mss iifname "{tun_if}" tcp flags & (syn | rst) == syn tcp option maxseg size > {mss_val} tcp option maxseg size set {mss_val}',
+                                ]
+                            nft_script = "\n".join(script_lines) + "\n" if script_lines else ""
+                        if nft_script:
+                            apply_res = runner(
+                                [nft_bin, "-f", "-"],
+                                input=nft_script, capture_output=True, text=True, timeout=3.0, check=False
+                            )
+                            if apply_res.returncode == 0:
+                                healed_tables.append(f"{family}:{tbl_name}")
+                            else:
+                                warnings.append(f"nft heal {family} {tbl_name}: {(apply_res.stderr or '').strip()}")
+            except Exception as e:
+                warnings.append(f"nft live heal error: {e}")
+
+    return {
+        "healed_files": healed_files,
+        "healed_tables": healed_tables,
+        "warnings": warnings,
     }
 
 

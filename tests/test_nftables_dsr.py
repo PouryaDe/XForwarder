@@ -268,16 +268,17 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertIn("chain syn_mss", rs)
             self.assertIn("tcp flags & (syn|rst) == syn jump syn_mss", rs)
             self.assertIn("tcp option maxseg size set rt mtu", rs)
-            self.assertIn("tcp flags & (syn | ack) == syn ip daddr 5.199.136.72 tcp option maxseg size > 1440 tcp option maxseg size set 1440", rs)
-            self.assertIn("tcp flags & (syn | ack) == syn ip daddr 5.199.136.72 return", rs)
+            self.assertIn("ip daddr 5.199.136.72 tcp option maxseg size > 1340 tcp option maxseg size set 1340", rs)
+            self.assertIn("ip daddr 5.199.136.72 return", rs)
             self.assertLess(
-                rs.index("tcp flags & (syn | ack) == syn ip daddr 5.199.136.72 return"),
+                rs.index("ip daddr 5.199.136.72 return"),
                 rs.index("tcp option maxseg size set rt mtu"),
             )
             self.assertIn("ip saddr 5.199.136.72 tcp option maxseg size > 1340 tcp option maxseg size set 1340", rs)
+            self.assertIn("ip saddr 5.199.136.72 return", rs)
             self.assertLess(
+                rs.index("ip saddr 5.199.136.72 return"),
                 rs.index("tcp option maxseg size set rt mtu"),
-                rs.index("ip saddr 5.199.136.72 tcp option maxseg size > 1340 tcp option maxseg size set 1340"),
             )
 
     def test_coexistence_standard_nftables_with_dsr_and_dsr_relay(self):
@@ -379,13 +380,18 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertIn('iifname "tun1" tcp dport 1002 ip daddr set 185.215.229.193', rs)
             self.assertIn('iifname "tun1" ip daddr 185.215.229.193 tcp dport 1002 dnat to 5.199.136.72:1002', rs)
             self.assertIn('oifname "eth0" ip daddr 5.199.136.72 snat to 81.180.93.42', rs)
-            self.assertIn("tcp flags & (syn | ack) == syn ip daddr 5.199.136.72 tcp option maxseg size > 1440 tcp option maxseg size set 1440", rs)
-            self.assertIn("tcp flags & (syn | ack) == syn ip daddr 5.199.136.72 return", rs)
+            self.assertIn("ip daddr 5.199.136.72 tcp option maxseg size > 1340 tcp option maxseg size set 1340", rs)
+            self.assertIn("ip daddr 5.199.136.72 return", rs)
             self.assertLess(
-                rs.index("tcp flags & (syn | ack) == syn ip daddr 5.199.136.72 return"),
+                rs.index("ip daddr 5.199.136.72 return"),
                 rs.index("tcp option maxseg size set rt mtu"),
             )
             self.assertIn("ip saddr 5.199.136.72 tcp option maxseg size > 1340 tcp option maxseg size set 1340", rs)
+            self.assertIn("ip saddr 5.199.136.72 return", rs)
+            self.assertLess(
+                rs.index("ip saddr 5.199.136.72 return"),
+                rs.index("tcp option maxseg size set rt mtu"),
+            )
 
     def test_ipv6_and_malformed_config_defense_in_depth(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -618,6 +624,9 @@ class TestNFTablesDSRMethods(unittest.TestCase):
                 self.assertIn("net.ipv4.ip_forward=1", body)
                 self.assertIn("net.ipv4.conf.all.rp_filter=0", body)
                 self.assertIn("net.ipv4.conf.default.rp_filter=0", body)
+                self.assertIn("net.ipv4.tcp_mtu_probing=0", body)
+                self.assertIn("net.ipv4.tcp_notsent_lowat=131072", body)
+                self.assertIn("net.ipv4.route.min_pmtu=1280", body)
                 self.assertIn("net.ipv4.conf.eth0.rp_filter=0", body)
                 self.assertIn("net.ipv4.conf.gre15.rp_filter=0", body)
                 self.assertIn("net.ipv4.conf.tun99.rp_filter=0", body)
@@ -966,6 +975,7 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertIn("chain dsr_input", rs)
             self.assertIn("type filter hook input priority -20; policy accept;", rs)
             self.assertIn('ip daddr 10.250.50.1 tcp dport 24443 iifname != "esp-link" drop', rs)
+            self.assertIn('iifname "esp-link" ip daddr 10.250.50.1 tcp flags & (syn | rst) == syn tcp option maxseg size > 1340 tcp option maxseg size set 1340', rs)
             self.assertIn('iifname "esp-link" ip daddr 10.250.50.1 tcp dport 24443 counter name cnt_in_443', rs)
             self.assertIn("chain raw_output", rs)
             self.assertIn("type filter hook output priority raw; policy accept;", rs)

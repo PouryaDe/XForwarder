@@ -835,7 +835,9 @@ net.ipv4.tcp_syncookies = 1
 # TCP BBR & Queue Discipline
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
-net.ipv4.tcp_mtu_probing = 1
+net.ipv4.tcp_mtu_probing = 0
+net.ipv4.route.min_pmtu = 1280
+net.ipv4.route.mtu_expires = 60
 net.ipv4.tcp_base_mss = 1024
 net.ipv4.tcp_frto = 2
 
@@ -853,7 +855,7 @@ net.ipv4.udp_wmem_min = 16384
 net.ipv4.tcp_adv_win_scale = 1
 net.ipv4.tcp_fastopen = 3
 net.ipv4.tcp_slow_start_after_idle = 0
-net.ipv4.tcp_notsent_lowat = 16384
+net.ipv4.tcp_notsent_lowat = 131072
 net.ipv4.tcp_autocorking = 0
 net.ipv4.ipfrag_high_thresh = 16777216
 net.ipv4.ipfrag_low_thresh = 8388608
@@ -1260,7 +1262,7 @@ fi
     echo "    chain fwd_mss {"
     echo "        type filter hook forward priority -150; policy accept;"
     echo "        oifname \"${TUN_IF}\" tcp flags & (syn | rst) == syn tcp option maxseg size > ${MSS} tcp option maxseg size set ${MSS}"
-    echo "        iifname \"${TUN_IF}\" tcp flags & (syn | ack) == (syn | ack) tcp option maxseg size > ${MSS} tcp option maxseg size set ${MSS}"
+    echo "        iifname \"${TUN_IF}\" tcp flags & (syn | rst) == syn tcp option maxseg size > ${MSS} tcp option maxseg size set ${MSS}"
     echo "    }"
     echo "    chain out_mss {"
     echo "        type filter hook output priority -150; policy accept;"
@@ -1268,7 +1270,7 @@ fi
     echo "    }"
     echo "    chain in_mss {"
     echo "        type filter hook input priority -150; policy accept;"
-    echo "        iifname \"${TUN_IF}\" tcp flags & (syn | ack) == (syn | ack) tcp option maxseg size > ${MSS} tcp option maxseg size set ${MSS}"
+    echo "        iifname \"${TUN_IF}\" tcp flags & (syn | rst) == syn tcp option maxseg size > ${MSS} tcp option maxseg size set ${MSS}"
     echo "    }"
     echo "}"
 } | nft -f -
@@ -3100,7 +3102,7 @@ apply_live_ipip_nftables() {
         echo "    chain fwd_mss {"
         echo "        type filter hook forward priority -150; policy accept;"
         echo "        oifname \"${tun_if}\" tcp flags & (syn | rst) == syn tcp option maxseg size > ${mss} tcp option maxseg size set ${mss}"
-        echo "        iifname \"${tun_if}\" tcp flags & (syn | ack) == (syn | ack) tcp option maxseg size > ${mss} tcp option maxseg size set ${mss}"
+        echo "        iifname \"${tun_if}\" tcp flags & (syn | rst) == syn tcp option maxseg size > ${mss} tcp option maxseg size set ${mss}"
         echo "    }"
         echo "    chain out_mss {"
         echo "        type filter hook output priority -150; policy accept;"
@@ -3108,7 +3110,7 @@ apply_live_ipip_nftables() {
         echo "    }"
         echo "    chain in_mss {"
         echo "        type filter hook input priority -150; policy accept;"
-        echo "        iifname \"${tun_if}\" tcp flags & (syn | ack) == (syn | ack) tcp option maxseg size > ${mss} tcp option maxseg size set ${mss}"
+        echo "        iifname \"${tun_if}\" tcp flags & (syn | rst) == syn tcp option maxseg size > ${mss} tcp option maxseg size set ${mss}"
         echo "    }"
         echo "}"
     } | nft -f -

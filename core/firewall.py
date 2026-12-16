@@ -912,6 +912,10 @@ def ensure_dsr_sysctl(
         "net.ipv4.ip_forward=1",
         "net.ipv4.conf.all.rp_filter=0",
         "net.ipv4.conf.default.rp_filter=0",
+        "net.ipv4.tcp_mtu_probing=0",
+        "net.ipv4.tcp_notsent_lowat=131072",
+        "net.ipv4.route.min_pmtu=1280",
+        "net.ipv4.route.mtu_expires=60",
     ]
     for clean_if in sorted(target_ifaces):
         settings.append(f"net.ipv4.conf.{clean_if}.rp_filter=0")
@@ -1284,15 +1288,14 @@ def _build_family_table(
 
     syn_mss_chain = ""
     if mss_rules and optimize_maps:
-        pre_rt_rules = [r for r in mss_rules if "tcp flags & (syn | ack) == syn" in r]
-        post_rt_rules = [r for r in mss_rules if "tcp flags & (syn | ack) == syn" not in r]
-        stripped_post = [re.sub(r"^\s*tcp\s+flags\s+syn\s+", "        ", r) for r in post_rt_rules]
+        stripped_mss = [
+            re.sub(r"^\s*tcp\s+flags\s+(?:&\s*\(syn\s*\|\s*ack\)\s*==\s*syn|syn)\s+", "        ", r)
+            for r in mss_rules
+        ]
         syn_mss_chain = (
             "    chain syn_mss {\n"
-            + ("\n".join(pre_rt_rules) + "\n" if pre_rt_rules else "")
-            + "        tcp option maxseg size set rt mtu\n"
-            + ("\n".join(stripped_post) + "\n" if stripped_post else "")
-            + "    }"
+            + "\n".join(stripped_mss)
+            + "\n        tcp option maxseg size set rt mtu\n    }"
         )
         decl_blocks.append(syn_mss_chain)
         forward_mss_line = "        tcp flags & (syn|rst) == syn jump syn_mss"

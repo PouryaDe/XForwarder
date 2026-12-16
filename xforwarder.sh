@@ -14,7 +14,7 @@ if [[ "${NONINTERACTIVE:-0}" != "1" && "${YES:-0}" != "1" && ! -t 0 && -r /dev/t
     fi
 fi
 
-SCRIPT_VERSION="1.31.3"
+SCRIPT_VERSION="1.31.4"
 INSTALL_DIR="/opt/xforwarder"
 CONFIG_DIR="/etc/xforwarder"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -634,12 +634,12 @@ net.ipv4.tcp_fin_timeout = 15
 
 # Faster handshakes, PMTU black hole mitigation, and no slow start after idle
 net.ipv4.tcp_fastopen = 3
-net.ipv4.tcp_mtu_probing = 1
+net.ipv4.tcp_mtu_probing = 0
 net.ipv4.tcp_base_mss = 1024
 net.ipv4.tcp_slow_start_after_idle = 0
-net.ipv4.tcp_notsent_lowat = 16384
+net.ipv4.tcp_notsent_lowat = 131072
 net.ipv4.tcp_autocorking = 1
-net.ipv4.route.min_pmtu = 1440
+net.ipv4.route.min_pmtu = 1280
 net.ipv4.route.mtu_expires = 60
 
 # Idle connection health checks & keepalive

@@ -43,3 +43,4 @@ Records of architectural decisions, critical invariants, and lessons learned dur
 | `037` | [Kernel TCP Memory Pressure Tuning and ESP Reverse Rebuild](037-kernel-tcp-memory-pressure-tuning-and-esp-reverse-rebuild.md) | `Networking` | 2026-12-05 |
 | `038` | [Go Toolchain Auto-Upgrade and Backhaul Topology Metadata](038-go-toolchain-auto-upgrade-and-backhaul-topology-metadata.md) | `Networking & Tunnel Automation` | 2026-12-07 |
 | `039` | [XHTTP-SPLIT Kharej Download TLS Certificate & REALITY Split Port Resolution](039-xhttp-split-kharej-download-tls-certificate-reality-split-port-resolution.md) | `Networking` | 2026-12-13 |
+| `040` | [DSR PMTUD Blackhole, Mobile MTU Probing MSS Collapse, and Update Self-Healing](040-dsr-pmtud-blackhole-mobile-mtu-probing-mss-collapse-and-update-self-healing.md) | `Networking` | 2026-12-16 |

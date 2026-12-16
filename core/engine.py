@@ -1806,21 +1806,18 @@ class XForwarderEngine:
         clean_target: str,
         mss_limit: int = 1340
     ) -> None:
-        """Asymmetric DSR MSS clamping: keep WAN download MSS wide (1440/1420) and clamp tunnel upload MSS."""
+        """Clamps oversized TCP MSS in both directions for DSR targets to tunnel/mobile-safe ceiling without inflating smaller client MSS."""
         mss_key = (ip_kw, clean_target)
         if mss_key in seen_dsr_mss:
             return
         seen_dsr_mss.add(mss_key)
-        wan_mss = 1420 if ip_kw == "ip6" else 1440
-        nft_dsr_mss_rules.append(
-            f'        tcp flags & (syn | ack) == syn {ip_kw} daddr {clean_target} tcp option maxseg size > {wan_mss} tcp option maxseg size set {wan_mss}'
-        )
-        nft_dsr_mss_rules.append(
-            f'        tcp flags & (syn | ack) == syn {ip_kw} daddr {clean_target} return'
-        )
-        nft_dsr_mss_rules.append(
-            f'        tcp flags syn {ip_kw} saddr {clean_target} tcp option maxseg size > {mss_limit} tcp option maxseg size set {mss_limit}'
-        )
+        for dir_kw in ("daddr", "saddr"):
+            nft_dsr_mss_rules.append(
+                f'        tcp flags syn {ip_kw} {dir_kw} {clean_target} tcp option maxseg size > {mss_limit} tcp option maxseg size set {mss_limit}'
+            )
+            nft_dsr_mss_rules.append(
+                f'        tcp flags syn {ip_kw} {dir_kw} {clean_target} return'
+            )
 
     def sync_firewall_and_proxies(self) -> Tuple[bool, List[str]]:
         wan_iface = self._detect_wan_interface()
@@ -1841,6 +1838,7 @@ class XForwarderEngine:
         dsr_direct_iface_peers: Dict[str, Set[str]] = {}
         seen_snat: Set[Tuple[str, str, str]] = set()
         seen_dsr_mss: Set[Tuple[str, str]] = set()
+        seen_dsr_input_mss: Set[Tuple[str, str, int]] = set()
         wan_ip_cache: Dict[Tuple[str, int], Optional[str]] = {}
         has_untracked = False
         dsr_ifaces: Set[str] = set()
@@ -2121,6 +2119,12 @@ class XForwarderEngine:
                     dsr_ifaces.add(wan_iface)
                     dsr_ifaces.add(ingress_iface)
                     dsr_mss = self._detect_dsr_mss(wan_iface, ingress_iface, "ip")
+                    in_mss_key = (ingress_iface, clean_target, int(dsr_mss))
+                    if in_mss_key not in seen_dsr_input_mss:
+                        seen_dsr_input_mss.add(in_mss_key)
+                        nft_input_rules.append(
+                            f'        iifname "{ingress_iface}" ip daddr {clean_target} tcp flags & (syn | rst) == syn tcp option maxseg size > {dsr_mss} tcp option maxseg size set {dsr_mss}'
+                        )
                     sport_set_clause = f" tcp sport set {client_p}" if backend_p != client_p else ""
                     nft_raw_rules.append(
                         f'        iifname "{ingress_iface}" ip daddr {clean_target} tcp dport {backend_p} notrack'
@@ -2570,6 +2574,42 @@ class XForwarderEngine:
                 pass
             self._pid_path = None
 
+    def _reconcile_kernel_and_tunnel_pmtu(self) -> None:
+        """Self-heals stale tcp_mtu_probing/min_pmtu sysctls and legacy tunnel MSS chains on daemon startup."""
+        if sys.platform == "win32":
+            return
+        try:
+            from core.kernel_tuner import (
+                XFW_SYSCTL_CONF_PATH,
+                apply_kernel_tuning,
+                heal_legacy_tunnel_mss_and_sysctls,
+            )
+        except ImportError:
+            from kernel_tuner import (
+                XFW_SYSCTL_CONF_PATH,
+                apply_kernel_tuning,
+                heal_legacy_tunnel_mss_and_sysctls,
+            )
+
+        needs_sysctl_refresh = False
+        if os.path.isfile(XFW_SYSCTL_CONF_PATH):
+            try:
+                with open(XFW_SYSCTL_CONF_PATH, "r", encoding="utf-8", errors="replace") as rf:
+                    conf_txt = rf.read()
+                if (
+                    re.search(r"^\s*net\.ipv4\.tcp_mtu_probing\s*=\s*1\b", conf_txt, re.M)
+                    or re.search(r"^\s*net\.ipv4\.tcp_notsent_lowat\s*=\s*16384\b", conf_txt, re.M)
+                    or re.search(r"^\s*net\.ipv4\.route\.min_pmtu\s*=\s*1440\b", conf_txt, re.M)
+                ):
+                    needs_sysctl_refresh = True
+            except Exception:
+                pass
+
+        if needs_sysctl_refresh:
+            apply_kernel_tuning(reset_existing=False)
+        else:
+            heal_legacy_tunnel_mss_and_sysctls(apply_live_nft=True)
+
     def run_loop(self) -> None:
         self.running = True
         print("[INFO] XForwarder Core Engine started.")
@@ -2590,6 +2630,10 @@ class XForwarderEngine:
         self.sync_firewall_and_proxies()
         try:
             ensure_fq_qdisc(self._detect_wan_interface(), flow_limit=1000)
+        except Exception:
+            pass
+        try:
+            self._reconcile_kernel_and_tunnel_pmtu()
         except Exception:
             pass
 
