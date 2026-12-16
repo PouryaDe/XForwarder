@@ -550,11 +550,53 @@ export function prefillRuleModalFromTunnel({ type = "nftables", target = "", tun
     refreshRangeConstraintUI();
 }
 
+const DSR_INGRESS_SCOPED_TYPES = new Set(["nftables_dsr_relay", "nftables_dsr_direct"]);
+
+/**
+ * Returns the Set of trimmed `ingress_iface` names if every active destination uses
+ * an ingress-scoped DSR mode (`nftables_dsr_relay` or `nftables_dsr_direct`) and defines
+ * a non-empty `ingress_iface`; otherwise returns null.
+ */
+export function getDsrIngressScope(destinations) {
+    if (!Array.isArray(destinations) || destinations.length === 0) return null;
+    const valid = destinations.filter(d => d && typeof d === "object");
+    if (valid.length === 0) return null;
+    const enabled = valid.filter(d => d.enabled !== false);
+    const targetList = enabled.length > 0 ? enabled : valid;
+    const ifaces = new Set();
+    for (const d of targetList) {
+        const dType = String(d.type || "").trim().toLowerCase();
+        if (!DSR_INGRESS_SCOPED_TYPES.has(dType)) return null;
+        const iface = String(d.ingress_iface || "").trim();
+        if (!iface) return null;
+        ifaces.add(iface);
+    }
+    return ifaces.size > 0 ? ifaces : null;
+}
+
+function getLiveModalConflictDestinations() {
+    if (typeof document === "undefined") return currentModalDestinations;
+    const boxes = document.querySelectorAll("#destinationsContainer .priority-box");
+    if (!boxes || boxes.length === 0) return currentModalDestinations;
+    const live = [];
+    boxes.forEach(box => {
+        const dType = box.querySelector(".dest-type")?.value || "haproxy";
+        const ingressIface = box.querySelector(".dest-ingress-iface")?.value?.trim() || "";
+        const enabledEl = box.querySelector(".dest-enabled-check");
+        live.push({
+            type: dType,
+            ingress_iface: ingressIface,
+            enabled: enabledEl ? enabledEl.checked : true
+        });
+    });
+    return live;
+}
+
 /**
  * Detects whether a candidate inbound port/range/excluded spec overlaps any existing rule
  * (mirroring core/config_manager.py:rules_ports_overlap).
  */
-export function findConflictingInboundRule(inbound, excludedPorts, rulesList, excludeRuleId = null) {
+export function findConflictingInboundRule(inbound, excludedPorts, rulesList, excludeRuleId = null, candidateDestinations = null) {
     if (!inbound || !Array.isArray(rulesList)) return null;
     const exclCandidate = Array.isArray(excludedPorts)
         ? excludedPorts.map(Number).filter(n => !isNaN(n))
@@ -563,6 +605,7 @@ export function findConflictingInboundRule(inbound, excludedPorts, rulesList, ex
     const candEnd = exclCandidate.length > 0 && !inbound.rangeStr ? 65535 : Number(inbound.end);
     if (isNaN(candStart) || isNaN(candEnd)) return null;
     const exclCandSet = new Set(exclCandidate);
+    const candScope = getDsrIngressScope(candidateDestinations);
 
     for (const r of rulesList) {
         if (!r || typeof r !== "object") continue;
@@ -600,6 +643,19 @@ export function findConflictingInboundRule(inbound, excludedPorts, rulesList, ex
             }
             if (allCovered) continue;
         }
+        if (candScope) {
+            const rScope = getDsrIngressScope(r.destinations);
+            if (rScope) {
+                let disjoint = true;
+                for (const iface of candScope) {
+                    if (rScope.has(iface)) {
+                        disjoint = false;
+                        break;
+                    }
+                }
+                if (disjoint) continue;
+            }
+        }
         return r;
     }
     return null;
@@ -633,8 +689,8 @@ function findConflictingXhttpRelay(inbound, excludedPorts, relaysList) {
     return null;
 }
 
-function findAnyInboundConflict(inbound, excludedPorts, rulesList, excludeRuleId = null) {
-    return findConflictingInboundRule(inbound, excludedPorts, rulesList, excludeRuleId)
+function findAnyInboundConflict(inbound, excludedPorts, rulesList, excludeRuleId = null, candidateDestinations = null) {
+    return findConflictingInboundRule(inbound, excludedPorts, rulesList, excludeRuleId, candidateDestinations)
         || findConflictingXhttpRelay(inbound, excludedPorts, lastNetwork?.xhttp_relays);
 }
 
@@ -695,8 +751,9 @@ export function refreshInboundPortConflictAlert() {
     const portEl = document.getElementById("formPort");
     const spec = getCurrentInboundSpec();
     const excl = (spec && Array.isArray(spec.excludedPorts)) ? spec.excludedPorts : [];
+    const liveDests = getLiveModalConflictDestinations();
     const conflict = spec
-        ? findAnyInboundConflict(spec, excl, currentRules, currentEditingRuleId)
+        ? findAnyInboundConflict(spec, excl, currentRules, currentEditingRuleId, liveDests)
         : null;
 
     if (portEl) {
@@ -1818,8 +1875,9 @@ export function refreshDsrFlowPreview(box) {
     const effPortNum = parseInt(port || (inboundSpec ? inboundSpec.start : inboundPort) || "0", 10);
     const rawDsrConflict = isEnabled ? findConflictingDsrRule(type, target, effPortNum) : null;
     const inboundExcl = (inboundSpec && Array.isArray(inboundSpec.excludedPorts)) ? inboundSpec.excludedPorts : [];
+    const liveDests = getLiveModalConflictDestinations();
     const inboundConflict = inboundSpec
-        ? findConflictingInboundRule(inboundSpec, inboundExcl, currentRules, currentEditingRuleId)
+        ? findConflictingInboundRule(inboundSpec, inboundExcl, currentRules, currentEditingRuleId, liveDests)
         : null;
     // Suppress redundant bottom DSR warning when Inbound Port itself is already flagged for that same rule.
     const conflictInfo = (
@@ -1880,6 +1938,7 @@ if (typeof window !== "undefined") {
             }
         }
         refreshDsrFlowPreview(box);
+        refreshInboundPortConflictAlert();
     };
     window.applySuggestedDsrPort = function (btn, port) {
         if (!btn || !port) return;
@@ -1894,6 +1953,7 @@ if (typeof window !== "undefined") {
             portInput.focus();
         }
         refreshDsrFlowPreview(box);
+        refreshInboundPortConflictAlert();
     };
 }
 
@@ -2417,6 +2477,7 @@ export function handleDestTypeChange(selectEl) {
         targetInput.placeholder = "192.0.2.1 or 2001:db8::1";
     }
     refreshDsrFlowPreview(row);
+    refreshInboundPortConflictAlert();
 }
 
 export function syncDestinationsFromDom() {
@@ -2549,6 +2610,7 @@ export function removeDestinationRow(index) {
     currentModalDestinations.splice(index, 1);
     currentModalDestinations.forEach((d, i) => d.priority = i + 1);
     renderDestinationsList();
+    refreshInboundPortConflictAlert();
 }
 
 export function handleModalPrioDragStart(e, index) {
@@ -2727,6 +2789,7 @@ export function initRuleModal(fetchStatusCallback) {
             if (isRange) newDest.port_range = inboundSpec.rangeStr;
             currentModalDestinations.push(newDest);
             renderDestinationsList();
+            refreshInboundPortConflictAlert();
         });
     }
 
@@ -3002,6 +3065,7 @@ export function initRuleModal(fetchStatusCallback) {
             if (triggerText) triggerText.innerHTML = buildTunnelIfaceTriggerHtml(nextVal, isIngress);
             ms.classList.remove("open");
             if (box) refreshDsrFlowPreview(box);
+            refreshInboundPortConflictAlert();
         });
 
         destContainer.addEventListener("change", (ev) => {
@@ -3037,6 +3101,7 @@ export function initRuleModal(fetchStatusCallback) {
             if (ev.target.classList?.contains("dest-enabled-check")) {
                 const box = ev.target.closest(".priority-box");
                 if (box) refreshDsrFlowPreview(box);
+                refreshInboundPortConflictAlert();
             }
         });
 
@@ -3272,7 +3337,7 @@ export function initRuleModal(fetchStatusCallback) {
                 ? `!=${excludedPorts.slice(0, 4).join(",")}`
                 : (inbound.rangeStr || String(inbound.start));
 
-            const conflictingRule = findAnyInboundConflict(inbound, excludedPorts, currentRules, currentEditingRuleId);
+            const conflictingRule = findAnyInboundConflict(inbound, excludedPorts, currentRules, currentEditingRuleId, currentModalDestinations);
             if (conflictingRule) {
                 refreshInboundPortConflictAlert();
                 showToast(formatInboundConflictMessage(inbound, excludedPorts, conflictingRule), "error");

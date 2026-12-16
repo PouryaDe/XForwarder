@@ -390,6 +390,17 @@ def _coerce_bool(val: Any, default: bool = False) -> bool:
     return bool(val)
 
 
+def _disambiguate_rule_id(base_id: str, seen_ids: Set[str]) -> str:
+    """Returns `base_id` or `base_id-<n>` (starting at 2) unused in `seen_ids`, registering it."""
+    cand_id = base_id
+    suffix_num = 2
+    while cand_id in seen_ids:
+        cand_id = f"{base_id}-{suffix_num}"
+        suffix_num += 1
+    seen_ids.add(cand_id)
+    return cand_id
+
+
 def migrate_and_normalize_config(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
     """Automatically migrates and normalizes legacy configuration schemas for seamless backward compatibility."""
     if not isinstance(cfg, dict):
@@ -761,6 +772,10 @@ def migrate_and_normalize_config(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], b
         cfg["rules"] = []
         modified = True
 
+    seen_rule_ids = {
+        str(r.get("id")) for r in cfg["rules"]
+        if isinstance(r, dict) and r.get("id")
+    }
     for rule in cfg["rules"]:
         if not isinstance(rule, dict):
             continue
@@ -811,7 +826,7 @@ def migrate_and_normalize_config(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], b
                 port = 0
 
         if not rule.get("id"):
-            rule["id"] = f"rule-{prange or port}"
+            rule["id"] = _disambiguate_rule_id(f"rule-{prange or port}", seen_rule_ids)
             modified = True
 
         proto = str(rule.get("protocol", "both")).lower()
@@ -1333,10 +1348,38 @@ def parse_excluded_ports(raw_excl: Any, expand_limit: int = 1000) -> Tuple[Optio
     return sorted(ports), None
 
 
+DSR_INGRESS_SCOPED_TYPES = ("nftables_dsr_relay", "nftables_dsr_direct")
+
+
+def _get_dsr_ingress_scope(rule: dict) -> Optional[Set[str]]:
+    """
+    Returns the set of non-empty `ingress_iface` names if every active destination
+    in `rule` uses an ingress-scoped DSR mode (`nftables_dsr_relay` / `nftables_dsr_direct`)
+    and specifies `ingress_iface`; otherwise returns None.
+    """
+    if not isinstance(rule, dict):
+        return None
+    dests = [d for d in (rule.get("destinations") or []) if isinstance(d, dict)]
+    if not dests:
+        return None
+    enabled_dests = [d for d in dests if d.get("enabled", True)]
+    target_dests = enabled_dests if enabled_dests else dests
+    ifaces: Set[str] = set()
+    for d in target_dests:
+        if str(d.get("type") or "").strip().lower() not in DSR_INGRESS_SCOPED_TYPES:
+            return None
+        iface = str(d.get("ingress_iface") or "").strip()
+        if not iface:
+            return None
+        ifaces.add(iface)
+    return ifaces if ifaces else None
+
+
 def rules_ports_overlap(rule_a: dict, rule_b: dict) -> bool:
     """
     Returns True if two rules actually conflict on any active port, respecting
-    excluded_ports so e.g. a dedicated rule on :443 coexists cleanly with `1-65535 != [22, 443, 1001]`.
+    excluded_ports so e.g. a dedicated rule on :443 coexists cleanly with `1-65535 != [22, 443, 1001]`,
+    and disjoint `ingress_iface` scopes for multi-panel DSR relay/direct hubs.
     """
     sa, ea, _ = get_rule_port_bounds(rule_a)
     sb, eb, _ = get_rule_port_bounds(rule_b)
@@ -1350,6 +1393,11 @@ def rules_ports_overlap(rule_a: dict, rule_b: dict) -> bool:
     if excl_a and (eb - sb) <= 2000 and all(p in excl_a for p in range(sb, eb + 1)):
         return False
     if excl_b and (ea - sa) <= 2000 and all(p in excl_b for p in range(sa, ea + 1)):
+        return False
+
+    scope_a = _get_dsr_ingress_scope(rule_a)
+    scope_b = _get_dsr_ingress_scope(rule_b)
+    if scope_a and scope_b and scope_a.isdisjoint(scope_b):
         return False
     return True
 
@@ -2023,6 +2071,11 @@ def import_config_data(imported_raw: Any, mode: str = "merge") -> Tuple[bool, st
     elif not isinstance(imported_raw, dict):
         return False, "Invalid configuration payload. Must be a JSON object, rules array, or rule object.", {}
 
+    raw_rules_input = imported_raw.get("rules") if isinstance(imported_raw.get("rules"), list) else []
+    explicit_ids_by_idx = [
+        str(item.get("id") or "").strip() if isinstance(item, dict) else ""
+        for item in raw_rules_input
+    ]
     imported_cfg, _ = migrate_and_normalize_config(imported_raw)
     imported_rules = imported_cfg.get("rules", [])
     if not isinstance(imported_rules, list):
@@ -2033,7 +2086,11 @@ def import_config_data(imported_raw: Any, mode: str = "merge") -> Tuple[bool, st
 
     validated_rules = []
     seen_rules: List[dict] = []
-    for r in imported_rules:
+    seen_ids: Set[str] = {
+        str(r.get("id")) for r in imported_rules
+        if isinstance(r, dict) and r.get("id")
+    }
+    for r_idx, r in enumerate(imported_rules):
         if not isinstance(r, dict):
             continue
         sp, ep, prange = get_rule_port_bounds(r)
@@ -2048,9 +2105,11 @@ def import_config_data(imported_raw: Any, mode: str = "merge") -> Tuple[bool, st
             return False, f"Duplicate port range {label} overlaps another rule in imported rules", {}
         seen_rules.append(r)
 
-        # Ensure consistent rule ID and initial priority
+        # Preserve whether caller explicitly pinned an ID before migrate_and_normalize_config auto-filled one
+        explicit_id = explicit_ids_by_idx[r_idx] if r_idx < len(explicit_ids_by_idx) else ""
         if not r.get("id"):
-            r["id"] = f"rule-{label}"
+            r["id"] = _disambiguate_rule_id(f"rule-{label}", seen_ids)
+        r["_explicit_id"] = explicit_id
         if "active_priority" not in r:
             r["active_priority"] = 1
 
@@ -2060,13 +2119,49 @@ def import_config_data(imported_raw: Any, mode: str = "merge") -> Tuple[bool, st
         validated_rules.append(r)
 
     if mode == "replace":
+        for vr in validated_rules:
+            vr.pop("_explicit_id", None)
         candidate_rules = list(validated_rules)
     else:  # merge
         current_rules = current_cfg.get("rules", [])
-        rules_map = {str(r.get("port_range") or r.get("port")): r for r in current_rules if isinstance(r, dict)}
+        candidate_rules = [json.loads(json.dumps(r)) for r in current_rules if isinstance(r, dict)]
+        merge_ids: Set[str] = {str(r.get("id")) for r in candidate_rules if r.get("id")}
         for vr in validated_rules:
-            rules_map[str(vr.get("port_range") or vr.get("port"))] = vr
-        candidate_rules = list(rules_map.values())
+            explicit_id = str(vr.pop("_explicit_id", "") or "")
+            conflict_indices = [
+                idx for idx, existing_r in enumerate(candidate_rules)
+                if rules_ports_overlap(vr, existing_r)
+                or (explicit_id and str(existing_r.get("id") or "") == explicit_id)
+            ]
+            if conflict_indices:
+                first_idx = conflict_indices[0]
+                for drop_idx in reversed(conflict_indices[1:]):
+                    dropped_id = str(candidate_rules[drop_idx].get("id") or "")
+                    candidate_rules.pop(drop_idx)
+                    if dropped_id:
+                        merge_ids.discard(dropped_id)
+                old_id = str(candidate_rules[first_idx].get("id") or "")
+                if not explicit_id:
+                    if old_id:
+                        merge_ids.discard(old_id)
+                    vr["id"] = _disambiguate_rule_id(str(vr.get("id") or f"rule-{vr.get('port_range') or vr.get('port')}"), merge_ids)
+                else:
+                    if old_id and old_id != explicit_id:
+                        merge_ids.discard(old_id)
+                    merge_ids.add(explicit_id)
+                candidate_rules[first_idx] = vr
+            else:
+                vr_id = str(vr.get("id") or "")
+                if not vr_id or vr_id in merge_ids:
+                    sp, _, prange = get_rule_port_bounds(vr)
+                    lbl = (
+                        f"!={','.join(map(str, vr['excluded_ports']))}"
+                        if vr.get("excluded_ports") else (prange or str(sp or vr.get("port") or "0"))
+                    )
+                    vr["id"] = _disambiguate_rule_id(f"rule-{lbl}", merge_ids)
+                else:
+                    merge_ids.add(vr_id)
+                candidate_rules.append(vr)
 
     for idx, cr in enumerate(candidate_rules):
         other_rules = candidate_rules[:idx] + candidate_rules[idx + 1:]
@@ -2754,7 +2849,7 @@ def apply_bulk_rules_patch(cfg: Dict[str, Any], payload: Any, dry_run: bool = Fa
                 "notes": notes,
             }
 
-    # 5. Cross-rule DSR backend port collision check across the entire post-edit ruleset
+    # 5. Cross-rule port-overlap & DSR backend collision check across the post-edit ruleset
     final_rules = json.loads(json.dumps(working_rules))
     for idx, cand in candidate_by_idx.items():
         final_rules[idx] = cand
@@ -2762,6 +2857,18 @@ def apply_bulk_rules_patch(cfg: Dict[str, Any], payload: Any, dry_run: bool = Fa
     for idx in list(candidate_by_idx.keys()):
         cand = final_rules[idx]
         other_rules = [r for j, r in enumerate(final_rules) if j != idx and isinstance(r, dict)]
+        overlap_rule = next((ov for ov in other_rules if rules_ports_overlap(cand, ov)), None)
+        if overlap_rule is not None:
+            ov_lbl = overlap_rule.get("port_range") or overlap_rule.get("port")
+            meta_by_idx[idx]["status"] = "error"
+            meta_by_idx[idx]["error"] = (
+                f"Port / range {meta_by_idx[idx]['port']} overlaps with rule "
+                f"'{overlap_rule.get('id')}' ({ov_lbl})"
+            )
+            if conflict_policy == "skip_incompatible":
+                final_rules[idx] = json.loads(json.dumps(orig_rules[idx]))
+                candidate_by_idx.pop(idx, None)
+            continue
         dsr_err = find_dsr_backend_conflict(cand, other_rules)
         if dsr_err:
             meta_by_idx[idx]["status"] = "error"

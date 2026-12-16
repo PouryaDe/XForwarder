@@ -19,7 +19,8 @@ if REPO_ROOT not in sys.path:
 
 from core.config_manager import (
     validate_rule, migrate_and_normalize_config, is_nftables_type,
-    find_dsr_backend_conflict, suggest_free_dsr_port, import_config_data
+    find_dsr_backend_conflict, suggest_free_dsr_port, import_config_data,
+    rules_ports_overlap, apply_bulk_rules_patch
 )
 from core.firewall import generate_nftables_ruleset
 from core.engine import XForwarderEngine
@@ -2381,6 +2382,266 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertGreaterEqual(sh_src.count("prebuild_dsr_ct_sync"), 3)
             self.assertIn("pkgs+=(gcc)", sh_src)
             self.assertIn("pkgs+=(libc6-dev)", sh_src)
+
+
+class TestDsrMultiPanelOverlapExemption(unittest.TestCase):
+
+    @staticmethod
+    def _make_relay_rule(port_spec, ingress_iface, spoof_ip, target, rule_id=None, dest_type="nftables_dsr_relay"):
+        rule = {
+            "protocol": "udp",
+            "enabled": True,
+            "active_priority": 1,
+            "destinations": [{
+                "priority": 1,
+                "type": dest_type,
+                "target": target,
+                "spoof_ip": spoof_ip,
+                "enabled": True,
+            }],
+        }
+        if "-" in str(port_spec):
+            sp = int(str(port_spec).split("-", 1)[0])
+            rule["port"] = sp
+            rule["port_range"] = str(port_spec)
+            rule["destinations"][0]["port"] = sp
+            rule["destinations"][0]["port_range"] = str(port_spec)
+        else:
+            sp = int(port_spec)
+            rule["port"] = sp
+            rule["destinations"][0]["port"] = sp
+        if ingress_iface:
+            rule["destinations"][0]["ingress_iface"] = ingress_iface
+        if dest_type == "nftables_dsr_relay":
+            rule["destinations"][0]["snat_ip"] = "198.51.100.50"
+        if rule_id:
+            rule["id"] = rule_id
+        return rule
+
+    def test_rules_ports_overlap_disjoint_ingress_iface(self):
+        r1 = self._make_relay_rule("10000-65535", "bpftun1", "203.0.113.1", "192.0.2.1")
+        r2 = self._make_relay_rule("10000-65535", "bpftun2", "203.0.113.2", "192.0.2.2")
+        same_if = self._make_relay_rule("10000-65535", "bpftun1", "203.0.113.3", "192.0.2.3")
+        wildcard = self._make_relay_rule("10000-65535", "", "203.0.113.4", "192.0.2.4")
+        std_nft = {
+            "port": 10000, "port_range": "10000-65535", "protocol": "udp",
+            "destinations": [{"priority": 1, "type": "nftables", "target": "192.0.2.5", "port": 10000, "port_range": "10000-65535", "enabled": True}],
+        }
+        std_hap = {
+            "port": 10500, "protocol": "tcp",
+            "destinations": [{"priority": 1, "type": "haproxy", "target": "192.0.2.6", "port": 10500, "enabled": True}],
+        }
+        std_dsr_ir = {
+            "port": 10000, "port_range": "10000-65535", "protocol": "udp",
+            "destinations": [{"priority": 1, "type": "nftables_dsr", "target": "10.92.1.2", "port": 10000, "port_range": "10000-65535", "tunnel_iface": "bpftun1", "enabled": True}],
+        }
+
+        self.assertFalse(rules_ports_overlap(r1, r2))
+        self.assertTrue(rules_ports_overlap(r1, same_if))
+        self.assertTrue(rules_ports_overlap(r1, wildcard))
+        self.assertTrue(rules_ports_overlap(r1, std_nft))
+        self.assertTrue(rules_ports_overlap(r1, std_hap))
+        self.assertTrue(rules_ports_overlap(r1, std_dsr_ir))
+
+    def test_multi_panel_api_import_and_migration_rule_ids(self):
+        r1 = self._make_relay_rule("10000-65535", "bpftun1", "203.0.113.1", "192.0.2.1")
+        r2 = self._make_relay_rule("10000-65535", "bpftun2", "203.0.113.2", "192.0.2.2")
+        r_dup = self._make_relay_rule("10000-65535", "bpftun1", "203.0.113.3", "192.0.2.3")
+
+        # migrate_and_normalize_config assigns distinct auto IDs when IDs omitted
+        mig_cfg, _ = migrate_and_normalize_config({
+            "schema_version": 3,
+            "wan_interface": "eth0",
+            "rules": [json.loads(json.dumps(r1)), json.loads(json.dumps(r2))],
+        })
+        self.assertEqual([r["id"] for r in mig_cfg["rules"]], ["rule-10000-65535", "rule-10000-65535-2"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({"schema_version": 3, "wan_interface": "eth0", "web": {"port": 2053}, "rules": []}, f)
+
+            # import_config_data accepts two disjoint relay rules and disambiguates IDs
+            with patch("core.config_manager.get_config_path", return_value=cfg_path):
+                ok_imp, err_imp, info = import_config_data(json.dumps([r1, r2]), mode="replace")
+                self.assertTrue(ok_imp, err_imp)
+                self.assertEqual(info["count"], 2)
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                imp_cfg = json.load(f)
+            self.assertEqual([r["id"] for r in imp_cfg["rules"]], ["rule-10000-65535", "rule-10000-65535-2"])
+
+            # POST /api/rules (_save_rule_payload create_only=True) allows disjoint ingress_iface and blocks same ingress_iface
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({"schema_version": 3, "wan_interface": "eth0", "web": {"port": 2053}, "rules": []}, f)
+            from core import web_server
+            sent = []
+            handler = web_server.XForwarderWebHandler.__new__(web_server.XForwarderWebHandler)
+            handler.send_json = lambda obj, status=200: sent.append((status, obj))
+
+            def _load_tmp():
+                with open(cfg_path, encoding="utf-8") as fp:
+                    return json.load(fp)
+
+            def _save_tmp(cfg):
+                with open(cfg_path, "w", encoding="utf-8") as fp:
+                    json.dump(cfg, fp)
+                return True
+
+            with patch.object(web_server, "load_config", side_effect=_load_tmp), \
+                 patch.object(web_server, "save_config", side_effect=_save_tmp), \
+                 patch.object(web_server, "is_port_in_use_by_external_service", return_value=False), \
+                 patch.object(web_server, "sync_rules_and_notify", return_value=(True, [])):
+                handler._save_rule_payload(r1, create_only=True)
+                self.assertIn(sent[-1][0], (200, 201))
+                handler._save_rule_payload(r2, create_only=True)
+                self.assertIn(sent[-1][0], (200, 201))
+                handler._save_rule_payload(r_dup, create_only=True)
+                self.assertEqual(sent[-1][0], 409)
+
+            saved_rules = _load_tmp()["rules"]
+            self.assertEqual([r["id"] for r in saved_rules], ["rule-10000-65535", "rule-10000-65535-2"])
+
+    def test_multi_panel_nftables_generation_and_ui_scope(self):
+        r1 = self._make_relay_rule("10000-65535", "bpftun1", "203.0.113.1", "192.0.2.1", rule_id="rule-10000-65535")
+        r2 = self._make_relay_rule("10000-65535", "bpftun2", "203.0.113.2", "192.0.2.2", rule_id="rule-10000-65535-2")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            state_path = os.path.join(tmp, "state.json")
+            cfg = {"schema_version": 3, "wan_interface": "eth0", "web": {"port": 2053}, "rules": [r1, r2]}
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(cfg, f)
+
+            captured = {}
+
+            def fake_apply_nft(dnat_rules, **kwargs):
+                captured["ruleset"] = generate_nftables_ruleset(
+                    dnat_rules,
+                    rule_ports=kwargs.get("rule_ports"),
+                    enable_ipv6=False,
+                    rule_ranges=kwargs.get("rule_ranges"),
+                    custom_oifs=kwargs.get("custom_oifs"),
+                    raw_rules=kwargs.get("raw_rules"),
+                    snat_rules=kwargs.get("snat_rules"),
+                    dsr_mss_rules=kwargs.get("dsr_mss_rules"),
+                    has_untracked=kwargs.get("has_untracked", False),
+                )
+                return True, None, captured["ruleset"]
+
+            eng = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            with patch("core.engine.apply_nftables", side_effect=fake_apply_nft), \
+                 patch("core.engine.apply_haproxy", return_value=(True, None)), \
+                 patch("core.engine.apply_nginx", return_value=(True, None)):
+                ok, errs = eng.sync_firewall_and_proxies()
+
+            self.assertTrue(ok, f"Sync failed: {errs}")
+            rs = captured["ruleset"]
+            self.assertEqual(rs.count("counter cnt_in_10000_65535 {"), 1)
+            self.assertEqual(rs.count("counter cnt_out_10000_65535 {"), 1)
+            self.assertIn('iifname "bpftun1" udp dport 10000-65535 ip daddr set 203.0.113.1', rs)
+            self.assertIn('iifname "bpftun2" udp dport 10000-65535 ip daddr set 203.0.113.2', rs)
+            self.assertIn('iifname "bpftun1" ip daddr 203.0.113.1 udp dport 10000-65535 dnat to 192.0.2.1', rs)
+            self.assertIn('iifname "bpftun2" ip daddr 203.0.113.2 udp dport 10000-65535 dnat to 192.0.2.2', rs)
+
+        modal_js_path = os.path.join(REPO_ROOT, "web", "js", "modules", "rule_modal.js")
+        with open(modal_js_path, "r", encoding="utf-8") as mf:
+            modal_js = mf.read()
+        self.assertIn("getDsrIngressScope", modal_js)
+        self.assertIn("getLiveModalConflictDestinations", modal_js)
+        self.assertGreaterEqual(modal_js.count("refreshInboundPortConflictAlert()"), 5)
+
+    def test_import_merge_preserves_disjoint_and_replaces_same_ingress_iface(self):
+        r1 = self._make_relay_rule("10000-65535", "bpftun1", "203.0.113.1", "192.0.2.1", rule_id="rule-10000-65535")
+        r2_no_id = self._make_relay_rule("10000-65535", "bpftun2", "203.0.113.2", "192.0.2.2")
+        r_8080 = {
+            "port": 8080, "protocol": "tcp",
+            "destinations": [{"priority": 1, "type": "haproxy", "target": "2001:db8::80", "port": 8080, "enabled": True}],
+        }
+        r1_updated_no_id = self._make_relay_rule("10000-65535", "bpftun1", "203.0.113.1", "192.0.2.99")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({"schema_version": 3, "wan_interface": "eth0", "web": {"port": 2053}, "rules": [r1]}, f)
+
+            with patch("core.config_manager.get_config_path", return_value=cfg_path):
+                # Merge r2 (disjoint bpftun2, no id) -> keeps r1 AND appends r2 with -2 suffix
+                ok1, err1, info1 = import_config_data(json.dumps([r2_no_id]), mode="merge")
+                self.assertTrue(ok1, err1)
+                self.assertEqual(info1["count"], 2)
+
+                # Merge unrelated port 8080 -> must NOT collapse r1 or r2 sharing 10000-65535
+                ok2, err2, info2 = import_config_data(json.dumps([r_8080]), mode="merge")
+                self.assertTrue(ok2, err2)
+                self.assertEqual(info2["count"], 3)
+
+                # Merge updated bpftun1 rule -> replaces bpftun1 while preserving bpftun2 and 8080
+                ok3, err3, info3 = import_config_data(json.dumps([r1_updated_no_id]), mode="merge")
+                self.assertTrue(ok3, err3)
+                self.assertEqual(info3["count"], 3)
+
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                final_rules = json.load(f)["rules"]
+            ids = [r["id"] for r in final_rules]
+            self.assertEqual(len(ids), len(set(ids)))
+            bpftun1_rule = next(r for r in final_rules if r["destinations"][0].get("ingress_iface") == "bpftun1")
+            bpftun2_rule = next(r for r in final_rules if r["destinations"][0].get("ingress_iface") == "bpftun2")
+            self.assertEqual(bpftun1_rule["destinations"][0]["target"], "192.0.2.99")
+            self.assertEqual(bpftun2_rule["destinations"][0]["target"], "192.0.2.2")
+
+    def test_bulk_edit_rejects_colliding_ingress_iface(self):
+        r1 = self._make_relay_rule("10000-65535", "bpftun1", "203.0.113.1", "192.0.2.1", rule_id="rule-10000-65535")
+        r2 = self._make_relay_rule("10000-65535", "bpftun2", "203.0.113.2", "192.0.2.2", rule_id="rule-10000-65535-2")
+        cfg = {"schema_version": 3, "wan_interface": "eth0", "web": {"port": 2053}, "rules": [r1, r2]}
+
+        # Strict bulk edit changing r2 ingress_iface to bpftun1 must fail with 409 overlap
+        ok_s, st_s, res_s = apply_bulk_rules_patch(cfg, {
+            "rule_ids": ["rule-10000-65535-2"],
+            "conflict_policy": "strict",
+            "match": {"mode": "all_paths"},
+            "dest_patch": {"ingress_iface": "bpftun1"},
+        }, dry_run=False)
+        self.assertFalse(ok_s)
+        self.assertEqual(st_s, 409)
+        self.assertIn("overlaps", res_s.get("error", "").lower())
+
+        # Both [bpftun2, bpftun3] bulk-edited to bpftun1 with skip_incompatible -> one applied, one skipped
+        r_a = self._make_relay_rule("10000-65535", "bpftun2", "203.0.113.2", "192.0.2.2", rule_id="rule-10000-65535")
+        r_b = self._make_relay_rule("10000-65535", "bpftun3", "203.0.113.3", "192.0.2.3", rule_id="rule-10000-65535-2")
+        cfg2 = {"schema_version": 3, "wan_interface": "eth0", "web": {"port": 2053}, "rules": [r_a, r_b]}
+        ok_k, st_k, res_k = apply_bulk_rules_patch(cfg2, {
+            "rule_ids": ["rule-10000-65535", "rule-10000-65535-2"],
+            "conflict_policy": "skip_incompatible",
+            "match": {"mode": "all_paths"},
+            "dest_patch": {"ingress_iface": "bpftun1"},
+        }, dry_run=False)
+        self.assertTrue(ok_k)
+        self.assertEqual(st_k, 200)
+        ifaces_after = [r["destinations"][0]["ingress_iface"] for r in cfg2["rules"]]
+        self.assertEqual(len(set(ifaces_after)), 2)
+
+    def test_mixed_and_malformed_destinations_overlap_edge_cases(self):
+        r_valid = self._make_relay_rule("10000-65535", "bpftun1", "203.0.113.1", "192.0.2.1")
+        r_malformed = {"port": 10000, "port_range": "10000-65535", "destinations": "invalid"}
+        r_empty = {"port": 10000, "port_range": "10000-65535", "destinations": []}
+        r_mixed_active = {
+            "port": 10000, "port_range": "10000-65535", "protocol": "both",
+            "destinations": [
+                {"priority": 1, "type": "nftables_dsr_relay", "target": "192.0.2.2", "spoof_ip": "203.0.113.2", "ingress_iface": "bpftun2", "enabled": True},
+                {"priority": 2, "type": "nftables", "target": "192.0.2.3", "port_range": "10000-65535", "enabled": True},
+            ],
+        }
+        r_disabled_fallback = {
+            "port": 10000, "port_range": "10000-65535", "protocol": "both",
+            "destinations": [
+                {"priority": 1, "type": "nftables_dsr_relay", "target": "192.0.2.2", "spoof_ip": "203.0.113.2", "ingress_iface": "bpftun2", "enabled": True},
+                {"priority": 2, "type": "nftables", "target": "192.0.2.3", "port_range": "10000-65535", "enabled": False},
+            ],
+        }
+        self.assertTrue(rules_ports_overlap(r_valid, r_malformed))
+        self.assertTrue(rules_ports_overlap(r_valid, r_empty))
+        self.assertTrue(rules_ports_overlap(r_valid, r_mixed_active))
+        self.assertFalse(rules_ports_overlap(r_valid, r_disabled_fallback))
 
 
 if __name__ == "__main__":
