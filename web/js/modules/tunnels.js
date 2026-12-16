@@ -107,90 +107,134 @@ function setCanvasLoadingState(active, text = "") {
     pill.setAttribute("aria-hidden", active ? "false" : "true");
 }
 
-async function animateSmoothExit(elements, wireGroupSelector = "") {
-    const valid = (elements || []).filter(Boolean);
-    const exitingWires = wireGroupSelector
-        ? Array.from(document.querySelectorAll(wireGroupSelector))
-        : [];
-    exitingWires.forEach(w => {
-        w.classList.remove("is-wire-entering");
-        w.classList.add("is-wire-exiting");
-    });
-    if (valid.length === 0) {
-        if (exitingWires.length > 0) {
-            await new Promise(resolve => setTimeout(resolve, 185));
-            exitingWires.forEach(w => {
-                if (w.isConnected) w.remove();
-            });
-        }
-        scheduleRedrawCanvasWires();
+/**
+ * Executes a local canvas state mutation with zero-reflow Web Animations:
+ * - Removed nodes (including orphaned unregistered exits) fade/scale out at their exact viewport position
+ * - Removed wires fade out via detached SVG clones
+ * - Surviving nodes FLIP-glide via GPU translate(dx, dy) -> translate(0, 0) while wires track at 60fps
+ * - Newly revealed ghost actions (e.g. "+ Deploy First Tunnel") fade in smoothly
+ */
+function animateCanvasTransition(mutateFn, exitingWireSelector = "") {
+    const reducedMotion = Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    const stageEl = document.getElementById("n8nFlowStage");
+    if (reducedMotion || !stageEl || !isTunnelsSectionVisible()) {
+        mutateFn();
         return;
     }
 
-    // Batched DOM reads before any style mutation to avoid layout thrashing.
-    const validSet = new Set(valid);
-    const stageEl = document.getElementById("n8nFlowStage");
-    const flipTargets = stageEl
-        ? Array.from(stageEl.querySelectorAll(".n8n-node")).filter(n => !validSet.has(n) && !n.classList.contains("is-deleting"))
-        : [];
-    const prevTops = new Map();
-    flipTargets.forEach(n => prevTops.set(n, n.getBoundingClientRect().top));
-
-    const geometries = valid.map(el => ({
-        el,
-        top: el.offsetTop,
-        left: el.offsetLeft,
-        width: el.offsetWidth,
-        height: el.offsetHeight,
-    }));
-
-    // Detach exiting nodes out of flow so siblings settle in a single layout pass
-    // while exiting cards fade/scale purely on the GPU compositor.
-    geometries.forEach(({ el, top, left, width, height }) => {
-        el.style.position = "absolute";
-        el.style.top = `${top}px`;
-        el.style.left = `${left}px`;
-        el.style.width = `${width}px`;
-        el.style.height = `${height}px`;
-        el.style.margin = "0";
-        el.style.zIndex = "5";
-        el.classList.remove("is-pending-delete", "is-busy");
-        el.classList.add("is-deleting");
+    // 1. Batched pre-mutation DOM reads (zero interleaved writes)
+    const prevNodes = new Map();
+    stageEl.querySelectorAll(".n8n-node[data-recon-key]:not(.is-exiting-ghost)").forEach(el => {
+        const key = el.getAttribute("data-recon-key");
+        if (key) prevNodes.set(key, { el, rect: el.getBoundingClientRect() });
     });
+    const prevGhostKeys = new Set();
+    stageEl.querySelectorAll(".n8n-ghost-node[data-recon-key]").forEach(el => {
+        const key = el.getAttribute("data-recon-key");
+        if (key) prevGhostKeys.add(key);
+    });
+    const exitingWireClones = exitingWireSelector
+        ? Array.from(document.querySelectorAll(exitingWireSelector)).map(w => {
+            const clone = w.cloneNode(true);
+            clone.removeAttribute("data-wire-group");
+            clone.setAttribute("data-wire-exiting-clone", "1");
+            clone.classList.remove("is-wire-entering");
+            clone.style.pointerEvents = "none";
+            return clone;
+        })
+        : [];
 
-    // FLIP remaining nodes via GPU transform so columns glide without mid-animation reflows.
-    const moved = [];
-    flipTargets.forEach(n => {
-        const oldTop = prevTops.get(n);
-        if (oldTop === undefined) return;
-        const deltaY = oldTop - n.getBoundingClientRect().top;
-        if (Math.abs(deltaY) > 0.5) {
-            n.style.transition = "none";
-            n.style.transform = `translateY(${deltaY}px)`;
-            moved.push(n);
+    // 2. Apply state mutation and reconcile DOM in a single pass
+    mutateFn();
+
+    // 3. Post-mutation geometry read and GPU compositor animations
+    const newStageRect = stageEl.getBoundingClientRect();
+    let movedCount = 0;
+
+    prevNodes.forEach(({ el, rect: oldRect }) => {
+        if (!el.isConnected) {
+            el.classList.remove("is-pending-delete", "is-busy", "is-selected");
+            el.classList.add("is-exiting-ghost");
+            el.style.position = "absolute";
+            el.style.top = `${oldRect.top - newStageRect.top}px`;
+            el.style.left = `${oldRect.left - newStageRect.left}px`;
+            el.style.width = `${oldRect.width}px`;
+            el.style.height = `${oldRect.height}px`;
+            el.style.margin = "0";
+            el.style.zIndex = "6";
+            el.style.pointerEvents = "none";
+            stageEl.appendChild(el);
+            if (typeof el.animate === "function") {
+                const anim = el.animate(
+                    [
+                        { opacity: 1, transform: "scale(1) translateY(0)" },
+                        { opacity: 0, transform: "scale(0.93) translateY(-8px)" },
+                    ],
+                    { duration: 220, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "forwards" }
+                );
+                const cleanup = () => { if (el.isConnected) el.remove(); };
+                anim.onfinish = cleanup;
+                anim.oncancel = cleanup;
+                setTimeout(cleanup, 300);
+            } else {
+                el.remove();
+            }
+            return;
+        }
+        const newRect = el.getBoundingClientRect();
+        const dx = oldRect.left - newRect.left;
+        const dy = oldRect.top - newRect.top;
+        if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+            movedCount += 1;
+            if (typeof el.animate === "function") {
+                el.animate(
+                    [
+                        { transform: `translate(${dx}px, ${dy}px)` },
+                        { transform: "translate(0, 0)" },
+                    ],
+                    { duration: 260, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+                );
+            }
         }
     });
-    if (moved.length > 0) {
-        void moved[0].offsetHeight;
-        moved.forEach(n => {
-            n.style.transition = "transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)";
-            n.style.transform = "translateY(0)";
+
+    const svgEl = document.getElementById("n8nWiresSvg");
+    if (svgEl && exitingWireClones.length > 0) {
+        exitingWireClones.forEach(clone => {
+            svgEl.appendChild(clone);
+            if (typeof clone.animate === "function") {
+                const anim = clone.animate(
+                    [{ opacity: 1 }, { opacity: 0 }],
+                    { duration: 180, easing: "ease-out", fill: "forwards" }
+                );
+                const cleanup = () => { if (clone.isConnected) clone.remove(); };
+                anim.onfinish = cleanup;
+                anim.oncancel = cleanup;
+                setTimeout(cleanup, 250);
+            } else {
+                clone.remove();
+            }
         });
     }
 
-    animateWiresForDuration(250);
-    await new Promise(resolve => setTimeout(resolve, 235));
-    moved.forEach(n => {
-        n.style.transition = "";
-        n.style.transform = "";
+    stageEl.querySelectorAll(".n8n-ghost-node[data-recon-key]").forEach(g => {
+        const key = g.getAttribute("data-recon-key");
+        if (key && !prevGhostKeys.has(key) && typeof g.animate === "function") {
+            g.animate(
+                [
+                    { opacity: 0, transform: "scale(0.96)" },
+                    { opacity: 1, transform: "scale(1)" },
+                ],
+                { duration: 240, delay: 40, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "backwards" }
+            );
+        }
     });
-    exitingWires.forEach(w => {
-        if (w.isConnected) w.remove();
-    });
-    valid.forEach(el => {
-        if (el.isConnected) el.remove();
-    });
-    scheduleRedrawCanvasWires();
+
+    if (movedCount > 0) {
+        animateWiresForDuration(280);
+    } else {
+        scheduleRedrawCanvasWires();
+    }
 }
 
 /** Safely parses JSON responses without throwing on HTML proxy error pages. */
@@ -401,6 +445,7 @@ export function resetTunnelsWorkspaceState() {
     cachedTunnels = [];
     cachedNodeErrors = {};
     pendingDeleteTunnelKeys.clear();
+    document.querySelectorAll(".is-exiting-ghost, [data-wire-exiting-clone]").forEach(el => el.remove());
     lastTunnelsFetchTs = 0;
     hasCompletedTunnelsLoad = false;
     inFlightTunnelsPromise = null;
@@ -994,29 +1039,29 @@ export async function deleteNodeItem(nodeId) {
         if (!res.ok || !data.ok) throw new Error(data.error || "Delete failed");
         deleted = true;
         const esc = CSS.escape(String(nodeId));
-        const els = Array.from(document.querySelectorAll(`.n8n-node-server[data-entity-id="${esc}"]`));
-        await animateSmoothExit(els, `g[data-wire-group][data-wire-src="node:${esc}"], g[data-wire-group][data-wire-dst="node:${esc}"]`);
-        applyLocalWorkspaceMutation(() => {
-            cachedNodes = cachedNodes.filter(n => n.id !== nodeId);
-            delete cachedNodeErrors[nodeId];
-            cachedTunnels = cachedTunnels.reduce((acc, tun) => {
-                if (!tun || typeof tun !== "object") return acc;
-                const irMatch = tun.iran?.node_id === nodeId;
-                const khMatch = tun.kharej?.node_id === nodeId;
-                if (!irMatch && !khMatch) {
-                    acc.push(tun);
+        animateCanvasTransition(() => {
+            applyLocalWorkspaceMutation(() => {
+                cachedNodes = cachedNodes.filter(n => n.id !== nodeId);
+                delete cachedNodeErrors[nodeId];
+                cachedTunnels = cachedTunnels.reduce((acc, tun) => {
+                    if (!tun || typeof tun !== "object") return acc;
+                    const irMatch = tun.iran?.node_id === nodeId;
+                    const khMatch = tun.kharej?.node_id === nodeId;
+                    if (!irMatch && !khMatch) {
+                        acc.push(tun);
+                        return acc;
+                    }
+                    const nextTun = {
+                        ...tun,
+                        iran: irMatch ? null : tun.iran,
+                        kharej: khMatch ? null : tun.kharej,
+                        paired: false,
+                    };
+                    if (nextTun.iran || nextTun.kharej) acc.push(nextTun);
                     return acc;
-                }
-                const nextTun = {
-                    ...tun,
-                    iran: irMatch ? null : tun.iran,
-                    kharej: khMatch ? null : tun.kharej,
-                    paired: false,
-                };
-                if (nextTun.iran || nextTun.kharej) acc.push(nextTun);
-                return acc;
-            }, []);
-        });
+                }, []);
+            });
+        }, `g[data-wire-group][data-wire-src="node:${esc}"], g[data-wire-group][data-wire-dst="node:${esc}"]`);
         showToast(t("nodes.deleted", {}, "Server node removed"), "success");
     } catch (e) {
         setNodeVisualState(nodeId, "is-pending-delete", false);
@@ -2120,23 +2165,24 @@ export async function triggerTunnelAction(idx, action) {
     }
 
     pendingTunnelActions.add(actionKey);
-    setTunnelActionButtonsBusy(idx, action, true);
-    const visualCls = action === "delete" ? "is-pending-delete" : "is-busy";
-    const visualEls = setTunnelVisualState(idx, actionKey, visualCls, true);
-    showToast(t("tunnels.action_running", { action }, `Running '${action}'...`), "info");
-
     const affectedNodeIds = Array.from(new Set([tun.iran?.node_id, tun.kharej?.node_id].filter(Boolean)));
     const isDelete = action === "delete";
+    const visualCls = isDelete ? "is-pending-delete" : "is-busy";
+    if (!isDelete) {
+        setTunnelActionButtonsBusy(idx, action, true);
+        setTunnelVisualState(idx, actionKey, visualCls, true);
+    }
+    showToast(t("tunnels.action_running", { action }, `Running '${action}'...`), "info");
+
     const deleteMatchKeys = isDelete
         ? [actionKey, tun.pair_id ? String(tun.pair_id) : ""].filter(Boolean)
         : [];
     const rollbackIdx = idx;
-    let exitAnimPromise = Promise.resolve();
 
     if (isDelete) {
         deleteMatchKeys.forEach(k => pendingDeleteTunnelKeys.add(k));
         const escKey = CSS.escape(String(actionKey));
-        exitAnimPromise = animateSmoothExit(visualEls, `g[data-wire-group][data-wire-tun="${escKey}"]`).then(() => {
+        animateCanvasTransition(() => {
             applyLocalWorkspaceMutation(() => {
                 cachedTunnels = cachedTunnels.filter((item, itemIdx) => {
                     if (!item) return false;
@@ -2144,7 +2190,7 @@ export async function triggerTunnelAction(idx, action) {
                     return getTunnelPairKey(item, itemIdx) !== actionKey;
                 });
             });
-        });
+        }, `g[data-wire-group][data-wire-tun="${escKey}"]`);
     }
 
     let succeeded = false;
@@ -2173,24 +2219,24 @@ export async function triggerTunnelAction(idx, action) {
             actionResult = job?.result || {};
         }
         succeeded = true;
-        await exitAnimPromise;
         const extraNotes = [actionResult?.auto_port_note, actionResult?.auto_encap_note].filter(Boolean).join(" ");
         const doneMsg = extraNotes || t("tunnels.action_done", { action }, `Tunnel '${action}' completed`);
         showToast(doneMsg, "success");
     } catch (e) {
-        await exitAnimPromise;
         if (isDelete) {
             deleteMatchKeys.forEach(k => pendingDeleteTunnelKeys.delete(k));
-            applyLocalWorkspaceMutation(() => {
-                const alreadyPresent = cachedTunnels.some((item, itemIdx) => {
-                    if (!item) return false;
-                    if (tun.pair_id && item.pair_id === tun.pair_id) return true;
-                    return getTunnelPairKey(item, itemIdx) === actionKey;
+            animateCanvasTransition(() => {
+                applyLocalWorkspaceMutation(() => {
+                    const alreadyPresent = cachedTunnels.some((item, itemIdx) => {
+                        if (!item) return false;
+                        if (tun.pair_id && item.pair_id === tun.pair_id) return true;
+                        return getTunnelPairKey(item, itemIdx) === actionKey;
+                    });
+                    if (!alreadyPresent) {
+                        const insertAt = Math.max(0, Math.min(rollbackIdx, cachedTunnels.length));
+                        cachedTunnels.splice(insertAt, 0, tun);
+                    }
                 });
-                if (!alreadyPresent) {
-                    const insertAt = Math.max(0, Math.min(rollbackIdx, cachedTunnels.length));
-                    cachedTunnels.splice(insertAt, 0, tun);
-                }
             });
             flashCanvasEntity("tunnel", actionKey, "err");
         } else {
@@ -2201,11 +2247,11 @@ export async function triggerTunnelAction(idx, action) {
         pendingTunnelActions.delete(actionKey);
         if (!isDelete) {
             setTunnelVisualState(idx, actionKey, visualCls, false);
+            setTunnelActionButtonsBusy(idx, action, false);
         }
         if (succeeded && !isDelete) {
             flashCanvasEntity("tunnel", actionKey, "ok");
         }
-        setTunnelActionButtonsBusy(idx, action, false);
         if (succeeded) {
             const refreshPromise = affectedNodeIds.length > 0
                 ? loadTunnelsWorkspace(false, { nodeIds: affectedNodeIds, silent: true })

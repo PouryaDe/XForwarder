@@ -827,7 +827,7 @@ class TestTunnelsRestApiAndOpenApi(unittest.TestCase):
         modals_css = (web_dir / "css" / "modals.css").read_text(encoding="utf-8")
         style_css = (web_dir / "style.css").read_text(encoding="utf-8")
 
-        for helper in ("setModalLoading", "setNodeVisualState", "setNodeActionButtonBusy", "setTunnelVisualState", "animateSmoothExit", "setCanvasLoadingState"):
+        for helper in ("setModalLoading", "setNodeVisualState", "setNodeActionButtonBusy", "setTunnelVisualState", "animateCanvasTransition", "setCanvasLoadingState"):
             self.assertIn(helper, tunnels_js)
         self.assertIn("wiz-step-spinner", tunnels_js)
         self.assertIn("enteringNodeIds", tunnels_js)
@@ -5136,7 +5136,7 @@ class TestXhttpSplitRelay(unittest.TestCase):
         for token in ("export function animateWiresForDuration(", "export function flashCanvasEntity(", "is-wire-entering", "inspSig", "n8n-insp-enter"):
             self.assertIn(token, canvas_js)
 
-        for token in ("animateWiresForDuration(", "flashCanvasEntity(", "g[data-wire-group]", "is-wire-exiting"):
+        for token in ("animateWiresForDuration(", "flashCanvasEntity(", "g[data-wire-group]", "animateCanvasTransition(", "is-exiting-ghost", "data-wire-exiting-clone"):
             self.assertIn(token, tunnels_js)
 
         trig_finally = tunnels_js.split("export async function triggerTunnelAction", 1)[1].split("} finally {", 1)[1].split("export async function runTunnelTest", 1)[0]
@@ -5163,7 +5163,7 @@ class TestXhttpSplitRelay(unittest.TestCase):
 
         # Optimistic delete + zero-reflow out-of-flow GPU exit + sibling FLIP
         self.assertIn("pendingDeleteTunnelKeys", tunnels_js)
-        self.assertIn("translateY(${deltaY}px)", tunnels_js)
+        self.assertIn("translate(${dx}px, ${dy}px)", tunnels_js)
         for css_rel in (("web", "css", "components.css"), ("web", "style.css")):
             css_text = root.joinpath(*css_rel).read_text(encoding="utf-8")
             n8n_del = css_text.split(".n8n-node.is-deleting {", 1)[1].split("}", 1)[0]
