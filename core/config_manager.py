@@ -10,11 +10,12 @@ import json
 import time
 import tempfile
 import re
+import base64
 import ipaddress
 import socket
 import subprocess
 import threading
-from urllib.parse import urlparse, unquote
+from urllib.parse import urlparse, unquote, quote
 from typing import Dict, Any, Tuple, Optional, List, Set
 
 try:
@@ -48,7 +49,7 @@ VALID_LB_MODES_NFT = ("ip_hash", "round_robin", "random")
 VALID_LB_MODES_NGINX = ("ip_hash", "least_conn", "round_robin", "random")
 MAX_LB_TARGETS = 16
 VALID_UPDATE_TRANSPORT_MODES = ("auto", "direct", "iface", "proxy", "mirror")
-VALID_PROXY_SCHEMES = ("http", "https", "socks5", "socks5h", "socks4")
+VALID_PROXY_SCHEMES = ("http", "https", "socks5", "socks5h", "socks4", "socks")
 VALID_AUTO_UPDATE_INTERVALS = (1, 6, 12, 24)
 DEFAULT_AUTO_UPDATE_INTERVAL_HOURS = 1
 _UNSAFE_URL_CHARS = set(";`$\\\"'<>|&\r\n\t ")
@@ -119,6 +120,66 @@ def validate_auto_update_config(raw: Any, existing: Optional[Dict[str, Any]] = N
     return True, "", clean
 
 
+def normalize_update_proxy_url(raw_url: str) -> Tuple[bool, str, str]:
+    """
+    Validates and normalizes `proxy_url`, supporting 3x-ui/Xray `socks://` and Base64
+    `user:pass` share links while stripping URL fragments like `#IRAN%20Socks`.
+    """
+    if _has_unsafe_url_chars(raw_url):
+        return False, "Invalid characters in proxy_url", ""
+    try:
+        parsed = urlparse(raw_url)
+        scheme = parsed.scheme.lower()
+        if scheme not in VALID_PROXY_SCHEMES:
+            return False, "proxy_url scheme must be socks5h, socks5, socks, socks4, http, or https", ""
+        if not parsed.hostname:
+            return False, "proxy_url must include a valid host", ""
+        if parsed.port is not None and not (1 <= parsed.port <= 65535):
+            return False, "proxy_url port must be between 1 and 65535", ""
+    except ValueError as e:
+        return False, f"Invalid proxy_url: {e}", ""
+
+    canon_scheme = "socks5h" if scheme == "socks" else scheme
+    decoded_creds: Optional[Tuple[str, str]] = None
+    if scheme in ("socks", "socks5", "socks5h") and parsed.username is not None and parsed.password is None:
+        raw_u = unquote(parsed.username).strip()
+        if raw_u:
+            try:
+                padded = raw_u + "=" * (-len(raw_u) % 4)
+                decoded = base64.b64decode(padded, validate=True).decode("utf-8")
+            except Exception:
+                decoded = ""
+            if decoded and ":" in decoded:
+                if any(ord(c) < 32 or ord(c) == 127 for c in decoded):
+                    return False, "Invalid credentials in proxy_url", ""
+                u_part, p_part = decoded.split(":", 1)
+                if len(u_part.encode("utf-8")) > 255 or len(p_part.encode("utf-8")) > 255:
+                    return False, "Invalid credentials in proxy_url", ""
+                decoded_creds = (u_part, p_part)
+
+    if decoded_creds is None and not parsed.fragment and scheme != "socks":
+        return True, "", raw_url
+
+    host = parsed.hostname
+    host_fmt = f"[{host}]" if ":" in host else host
+    port_part = f":{parsed.port}" if parsed.port is not None else ""
+    if decoded_creds is not None:
+        auth_part = f"{quote(decoded_creds[0], safe='')}:{quote(decoded_creds[1], safe='')}@"
+    elif parsed.username is not None:
+        u_dec = unquote(parsed.username)
+        if parsed.password is not None:
+            auth_part = f"{quote(u_dec, safe='')}:{quote(unquote(parsed.password), safe='')}@"
+        else:
+            auth_part = f"{quote(u_dec, safe='')}@"
+    else:
+        auth_part = ""
+    path_part = parsed.path or ""
+    normalized = f"{canon_scheme}://{auth_part}{host_fmt}{port_part}{path_part}"
+    if len(normalized) > 256:
+        return False, "Normalized proxy_url exceeds 256 characters", ""
+    return True, "", normalized
+
+
 def validate_update_transport_config(
     raw: Any,
     require_target: bool = True,
@@ -143,18 +204,10 @@ def validate_update_transport_config(
 
     proxy_url = str(raw.get("proxy_url", "") or "").strip()[:256]
     if proxy_url:
-        if _has_unsafe_url_chars(proxy_url):
-            return False, "Invalid characters in proxy_url", {}
-        try:
-            parsed = urlparse(proxy_url)
-            if parsed.scheme.lower() not in VALID_PROXY_SCHEMES:
-                return False, "proxy_url scheme must be socks5h, socks5, socks4, http, or https", {}
-            if not parsed.hostname:
-                return False, "proxy_url must include a valid host", {}
-            if parsed.port is not None and not (1 <= parsed.port <= 65535):
-                return False, "proxy_url port must be between 1 and 65535", {}
-        except ValueError as e:
-            return False, f"Invalid proxy_url: {e}", {}
+        ok_p, err_p, norm_p = normalize_update_proxy_url(proxy_url)
+        if not ok_p:
+            return False, err_p, {}
+        proxy_url = norm_p
     elif require_target and mode == "proxy":
         return False, "proxy_url is required when transport_mode is 'proxy'", {}
 
@@ -228,9 +281,8 @@ def normalize_update_transport_config(raw: Any) -> Dict[str, Any]:
 
     proxy_url = str(raw.get("proxy_url", "") or "").strip()[:256]
     if proxy_url:
-        ok_p, _, _ = validate_update_transport_config({"transport_mode": "proxy", "proxy_url": proxy_url}, require_target=False)
-        if not ok_p:
-            proxy_url = ""
+        ok_p, _, clean_p = validate_update_transport_config({"transport_mode": "proxy", "proxy_url": proxy_url}, require_target=False)
+        proxy_url = clean_p.get("proxy_url", "") if ok_p else ""
 
     mirror_url = str(raw.get("mirror_url", "") or "").strip()[:256]
     if mirror_url:

@@ -26,7 +26,7 @@ from contextlib import contextmanager
 from typing import Dict, Any, Tuple, Optional, List, Set
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-APP_VERSION = "1.31.2"
+APP_VERSION = "1.31.3"
 
 _GITHUB_REPO_URL = "https://github.com/PouryaDe/XForwarder.git"
 _GITHUB_API_URL = "https://api.github.com/repos/PouryaDe/XForwarder/commits/main"
@@ -286,6 +286,37 @@ def build_mirror_api_url(mirror_url: str) -> str:
     return f"{m.rstrip('/')}/{_GITHUB_API_URL}"
 
 
+def _mask_proxy_url(raw_url: str) -> str:
+    """Masks embedded proxy credentials and strips fragments for safe display in API/UI/logs."""
+    cleaned = str(raw_url or "").split("#", 1)[0].strip()
+    if not cleaned:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(cleaned)
+        if parsed.username is not None or parsed.password is not None:
+            host = parsed.hostname or ""
+            host_fmt = f"[{host}]" if ":" in host else host
+            port_part = f":{parsed.port}" if parsed.port is not None else ""
+            u_disp = urllib.parse.unquote(parsed.username) if parsed.username else ""
+            auth_part = f"{u_disp}:***@" if u_disp else "***@"
+            scheme = parsed.scheme.lower() or "socks5h"
+            return f"{scheme}://{auth_part}{host_fmt}{port_part}{parsed.path or ''}"
+    except Exception:
+        pass
+    return cleaned
+
+
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
+    """Reads exactly `n` bytes from `sock`, raising OSError on premature EOF."""
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise OSError("Unexpected EOF from SOCKS5 proxy")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
 def _open_socks5_socket(
     proxy_host: str,
     proxy_port: int,
@@ -299,12 +330,14 @@ def _open_socks5_socket(
     sock = socket.create_connection((proxy_host, int(proxy_port)), timeout=timeout)
     try:
         sock.settimeout(timeout)
+        # Propose 0x02 (Username/Password) exclusively when credentials are supplied; mixed Xray/3x-ui
+        # listeners may reject or drop dual-method greetings.
         if username is not None and password is not None:
-            sock.sendall(b"\x05\x02\x00\x02")
+            sock.sendall(b"\x05\x01\x02")
         else:
             sock.sendall(b"\x05\x01\x00")
-        greeting = sock.recv(2)
-        if len(greeting) < 2 or greeting[0] != 5:
+        greeting = _recv_exact(sock, 2)
+        if greeting[0] != 5:
             raise OSError("Invalid SOCKS5 proxy greeting response")
         method = greeting[1]
         if method == 2:
@@ -313,9 +346,11 @@ def _open_socks5_socket(
             u_b = username.encode("utf-8")[:255]
             p_b = password.encode("utf-8")[:255]
             sock.sendall(bytes([1, len(u_b)]) + u_b + bytes([len(p_b)]) + p_b)
-            auth_resp = sock.recv(2)
-            if len(auth_resp) < 2 or auth_resp[1] != 0:
+            auth_resp = _recv_exact(sock, 2)
+            if auth_resp[1] != 0:
                 raise OSError("SOCKS5 username/password authentication failed")
+        elif method == 0xFF:
+            raise OSError("SOCKS5 proxy rejected authentication method (check username/password)")
         elif method != 0:
             raise OSError(f"SOCKS5 proxy selected unsupported auth method {method}")
 
@@ -325,19 +360,17 @@ def _open_socks5_socket(
         req = b"\x05\x01\x00\x03" + bytes([len(host_b)]) + host_b + int(target_port).to_bytes(2, "big")
         sock.sendall(req)
 
-        hdr = sock.recv(4)
-        if len(hdr) < 4 or hdr[0] != 5 or hdr[1] != 0:
-            code = hdr[1] if len(hdr) >= 2 else -1
-            raise OSError(f"SOCKS5 CONNECT failed with status {code}")
+        hdr = _recv_exact(sock, 4)
+        if hdr[0] != 5 or hdr[1] != 0:
+            raise OSError(f"SOCKS5 CONNECT failed with status {hdr[1]}")
         atyp = hdr[3]
         if atyp == 1:
-            sock.recv(6)
+            _recv_exact(sock, 6)
         elif atyp == 3:
-            alen_b = sock.recv(1)
-            if alen_b:
-                sock.recv(alen_b[0] + 2)
+            alen_b = _recv_exact(sock, 1)
+            _recv_exact(sock, alen_b[0] + 2)
         elif atyp == 4:
-            sock.recv(18)
+            _recv_exact(sock, 18)
         return sock
     except Exception:
         try:
@@ -621,7 +654,7 @@ def _transient_iface_routes(iface: str, hosts: Tuple[str, ...] = ("github.com", 
                     pass
 
 
-def discover_update_transports(config: Optional[dict] = None) -> Dict[str, Any]:
+def discover_update_transports(config: Optional[dict] = None, force_refresh: bool = False) -> Dict[str, Any]:
     """Discovers active server L3 tunnels and local proxies usable for GitHub system updates."""
     try:
         from core.config_manager import load_config, normalize_update_transport_config
@@ -634,9 +667,11 @@ def discover_update_transports(config: Optional[dict] = None) -> Dict[str, Any]:
     tunnels: List[Dict[str, Any]] = []
     try:
         try:
-            from core.system_info import get_network_interfaces_info
+            from core.system_info import get_network_interfaces_info, invalidate_network_cache
         except ImportError:
-            from system_info import get_network_interfaces_info
+            from system_info import get_network_interfaces_info, invalidate_network_cache
+        if force_refresh:
+            invalidate_network_cache()
         net_info = get_network_interfaces_info(config_loader_fn=lambda: cfg)
         for t in net_info.get("tunnel_interfaces", []):
             state = str(t.get("state", "DOWN")).upper()
@@ -672,6 +707,7 @@ def _fetch_github_commit_single(
     proxy_url: str = "",
     mirror_url: str = "",
     timeout: float = 4.0,
+    allow_git_fallback: bool = True,
 ) -> Tuple[bool, Dict[str, Optional[str]], Optional[str]]:
     """
     Attempts a single GitHub remote version check via the requested transport (`direct`, `iface`, `proxy`, or `mirror`).
@@ -708,21 +744,42 @@ def _fetch_github_commit_single(
             result["remote_date"] = author_date[:10]
         return True
 
+    def _scrub_secrets(text: str, *secrets: Optional[str]) -> str:
+        out = str(text or "")
+        for sec in secrets:
+            if sec:
+                out = out.replace(sec, "***")
+        return out
+
     def _run_http_and_git(active_proxy: str = "") -> bool:
         nonlocal last_err
+        effective_proxy = ""
+        proxy_pass_raw: Optional[str] = None
+        proxy_pass_quoted: Optional[str] = None
+        if active_proxy:
+            try:
+                from core.config_manager import normalize_update_proxy_url
+            except ImportError:
+                from config_manager import normalize_update_proxy_url
+            ok_p, _, norm_p = normalize_update_proxy_url(active_proxy)
+            effective_proxy = norm_p if ok_p else active_proxy.split("#", 1)[0].strip()
+
         # 1. HTTP/HTTPS API check
         try:
-            if active_proxy:
-                parsed_p = urllib.parse.urlparse(active_proxy)
+            if effective_proxy:
+                parsed_p = urllib.parse.urlparse(effective_proxy)
                 scheme = parsed_p.scheme.lower()
-                if scheme in ("socks5", "socks5h"):
+                proxy_pass_quoted = parsed_p.password
+                proxy_pass_raw = urllib.parse.unquote(parsed_p.password) if parsed_p.password is not None else None
+                if scheme in ("socks", "socks5", "socks5h"):
                     parsed_api = urllib.parse.urlparse(api_url)
+                    proxy_user = urllib.parse.unquote(parsed_p.username) if parsed_p.username is not None else None
                     conn = _HttpsViaSocks5Connection(
                         parsed_api.hostname,
                         proxy_host=parsed_p.hostname,
                         proxy_port=parsed_p.port or 1080,
-                        proxy_user=parsed_p.username,
-                        proxy_pass=parsed_p.password,
+                        proxy_user=proxy_user,
+                        proxy_pass=proxy_pass_raw,
                         port=parsed_api.port or 443,
                         timeout=timeout,
                     )
@@ -741,7 +798,7 @@ def _fetch_github_commit_single(
                         conn.close()
                 else:
                     opener = urllib.request.build_opener(
-                        urllib.request.ProxyHandler({"http": active_proxy, "https": active_proxy})
+                        urllib.request.ProxyHandler({"http": effective_proxy, "https": effective_proxy})
                     )
                     req = urllib.request.Request(api_url, headers=headers)
                     with opener.open(req, timeout=timeout) as resp:
@@ -753,12 +810,14 @@ def _fetch_github_commit_single(
                     if resp.status == 200 and _parse_api_json(resp.read().decode("utf-8")):
                         return True
         except Exception as e:
-            err_str = str(e)
-            if gh_token:
-                err_str = err_str.replace(gh_token, "***")
-            last_err = err_str
+            last_err = _scrub_secrets(str(e), gh_token, proxy_pass_raw, proxy_pass_quoted)
 
         # 2. Fallback: git ls-remote (works reliably even on API rate limits or Git mirrors)
+        err_lower = (last_err or "").lower()
+        is_rate_limit = ("403" in err_lower) or ("429" in err_lower) or ("rate limit" in err_lower)
+        is_socks4 = effective_proxy.lower().startswith("socks4")
+        if not allow_git_fallback and not is_rate_limit and mode != "mirror" and not is_socks4:
+            return False
         try:
             env = os.environ.copy()
             env["GIT_TERMINAL_PROMPT"] = "0"
@@ -768,8 +827,8 @@ def _fetch_github_commit_single(
             if gh_token and git_url.startswith("https://github.com/"):
                 basic_auth = base64.b64encode(f"x-access-token:{gh_token}".encode("utf-8")).decode("ascii")
                 git_cmd.extend(["-c", f"http.https://github.com/.extraheader=AUTHORIZATION: basic {basic_auth}"])
-            if active_proxy:
-                git_cmd.extend(["-c", f"http.proxy={active_proxy}"])
+            if effective_proxy:
+                git_cmd.extend(["-c", f"http.proxy={effective_proxy}"])
             git_cmd.extend(["ls-remote", git_url, "refs/heads/main"])
             res = subprocess.run(git_cmd, capture_output=True, text=True, timeout=max(4.0, timeout + 1.0), env=env)
             if res.returncode == 0 and res.stdout.strip():
@@ -780,12 +839,10 @@ def _fetch_github_commit_single(
                     return True
             elif res.stderr.strip() and not last_err:
                 err_line = res.stderr.strip().splitlines()[-1]
-                if gh_token:
-                    err_line = err_line.replace(gh_token, "***")
-                last_err = err_line
+                last_err = _scrub_secrets(err_line, gh_token, proxy_pass_raw, proxy_pass_quoted)
         except Exception as e:
             if not last_err:
-                last_err = str(e)
+                last_err = _scrub_secrets(str(e), gh_token, proxy_pass_raw, proxy_pass_quoted)
         return False
 
     if mode == "iface" and tunnel_iface:
@@ -794,7 +851,8 @@ def _fetch_github_commit_single(
         return ok, result, (None if ok else (last_err or f"Tunnel {tunnel_iface} could not reach GitHub"))
     if mode == "proxy" and proxy_url:
         ok = _run_http_and_git(proxy_url)
-        return ok, result, (None if ok else (last_err or f"Proxy {proxy_url} could not reach GitHub"))
+        masked_p = _mask_proxy_url(proxy_url)
+        return ok, result, (None if ok else (last_err or f"Proxy {masked_p} could not reach GitHub"))
     ok = _run_http_and_git("")
     return ok, result, (None if ok else (last_err or "Could not reach GitHub"))
 
@@ -844,14 +902,14 @@ def get_remote_version_info(force: bool = False, transport_override: Optional[di
     elif mode == "iface" and eff_t["tunnel_iface"]:
         attempts.append(("iface", eff_t["tunnel_iface"], "", "", f"Tunnel ({eff_t['tunnel_iface']})"))
     elif mode == "proxy" and eff_t["proxy_url"]:
-        attempts.append(("proxy", "", eff_t["proxy_url"], "", f"Proxy ({eff_t['proxy_url']})"))
+        attempts.append(("proxy", "", eff_t["proxy_url"], "", f"Proxy ({_mask_proxy_url(eff_t['proxy_url'])})"))
     elif mode == "mirror" and eff_t["mirror_url"]:
         attempts.append(("mirror", "", "", eff_t["mirror_url"], "GitHub Mirror"))
     else:
         # Auto mode: Direct -> saved proxy/mirror/iface -> discovered local proxies -> active UP L3 tunnels
         attempts.append(("direct", "", "", "", "Direct Internet"))
         if eff_t["proxy_url"]:
-            attempts.append(("proxy", "", eff_t["proxy_url"], "", f"Proxy ({eff_t['proxy_url']})"))
+            attempts.append(("proxy", "", eff_t["proxy_url"], "", f"Proxy ({_mask_proxy_url(eff_t['proxy_url'])})"))
         if eff_t["tunnel_iface"]:
             attempts.append(("iface", eff_t["tunnel_iface"], "", "", f"Tunnel ({eff_t['tunnel_iface']})"))
         if eff_t["mirror_url"]:
@@ -866,24 +924,40 @@ def get_remote_version_info(force: bool = False, transport_override: Optional[di
                 attempts.append(("iface", t_info["name"], "", "", f"Tunnel ({t_info['name']})"))
 
     seen_attempts: Set[Tuple[str, str, str, str]] = set()
+    max_auto_attempts = 5
+    auto_deadline = time.monotonic() + 12.0
+    attempt_count = 0
     for a_mode, a_iface, a_proxy, a_mirror, a_label in attempts:
         akey = (a_mode, a_iface, a_proxy, a_mirror)
         if akey in seen_attempts:
             continue
         seen_attempts.add(akey)
+
+        if mode == "auto":
+            if attempt_count >= max_auto_attempts:
+                break
+            remaining = auto_deadline - time.monotonic()
+            if attempt_count > 0 and remaining < 1.0:
+                break
+            per_attempt_timeout = min(3.0, max(1.0, remaining))
+        else:
+            per_attempt_timeout = 5.0
+        attempt_count += 1
+
         ok, data, err = _fetch_github_commit_single(
             a_mode,
             tunnel_iface=a_iface,
             proxy_url=a_proxy,
             mirror_url=a_mirror,
-            timeout=3.5 if mode == "auto" else 5.0,
+            timeout=per_attempt_timeout,
+            allow_git_fallback=(mode != "auto"),
         )
         if ok:
             remote.update(data)
             remote["error"] = None
             remote["used_transport"] = {
                 "mode": a_mode,
-                "target": a_iface or a_proxy or a_mirror or "direct",
+                "target": a_iface or (_mask_proxy_url(a_proxy) if a_proxy else "") or a_mirror or "direct",
                 "label": a_label,
             }
             api_success = True

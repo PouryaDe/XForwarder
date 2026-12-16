@@ -10,8 +10,30 @@ let updatePollTimer = null;
 let updatePollingActive = false;
 let updateReconnectTries = 0;
 let updateTransportsLoaded = false;
+let updateTransportDirty = false;
 let autoUpdateSaving = false;
 let lastSyncedAutoConfig = { enabled: true, interval: 1 };
+
+function setUpdateTransportFeedback(message = "", tone = "") {
+    const el = document.getElementById("valUpdateTransportFeedback");
+    if (!el) return;
+    el.textContent = message || "";
+    el.className = "updates-transport-feedback";
+    if (tone) {
+        el.classList.add(`is-${tone}`);
+    }
+}
+
+function focusInvalidUpdateTransportField(mode) {
+    const targetId = mode === "iface"
+        ? "selUpdateTunnelIface"
+        : (mode === "proxy" ? "inpUpdateProxyUrl" : (mode === "mirror" ? "inpUpdateMirrorUrl" : ""));
+    if (!targetId) return;
+    const el = document.getElementById(targetId);
+    if (el && typeof el.focus === "function") {
+        el.focus();
+    }
+}
 
 function getSelectedUpdateTransportPayload() {
     const mode = document.getElementById("selUpdateTransportMode")?.value || "auto";
@@ -80,16 +102,26 @@ function validateUpdateTransportClient(payload) {
     if (payload.transport_mode === "iface" && !payload.tunnel_iface) {
         return "Please select an active server tunnel interface first.";
     }
-    if (payload.transport_mode === "proxy" && !payload.proxy_url) {
-        return "Please enter a SOCKS5 or HTTP proxy URL (e.g. socks5h://127.0.0.1:10808).";
+    if (payload.transport_mode === "proxy") {
+        if (!payload.proxy_url) {
+            return "Please enter a SOCKS5 or HTTP proxy URL (e.g. socks5h://127.0.0.1:10808).";
+        }
+        if (!/^(?:socks5h|socks5|socks4|socks|https?):\/\/\S+$/i.test(payload.proxy_url)) {
+            return "Proxy URL must start with socks5h://, socks5://, socks://, socks4://, http://, or https://";
+        }
     }
-    if (payload.transport_mode === "mirror" && !payload.mirror_url) {
-        return "Please enter a GitHub mirror URL (e.g. https://ghproxy.net/).";
+    if (payload.transport_mode === "mirror") {
+        if (!payload.mirror_url) {
+            return "Please enter a GitHub mirror URL (e.g. https://ghproxy.net/).";
+        }
+        if (!/^https?:\/\/\S+$/i.test(payload.mirror_url)) {
+            return "Mirror URL must start with http:// or https://";
+        }
     }
     return null;
 }
 
-export async function fetchUpdateTransports(showFeedback = false, preserveInputs = false) {
+export async function fetchUpdateTransports(showFeedback = false, preserveInputs = false, forceRefresh = false) {
     const selMode = document.getElementById("selUpdateTransportMode");
     const selIface = document.getElementById("selUpdateTunnelIface");
     const inpProxy = document.getElementById("inpUpdateProxyUrl");
@@ -99,10 +131,19 @@ export async function fetchUpdateTransports(showFeedback = false, preserveInputs
     const valCounts = document.getElementById("valDetectedTransportCounts");
 
     try {
-        const res = await fetch(`${API_BASE}/system/update/transports`, {
+        const url = `${API_BASE}/system/update/transports${forceRefresh ? "?refresh=1" : ""}`;
+        const res = await fetch(url, {
             headers: { "Accept": "application/json" }
         });
-        if (!res.ok) return null;
+        if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            const msg = errData.error || `HTTP ${res.status}`;
+            if (showFeedback) {
+                setUpdateTransportFeedback(`Scan failed: ${msg}`, "err");
+                showToast(`Failed to scan tunnels: ${msg}`, "error");
+            }
+            return null;
+        }
         const data = await res.json();
         updateTransportsLoaded = true;
 
@@ -110,14 +151,14 @@ export async function fetchUpdateTransports(showFeedback = false, preserveInputs
         const proxies = Array.isArray(data.local_proxies) ? data.local_proxies : [];
         const cfg = data.config || {};
 
-        if (!preserveInputs) {
+        if (!preserveInputs && !updateTransportDirty) {
             if (selMode && cfg.transport_mode) selMode.value = cfg.transport_mode;
             if (inpProxy && typeof cfg.proxy_url === "string") inpProxy.value = cfg.proxy_url;
             if (inpMirror && typeof cfg.mirror_url === "string") inpMirror.value = cfg.mirror_url;
         }
 
         if (selIface) {
-            const currentVal = preserveInputs ? selIface.value : (cfg.tunnel_iface || "");
+            const currentVal = (preserveInputs || updateTransportDirty) ? selIface.value : (cfg.tunnel_iface || "");
             selIface.innerHTML = "";
             if (tunnels.length === 0) {
                 const opt = document.createElement("option");
@@ -153,6 +194,7 @@ export async function fetchUpdateTransports(showFeedback = false, preserveInputs
                     btn.textContent = `${String(prx.proto || "proxy").toUpperCase()} :${prx.port}`;
                     btn.title = prx.url;
                     btn.addEventListener("click", () => {
+                        updateTransportDirty = true;
                         if (inpProxy) inpProxy.value = prx.url;
                         if (selMode) {
                             selMode.value = "proxy";
@@ -166,13 +208,14 @@ export async function fetchUpdateTransports(showFeedback = false, preserveInputs
             }
         }
 
+        const upTunnels = tunnels.filter((tun) => tun.usable).length;
+        const summaryText = t(
+            "updates.detected_summary",
+            { tunnels: upTunnels, proxies: proxies.length },
+            `${upTunnels} UP tunnel(s) · ${proxies.length} local proxy(s) ready`
+        );
         if (valCounts) {
-            const upTunnels = tunnels.filter((tun) => tun.usable).length;
-            valCounts.textContent = t(
-                "updates.detected_summary",
-                { tunnels: upTunnels, proxies: proxies.length },
-                `${upTunnels} UP tunnel(s) · ${proxies.length} local proxy(s) ready`
-            );
+            valCounts.textContent = summaryText;
         }
 
         if (typeof data.repo_token_configured === "boolean") {
@@ -181,18 +224,16 @@ export async function fetchUpdateTransports(showFeedback = false, preserveInputs
 
         syncUpdateTransportVisibility();
         if (showFeedback) {
-            const upTunnels = tunnels.filter((tun) => tun.usable).length;
-            showToast(
-                t(
-                    "updates.detected_summary",
-                    { tunnels: upTunnels, proxies: proxies.length },
-                    `${upTunnels} UP tunnel(s) · ${proxies.length} local proxy(s) ready`
-                ),
-                "info"
-            );
+            setUpdateTransportFeedback(summaryText, (upTunnels > 0 || proxies.length > 0) ? "ok" : "warn");
+            showToast(summaryText, "info");
         }
         return data;
-    } catch (_) {
+    } catch (err) {
+        if (showFeedback) {
+            const msg = err && err.message ? err.message : "Network error";
+            setUpdateTransportFeedback(`Scan failed: ${msg}`, "err");
+            showToast(`Failed to scan tunnels: ${msg}`, "error");
+        }
         return null;
     }
 }
@@ -318,7 +359,11 @@ export function initSystemUpdateManager() {
     const btnConfirmStartUpdate = document.getElementById("btnConfirmStartUpdate");
     const iconCheckUpdates = document.getElementById("iconCheckUpdates");
     const selUpdateTransportMode = document.getElementById("selUpdateTransportMode");
+    const selUpdateTunnelIface = document.getElementById("selUpdateTunnelIface");
+    const inpUpdateProxyUrl = document.getElementById("inpUpdateProxyUrl");
+    const inpUpdateMirrorUrl = document.getElementById("inpUpdateMirrorUrl");
     const btnScanUpdateTunnels = document.getElementById("btnScanUpdateTunnels");
+    const iconScanUpdateTunnels = document.getElementById("iconScanUpdateTunnels");
     const btnSaveUpdateTransport = document.getElementById("btnSaveUpdateTransport");
     const chkAutoUpdate = document.getElementById("chkAutoUpdate");
     const selAutoUpdateInterval = document.getElementById("selAutoUpdateInterval");
@@ -334,27 +379,66 @@ export function initSystemUpdateManager() {
     }
 
     if (selUpdateTransportMode) {
-        selUpdateTransportMode.addEventListener("change", syncUpdateTransportVisibility);
+        selUpdateTransportMode.addEventListener("change", () => {
+            updateTransportDirty = true;
+            setUpdateTransportFeedback("", "");
+            syncUpdateTransportVisibility();
+        });
         syncUpdateTransportVisibility();
     }
 
+    if (selUpdateTunnelIface) {
+        selUpdateTunnelIface.addEventListener("change", () => {
+            updateTransportDirty = true;
+            setUpdateTransportFeedback("", "");
+        });
+    }
+
+    [inpUpdateProxyUrl, inpUpdateMirrorUrl].forEach((inp) => {
+        if (!inp) return;
+        inp.addEventListener("input", () => {
+            updateTransportDirty = true;
+            setUpdateTransportFeedback("", "");
+        });
+        inp.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter" && btnSaveUpdateTransport && !btnSaveUpdateTransport.disabled) {
+                ev.preventDefault();
+                btnSaveUpdateTransport.click();
+            }
+        });
+    });
+
     if (btnScanUpdateTunnels) {
         btnScanUpdateTunnels.addEventListener("click", async () => {
+            if (btnScanUpdateTunnels.disabled) return;
             btnScanUpdateTunnels.disabled = true;
-            await fetchUpdateTransports(true, true);
-            btnScanUpdateTunnels.disabled = false;
+            btnScanUpdateTunnels.classList.add("is-loading");
+            if (iconScanUpdateTunnels) iconScanUpdateTunnels.classList.add("spinning");
+            setUpdateTransportFeedback("Scanning active tunnels & local proxies...", "busy");
+            try {
+                await fetchUpdateTransports(true, true, true);
+            } finally {
+                if (iconScanUpdateTunnels) iconScanUpdateTunnels.classList.remove("spinning");
+                btnScanUpdateTunnels.classList.remove("is-loading");
+                btnScanUpdateTunnels.disabled = false;
+            }
         });
     }
 
     if (btnSaveUpdateTransport) {
         btnSaveUpdateTransport.addEventListener("click", async () => {
+            if (btnSaveUpdateTransport.disabled) return;
             const payload = getSelectedUpdateTransportPayload();
             const valErr = validateUpdateTransportClient(payload);
             if (valErr) {
+                setUpdateTransportFeedback(valErr, "err");
                 showToast(valErr, "error");
+                focusInvalidUpdateTransportField(payload.transport_mode);
                 return;
             }
             btnSaveUpdateTransport.disabled = true;
+            btnSaveUpdateTransport.classList.add("is-loading");
+            setUpdateTransportFeedback("Saving & testing GitHub connection...", "busy");
             try {
                 const res = await fetch(`${API_BASE}/system/update/transports`, {
                     method: "POST",
@@ -365,20 +449,33 @@ export function initSystemUpdateManager() {
                 if (!res.ok) {
                     throw new Error(data.error || `HTTP ${res.status}`);
                 }
+                updateTransportDirty = false;
+                if (data.system_update && typeof data.system_update.proxy_url === "string" && inpUpdateProxyUrl) {
+                    inpUpdateProxyUrl.value = data.system_update.proxy_url;
+                }
                 if (data.version_status) {
                     renderVersionStatusData(data.version_status);
                     if (data.version_status.check_error) {
-                        showToast(`Saved, but GitHub check failed: ${data.version_status.check_error}`, "warn");
+                        const warnMsg = `Saved, but GitHub check failed: ${data.version_status.check_error}`;
+                        setUpdateTransportFeedback(warnMsg, "warn");
+                        showToast(warnMsg, "warn");
                     } else {
                         const viaLabel = data.version_status.used_transport?.label || payload.transport_mode;
-                        showToast(`Update route verified cleanly (${viaLabel})`, "success");
+                        const okMsg = `Update route verified cleanly (${viaLabel})`;
+                        setUpdateTransportFeedback(okMsg, "ok");
+                        showToast(okMsg, "success");
                     }
                 } else {
-                    showToast("Update connection settings saved", "success");
+                    const savedMsg = "Update connection settings saved";
+                    setUpdateTransportFeedback(savedMsg, "ok");
+                    showToast(savedMsg, "success");
                 }
             } catch (err) {
-                showToast("Failed to save update transport: " + err.message, "error");
+                const errMsg = `Failed to save update transport: ${err.message}`;
+                setUpdateTransportFeedback(errMsg, "err");
+                showToast(errMsg, "error");
             } finally {
+                btnSaveUpdateTransport.classList.remove("is-loading");
                 btnSaveUpdateTransport.disabled = false;
             }
         });

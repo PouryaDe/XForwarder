@@ -1,13 +1,13 @@
 {
-  "last_updated": "2026-12-10T11:30:00+03:30",
-  "active_task": "Tunnel Encapsulation Overhead Accounting & UI Display (v1.28.0)",
+  "last_updated": "2026-12-16T09:30:00+03:30",
+  "active_task": "Update Transport Fallback, 3x-ui SOCKS5 Support & Credential Masking (v1.31.3)",
   "active_spec": null,
   "phase": "Completed",
   "completed_milestones": [
-    "Added per-packet tunnel encapsulation overhead accounting (TUNNEL_OVERHEAD_BYTES_PER_PKT, packet extraction, SQLite overhead_bytes & reset_offset_overhead migrations, non-double-counting summary & timeseries) in core/traffic.py",
-    "Resolved per-port egress tunnel interface mapping (tunnel_iface, LB backends, cached get_route_interface fallback) in core/engine.py",
-    "Added user-friendly overhead KPI card, amber chart segments & tooltips, breakdown chips, table pills, and EN/FA i18n across web/index.html, web/js/modules/traffic.js, web/js/modules/i18n.js, web/css/components.css, and web/style.css",
-    "Hardened edge cases (malformed nftables counters, method/tunnel_type aggregation, packet counter wrap-around, tooltip payload shares) and bumped synchronized SemVer to v1.28.0"
+    "Added ?refresh=1 cache invalidation on GET /api/system/update/transports, bounded auto-sweep (5 attempts / 12s budget) in core/service_manager.py, and non-blocking inline + toast feedback in web/js/modules/system.js",
+    "Added normalize_update_proxy_url() in core/config_manager.py to decode 3x-ui Base64 socks:// links, strip #fragment, validate RFC 1929 limits/control chars, and reject >256-char overflow",
+    "Hardened _open_socks5_socket() with auth-only 0x02 greeting and _recv_exact(), masked proxy passwords in used_transport/error telemetry, and expanded tests in tests/test_system_update_transports.py",
+    "Synchronized SemVer PATCH bump to v1.31.3 across core/service_manager.py, xforwarder.sh, web/index.html, README.md, and tests/test_ui_and_api_edge_cases.py"
   ],
   "next_steps": [],
   "notes": "Verified via python .agents/scripts/verify-all.py and graphify update ."

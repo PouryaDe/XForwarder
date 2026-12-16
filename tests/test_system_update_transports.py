@@ -158,7 +158,7 @@ class TestSystemUpdateTransports(unittest.TestCase):
         }
         calls = []
 
-        def _fake_fetch(mode, tunnel_iface="", proxy_url="", mirror_url="", timeout=4.0):
+        def _fake_fetch(mode, tunnel_iface="", proxy_url="", mirror_url="", timeout=4.0, allow_git_fallback=True):
             calls.append((mode, tunnel_iface, proxy_url, mirror_url))
             if mode == "direct":
                 return False, {}, "Timed out"
@@ -534,6 +534,228 @@ class TestSystemUpdateTransports(unittest.TestCase):
             'id="btnClearRepoToken"',
         ):
             self.assertIn(needle, html)
+
+    def test_refresh_query_param_and_auto_budget_and_socks5_unquote(self):
+        # 1. Verify ?refresh=1 forwards force_refresh=True to discover_update_transports
+        server = HTTPServer(("127.0.0.1", 0), XForwarderWebHandler)
+        port = server.server_port
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        token = "test_refresh_flag_tok"
+        with SESSION_LOCK:
+            ACTIVE_SESSIONS[token] = {
+                "username": "admin",
+                "created_at": 9999999999.0,
+                "last_active": 9999999999.0,
+                "expires_at": 9999999999.0,
+            }
+        try:
+            with patch("core.web_server.discover_update_transports", return_value={
+                "ok": True,
+                "config": {"transport_mode": "auto", "tunnel_iface": "", "proxy_url": "", "mirror_url": ""},
+                "tunnels": [],
+                "local_proxies": [],
+            }) as mock_disc:
+                req_default = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/system/update/transports",
+                    headers={"Cookie": f"xfwd_session={token}"},
+                )
+                with urllib.request.urlopen(req_default, timeout=3.0) as resp:
+                    self.assertEqual(resp.status, 200)
+                self.assertEqual(mock_disc.call_args.kwargs.get("force_refresh"), False)
+
+                req_refresh = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/system/update/transports?refresh=1",
+                    headers={"Cookie": f"xfwd_session={token}"},
+                )
+                with urllib.request.urlopen(req_refresh, timeout=3.0) as resp:
+                    self.assertEqual(resp.status, 200)
+                self.assertEqual(mock_disc.call_args.kwargs.get("force_refresh"), True)
+        finally:
+            with SESSION_LOCK:
+                ACTIVE_SESSIONS.pop(token, None)
+            server.shutdown()
+            server.server_close()
+
+        # 2. Verify auto mode caps attempts and disables git fallback per attempt
+        invalidate_remote_version_cache()
+        fake_cfg = {"system_update": {"transport_mode": "auto", "tunnel_iface": "", "proxy_url": "", "mirror_url": ""}}
+        fake_disc = {
+            "ok": True,
+            "tunnels": [{"name": f"wg{i}", "usable": True} for i in range(8)],
+            "local_proxies": [{"url": f"socks5h://127.0.0.1:{10800 + i}", "label": f"P{i}"} for i in range(4)],
+        }
+        recorded_calls = []
+
+        def _fail_fetch(mode, tunnel_iface="", proxy_url="", mirror_url="", timeout=4.0, allow_git_fallback=True):
+            recorded_calls.append((mode, tunnel_iface, proxy_url, timeout, allow_git_fallback))
+            return False, {}, "Timed out"
+
+        with patch("core.config_manager.load_config", return_value=fake_cfg), \
+             patch("core.service_manager.discover_update_transports", return_value=fake_disc), \
+             patch("core.service_manager._fetch_github_commit_single", side_effect=_fail_fetch):
+            res = get_remote_version_info(force=True)
+
+        self.assertIsNotNone(res["error"])
+        self.assertLessEqual(len(recorded_calls), 5)
+        self.assertTrue(all(call[4] is False for call in recorded_calls))
+
+        # 3. Verify percent-encoded SOCKS5 credentials are unquoted
+        from core.service_manager import _fetch_github_commit_single
+
+        captured_conn_kwargs = {}
+
+        class _MockResp:
+            status = 200
+            def read(self):
+                return json.dumps({"sha": "deadbeef1234", "commit": {"message": "ok"}}).encode("utf-8")
+
+        class _MockHttpsConn:
+            def __init__(self, host, **kwargs):
+                captured_conn_kwargs.update(kwargs)
+            def request(self, method, path, headers=None):
+                pass
+            def getresponse(self):
+                return _MockResp()
+            def close(self):
+                pass
+
+        with patch("core.service_manager._HttpsViaSocks5Connection", _MockHttpsConn):
+            ok, data, err = _fetch_github_commit_single(
+                "proxy",
+                proxy_url="socks5h://user%40x:p%40ss%3A1@127.0.0.1:10808",
+                timeout=2.0,
+            )
+        self.assertTrue(ok, err)
+        self.assertEqual(data["remote_commit"], "deadbee")
+        self.assertEqual(captured_conn_kwargs.get("proxy_user"), "user@x")
+        self.assertEqual(captured_conn_kwargs.get("proxy_pass"), "p@ss:1")
+
+        # 4. Verify updated UI feedback & scan icon elements exist in web/index.html
+        with open(os.path.join(BASE_DIR, "web", "index.html"), "r", encoding="utf-8") as hf:
+            html = hf.read()
+        for needle in (
+            'id="btnScanUpdateTunnels"',
+            'id="iconScanUpdateTunnels"',
+            'id="btnSaveUpdateTransport"',
+            'id="updateTransportStatusBar"',
+            'id="valDetectedTransportCounts"',
+            'id="valUpdateTransportFeedback"',
+        ):
+            self.assertIn(needle, html)
+
+    def test_3xui_base64_proxy_normalization_and_auth_handshake(self):
+        import base64 as _b64
+
+        b64_creds = _b64.b64encode(b"demo_user:demo_pass@1").decode("ascii")
+        ok_s, err_s, clean_s = validate_update_transport_config({
+            "transport_mode": "proxy",
+            "proxy_url": f"socks://{b64_creds}@198.51.100.10:27979#IRAN%20Socks",
+        })
+        self.assertTrue(ok_s, err_s)
+        self.assertEqual(clean_s["proxy_url"], "socks5h://demo_user:demo_pass%401@198.51.100.10:27979")
+
+        ok_s5, err_s5, clean_s5 = validate_update_transport_config({
+            "transport_mode": "proxy",
+            "proxy_url": f"socks5://{b64_creds}@198.51.100.10:27979#IRAN%20Socks",
+        })
+        self.assertTrue(ok_s5, err_s5)
+        self.assertEqual(clean_s5["proxy_url"], "socks5://demo_user:demo_pass%401@198.51.100.10:27979")
+
+        # Stored legacy Base64+fragment proxy_url self-heals via normalize_update_transport_config
+        healed = normalize_update_transport_config({
+            "transport_mode": "proxy",
+            "proxy_url": f"socks://{b64_creds}@198.51.100.10:27979#NodeTag",
+        })
+        self.assertEqual(healed["proxy_url"], "socks5h://demo_user:demo_pass%401@198.51.100.10:27979")
+
+        # Verify _open_socks5_socket proposes strictly 0x02 (auth-only) and completes RFC 1929 handshake
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(2)
+        proxy_port = srv.getsockname()[1]
+        observed = {}
+
+        def _serve_auth_socks():
+            conn, _ = srv.accept()
+            with conn:
+                greet = conn.recv(16)
+                observed["greet"] = greet
+                if greet != b"\x05\x01\x02":
+                    conn.sendall(b"\x05\xff")
+                    return
+                for b_idx in range(2):
+                    conn.sendall(b"\x05\x02"[b_idx:b_idx + 1])
+                auth_pkt = conn.recv(256)
+                observed["auth"] = auth_pkt
+                conn.sendall(b"\x01")
+                conn.sendall(b"\x00")
+                req = conn.recv(256)
+                observed["req"] = req
+                rep_bytes = b"\x05\x00\x00\x01\x7f\x00\x00\x01\x01\xbb"
+                for b_idx in range(len(rep_bytes)):
+                    conn.sendall(rep_bytes[b_idx:b_idx + 1])
+
+        th = threading.Thread(target=_serve_auth_socks, daemon=True)
+        th.start()
+        try:
+            s = _open_socks5_socket(
+                "127.0.0.1",
+                proxy_port,
+                "api.github.com",
+                443,
+                timeout=2.0,
+                username="demo_user",
+                password="demo_pass@1",
+            )
+            s.close()
+        finally:
+            srv.close()
+            th.join(timeout=2.0)
+
+        self.assertEqual(observed.get("greet"), b"\x05\x01\x02")
+        self.assertIn(b"demo_user", observed.get("auth", b""))
+        self.assertIn(b"demo_pass@1", observed.get("auth", b""))
+
+        # Reject Base64 credentials containing control characters
+        bad_ctrl_b64 = _b64.b64encode(b"demo_user:bad\r\npass").decode("ascii")
+        ok_ctrl, _, _ = validate_update_transport_config({
+            "transport_mode": "proxy",
+            "proxy_url": f"socks://{bad_ctrl_b64}@198.51.100.10:27979",
+        })
+        self.assertFalse(ok_ctrl)
+
+        # Reject normalized proxy_url exceeding 256 chars instead of truncating
+        long_b64 = _b64.b64encode(("u" * 90 + ":" + "@" * 80).encode("utf-8")).decode("ascii")
+        ok_long, err_long, _ = validate_update_transport_config({
+            "transport_mode": "proxy",
+            "proxy_url": f"socks://{long_b64}@198.51.100.10:27979",
+        })
+        self.assertFalse(ok_long)
+        self.assertIn("256", err_long)
+
+        # Verify get_remote_version_info masks proxy passwords in label, target, and error text
+        invalidate_remote_version_cache()
+        fake_cfg = {
+            "schema_version": 3,
+            "web": {"port": 8090},
+            "system_update": {
+                "transport_mode": "proxy",
+                "tunnel_iface": "",
+                "proxy_url": "socks5h://demo_user:SuperSecretPass99@198.51.100.10:27979",
+                "mirror_url": "",
+            },
+            "rules": [],
+        }
+        with patch("core.config_manager.load_config", return_value=fake_cfg), \
+             patch("core.service_manager._fetch_github_commit_single", return_value=(
+                 True,
+                 {"remote_commit": "1234abc", "remote_commit_msg": "ok", "remote_date": "2026-12-16", "repo_url": "https://github.com/PouryaDe/XForwarder"},
+                 None,
+             )):
+            res_masked = get_remote_version_info(force=True)
+        self.assertNotIn("SuperSecretPass99", json.dumps(res_masked))
+        self.assertIn("demo_user:***@198.51.100.10:27979", res_masked["used_transport"]["target"])
+        self.assertIn("demo_user:***@198.51.100.10:27979", res_masked["used_transport"]["label"])
 
 
 if __name__ == "__main__":

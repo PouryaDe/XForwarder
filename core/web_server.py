@@ -1138,8 +1138,11 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 })
                 return
             elif subpath == "/api/system/update/transports":
+                parsed_url = urlparse(self.path)
+                params = parse_qs(parsed_url.query)
+                force_refresh = params.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
                 cfg = load_config()
-                data = discover_update_transports(config=cfg)
+                data = discover_update_transports(config=cfg, force_refresh=force_refresh)
                 tok_st = get_repo_token_status()
                 data["repo_token_configured"] = tok_st["configured"]
                 data["repo_token_source"] = tok_st["source"]
