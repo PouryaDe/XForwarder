@@ -8684,6 +8684,49 @@ input:-webkit-autofill:active {
     background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
+.updates-transport-status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--line-strong);
+    font-size: 0.76rem;
+    min-height: 28px;
+}
+
+.updates-transport-status:empty {
+    display: none;
+}
+
+.updates-transport-feedback {
+    font-weight: 600;
+    color: var(--text-secondary);
+    line-height: 1.4;
+}
+
+.updates-transport-feedback:empty {
+    display: none;
+}
+
+.updates-transport-feedback.is-ok {
+    color: var(--good);
+}
+
+.updates-transport-feedback.is-warn {
+    color: var(--warn);
+}
+
+.updates-transport-feedback.is-err {
+    color: var(--bad);
+}
+
+.updates-transport-feedback.is-busy {
+    color: var(--accent-text);
+}
+
 @media (max-width: 820px) {
     .updates-transport-controls {
         grid-template-columns: 1fr;
@@ -11847,8 +11890,7 @@ g[data-wire-group].is-wire-exiting {
 }
 
 .node-card.is-deleting,
-.tunnel-pair-card.is-deleting,
-.n8n-node.is-deleting {
+.tunnel-pair-card.is-deleting {
     transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1),
                 transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
                 max-height 0.22s cubic-bezier(0.22, 1, 0.36, 1),
@@ -11867,12 +11909,16 @@ g[data-wire-group].is-wire-exiting {
     pointer-events: none !important;
 }
 
-.n8n-stage-col > .n8n-node.is-deleting:not(:last-child) {
-    margin-bottom: -18px !important;
-}
-
-.n8n-stage-col > .n8n-node.is-deleting:last-child:not(:first-child) {
-    margin-top: -18px !important;
+/* Canvas nodes detach out-of-flow via JS FLIP and animate strictly on GPU-composited properties */
+.n8n-node.is-deleting {
+    transition: opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+                transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+                border-color 0.16s ease !important;
+    opacity: 0 !important;
+    transform: scale(0.94) translateY(-6px) !important;
+    border-color: color-mix(in srgb, var(--bad, #ef4444) 55%, transparent) !important;
+    pointer-events: none !important;
+    will-change: opacity, transform;
 }
 
 .n8n-canvas-loading-pill {

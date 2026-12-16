@@ -5161,6 +5161,14 @@ class TestXhttpSplitRelay(unittest.TestCase):
         for sec_tok in ('"ca_pem"', '"uuid"', '"api_key"'):
             self.assertIn(sec_tok, tunnels_js)
 
+        # Optimistic delete + zero-reflow out-of-flow GPU exit + sibling FLIP
+        self.assertIn("pendingDeleteTunnelKeys", tunnels_js)
+        self.assertIn("translateY(${deltaY}px)", tunnels_js)
+        for css_rel in (("web", "css", "components.css"), ("web", "style.css")):
+            css_text = root.joinpath(*css_rel).read_text(encoding="utf-8")
+            n8n_del = css_text.split(".n8n-node.is-deleting {", 1)[1].split("}", 1)[0]
+            self.assertNotIn("max-height", n8n_del)
+
     def test_discovery_cache_generation_prevents_inflight_resurrection(self):
         """Verifies concurrent node removal during an in-flight discovery prevents stale cache resurrection."""
         import threading

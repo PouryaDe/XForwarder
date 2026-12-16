@@ -84,7 +84,7 @@
             href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=Hanken+Grotesk:wght@400;500;600;700&family=Inter:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Vazirmatn:wght@300;400;500;600;700;800;900&display=swap"
             rel="stylesheet">
     </noscript>
-    <link rel="stylesheet" href="style.css?v=3.2.49">
+    <link rel="stylesheet" href="style.css?v=3.2.51">
 </head>
 
 <body>
@@ -2222,7 +2222,7 @@
                                     </div>
                                     <div class="updates-transport-actions">
                                         <button type="button" class="btn btn-secondary btn-sm" id="btnScanUpdateTunnels">
-                                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <svg id="iconScanUpdateTunnels" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                                 <path d="M23 4v6h-6" />
                                                 <path d="M1 20v-6h6" />
                                                 <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
@@ -2271,8 +2271,11 @@
 
                                     <div class="updates-transport-field updates-transport-hint" id="wrapUpdateAutoInfo">
                                         <span class="text-secondary" style="font-size:0.79rem; line-height:1.55;" data-i18n="updates.auto_hint">Tries Direct GitHub first; on timeout or block, automatically fails over through detected local proxies and UP tunnel interfaces using isolated host routes.</span>
-                                        <span class="text-muted font-mono ltr-mono" id="valDetectedTransportCounts" style="font-size:0.75rem; margin-top:6px; display:block;"></span>
                                     </div>
+                                </div>
+                                <div class="updates-transport-status" id="updateTransportStatusBar">
+                                    <span class="text-muted font-mono ltr-mono" id="valDetectedTransportCounts"></span>
+                                    <span class="updates-transport-feedback" id="valUpdateTransportFeedback" aria-live="polite"></span>
                                 </div>
                             </div>
                             </div>
@@ -4477,7 +4480,7 @@
     <!-- Notification Toast Container -->
     <div class="toast-container" id="toastContainer"></div>
 
-    <script type="module" src="app.js?v=3.2.49"></script>
+    <script type="module" src="app.js?v=3.2.51"></script>
 </body>
 
 </html>
