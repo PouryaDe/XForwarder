@@ -11,7 +11,7 @@ import secrets
 import sys
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 try:
     from core.ssh_nodes import PRIMARY_NODE_ID, get_primary_node_record, list_all_nodes, run_node_command
@@ -21,18 +21,180 @@ except ImportError:
     from bpftun_support import attach_bpftun_pair_fields
 
 _DISCOVERY_CACHE_LOCK = threading.Lock()
-_DISCOVERY_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None, "stale": None}
+_DISCOVERY_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None, "stale": None, "ttl": 45.0}
+_CACHE_GENERATION: int = 0
 _DISCOVERY_CACHE_TTL = 45.0
+_NODE_ERROR_CACHE_TTL = 15.0
+_NODE_DISCOVERY_CACHE: Dict[str, Dict[str, Any]] = {}
 _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT_EVENT: Optional[threading.Event] = None
 
 
-def invalidate_tunnel_discovery_cache() -> None:
-    """Clears cached tunnel discovery results after node or tunnel mutations."""
+def _safe_int_id(val: Any) -> int:
+    """Safely parses an endpoint tunnel ID as an int, returning 0 on malformed values."""
+    try:
+        return int(val or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def invalidate_tunnel_discovery_cache(node_ids: Optional[Iterable[str]] = None) -> None:
+    """Clears cached tunnel discovery results globally or only for specific node IDs."""
+    global _CACHE_GENERATION
+    target_ids: Optional[Set[str]] = None
+    if node_ids is not None:
+        target_ids = {str(nid).strip() for nid in node_ids if str(nid or "").strip()}
     with _DISCOVERY_CACHE_LOCK:
-        _DISCOVERY_CACHE["ts"] = 0.0
-        _DISCOVERY_CACHE["data"] = None
-        _DISCOVERY_CACHE["stale"] = None
+        _CACHE_GENERATION += 1
+        if target_ids is None:
+            _DISCOVERY_CACHE["ts"] = 0.0
+            _DISCOVERY_CACHE["data"] = None
+            _DISCOVERY_CACHE["stale"] = None
+            _DISCOVERY_CACHE["ttl"] = _DISCOVERY_CACHE_TTL
+            _NODE_DISCOVERY_CACHE.clear()
+        else:
+            for nid in target_ids:
+                _NODE_DISCOVERY_CACHE.pop(nid, None)
+            _DISCOVERY_CACHE["ts"] = 0.0
+            _DISCOVERY_CACHE["data"] = None
+            _DISCOVERY_CACHE["ttl"] = _DISCOVERY_CACHE_TTL
+
+
+def _patch_snapshot_node(snap: Dict[str, Any], node: Dict[str, Any]) -> None:
+    nid = str(node.get("id") or "").strip()
+    if not nid:
+        return
+    nodes_list = [dict(n) for n in (snap.get("nodes") or []) if isinstance(n, dict)]
+    replaced = False
+    for idx, existing in enumerate(nodes_list):
+        if existing.get("id") == nid:
+            nodes_list[idx] = dict(node)
+            replaced = True
+            break
+    if not replaced:
+        nodes_list.append(dict(node))
+    snap["nodes"] = nodes_list
+    if isinstance(snap.get("node_errors"), dict) and node.get("status") == "online":
+        errs = dict(snap["node_errors"])
+        errs.pop(nid, None)
+        snap["node_errors"] = errs
+
+
+def patch_discovery_cache_node(node: Dict[str, Any]) -> None:
+    """Upserts a node record into in-memory discovery snapshots without an SSH rescan."""
+    global _CACHE_GENERATION
+    if not isinstance(node, dict) or not node.get("id"):
+        return
+    with _DISCOVERY_CACHE_LOCK:
+        _CACHE_GENERATION += 1
+        for key in ("data", "stale"):
+            snap = _DISCOVERY_CACHE.get(key)
+            if isinstance(snap, dict):
+                _patch_snapshot_node(snap, node)
+
+
+def patch_discovery_cache_remove_node(node_id: str) -> None:
+    """Removes a deleted node and detaches/prunes its tunnel endpoints in cached snapshots."""
+    global _CACHE_GENERATION
+    nid = str(node_id or "").strip()
+    if not nid:
+        return
+    with _DISCOVERY_CACHE_LOCK:
+        _CACHE_GENERATION += 1
+        _NODE_DISCOVERY_CACHE.pop(nid, None)
+        for key in ("data", "stale"):
+            snap = _DISCOVERY_CACHE.get(key)
+            if not isinstance(snap, dict):
+                continue
+            snap["nodes"] = [n for n in (snap.get("nodes") or []) if isinstance(n, dict) and n.get("id") != nid]
+            if isinstance(snap.get("node_errors"), dict):
+                errs = dict(snap["node_errors"])
+                errs.pop(nid, None)
+                snap["node_errors"] = errs
+            if isinstance(snap.get("raw_endpoints"), list):
+                snap["raw_endpoints"] = [e for e in snap["raw_endpoints"] if isinstance(e, dict) and e.get("node_id") != nid]
+            next_tuns: List[Dict[str, Any]] = []
+            for tun in (snap.get("tunnels") or []):
+                if not isinstance(tun, dict):
+                    continue
+                ir = tun.get("iran")
+                kh = tun.get("kharej")
+                ir_match = isinstance(ir, dict) and ir.get("node_id") == nid
+                kh_match = isinstance(kh, dict) and kh.get("node_id") == nid
+                if not ir_match and not kh_match:
+                    next_tuns.append(tun)
+                    continue
+                updated = dict(tun)
+                if ir_match:
+                    updated["iran"] = None
+                if kh_match:
+                    updated["kharej"] = None
+                if updated.get("iran") is None and updated.get("kharej") is None:
+                    continue
+                updated["paired"] = False
+                next_tuns.append(updated)
+            snap["tunnels"] = next_tuns
+
+
+def patch_discovery_cache_remove_tunnel(
+    pair_id: str = "",
+    targets: Optional[List[Tuple[str, str, int]]] = None,
+    protocol: str = "",
+) -> None:
+    """Removes a deleted tunnel pair and its endpoint records from cached discovery snapshots."""
+    global _CACHE_GENERATION
+    pid = str(pair_id or "").strip()
+    proto_norm = str(protocol or "").strip()
+    target_set: Set[Tuple[str, str, int]] = set()
+    for item in (targets or []):
+        if isinstance(item, (list, tuple)) and len(item) >= 3:
+            tid_val = _safe_int_id(item[2])
+            if tid_val > 0 or str(item[2]).strip() == "0":
+                target_set.add((str(item[0]), str(item[1]), tid_val))
+
+    def _ep_matches(ep: Any) -> bool:
+        if not isinstance(ep, dict):
+            return False
+        ep_id = _safe_int_id(ep.get("id"))
+        ep_proto = str(ep.get("protocol") or proto_norm)
+        return (str(ep.get("node_id") or ""), ep_proto, ep_id) in target_set
+
+    with _DISCOVERY_CACHE_LOCK:
+        _CACHE_GENERATION += 1
+        for nid, ep_proto, tid in target_set:
+            node_entry = _NODE_DISCOVERY_CACHE.get(nid)
+            if isinstance(node_entry, dict) and isinstance(node_entry.get("tunnels"), list):
+                node_entry["tunnels"] = [
+                    ep for ep in node_entry["tunnels"]
+                    if not (isinstance(ep, dict) and str(ep.get("protocol") or "") == ep_proto and _safe_int_id(ep.get("id")) == tid)
+                ]
+        for key in ("data", "stale"):
+            snap = _DISCOVERY_CACHE.get(key)
+            if not isinstance(snap, dict):
+                continue
+            if isinstance(snap.get("raw_endpoints"), list) and target_set:
+                snap["raw_endpoints"] = [ep for ep in snap["raw_endpoints"] if not _ep_matches(ep)]
+            next_tuns: List[Dict[str, Any]] = []
+            for tun in (snap.get("tunnels") or []):
+                if not isinstance(tun, dict):
+                    continue
+                if pid and str(tun.get("pair_id") or "") == pid:
+                    continue
+                ir_m = _ep_matches(tun.get("iran"))
+                kh_m = _ep_matches(tun.get("kharej"))
+                if ir_m or kh_m:
+                    if (ir_m and not tun.get("kharej")) or (kh_m and not tun.get("iran")) or (ir_m and kh_m):
+                        continue
+                    updated = dict(tun)
+                    if ir_m:
+                        updated["iran"] = None
+                    if kh_m:
+                        updated["kharej"] = None
+                    updated["paired"] = False
+                    next_tuns.append(updated)
+                    continue
+                next_tuns.append(tun)
+            snap["tunnels"] = next_tuns
 
 
 def get_cached_tunnel_count(managed_loader: Callable[[], List[Dict[str, Any]]]) -> int:
@@ -124,7 +286,7 @@ TUNNEL_PROTOCOLS: Dict[str, Dict[str, Any]] = {
         "transport": "UDP (Rotating)",
     },
     "bpf_tun": {
-        "name": "BPF-TUN (eBPF Kernel)",
+        "name": "BPF-TUN",
         "dir": "BPF-TUN",
         "script": "bpftun.sh",
         "if_prefix": "bpftun",
@@ -136,7 +298,7 @@ TUNNEL_PROTOCOLS: Dict[str, Dict[str, Any]] = {
         "max_mtu": 1460,
         "default_port": 8443,
         "uses_port": True,
-        "transport": "eBPF (ESP-Slim / QUIC-UDP / FakeTCP)",
+        "transport": "BPF-TUN (esp-slim / quic-udp / fake-tcp)",
     },
     "backhaul": {
         "name": "Backhaul (TUN/IPX/TCP)",
@@ -1149,6 +1311,64 @@ def pair_discovered_tunnels(
     return paired_list
 
 
+def build_managed_tunnel_pair_preview(
+    mr: Dict[str, Any],
+    nodes_by_id: Dict[str, Dict[str, Any]],
+    *,
+    status: str = "up",
+) -> Optional[Dict[str, Any]]:
+    """Constructs a topology pair dictionary from a managed tunnel record and node map."""
+    if not isinstance(mr, dict):
+        return None
+    proto = str(mr.get("protocol") or "ipip_fou").strip()
+    meta = TUNNEL_PROTOCOLS.get(proto)
+    if not meta:
+        return None
+    ir_nid = str(mr.get("iran_node_id") or "")
+    kh_nid = str(mr.get("kharej_node_id") or "")
+    try:
+        tid = max(1, int(mr.get("tunnel_id") or 1))
+    except (TypeError, ValueError):
+        tid = 1
+    try:
+        kh_tid = max(1, int(mr.get("kharej_tunnel_id") or tid))
+    except (TypeError, ValueError):
+        kh_tid = tid
+    sub = str(mr.get("subnet_prefix") or f"{meta['subnet_base']}.{tid}")
+    ifname = f"{meta['if_prefix']}{tid}"
+    kh_ifname = f"{meta['if_prefix']}{kh_tid}"
+    ir_node = nodes_by_id.get(ir_nid, {})
+    kh_node = nodes_by_id.get(kh_nid, {})
+    ir_real = str(ir_node.get("host") or "")
+    kh_real = str(kh_node.get("host") or "")
+    ir_ep = {
+        "node_id": ir_nid, "node_label": ir_node.get("label", ir_nid),
+        "id": tid, "protocol": proto, "role": "iran", "ifname": ifname,
+        "subnet_prefix": sub, "local_tun": f"{sub}.1/30", "remote_tun": f"{sub}.2",
+        "local_real": ir_real, "remote_real": kh_real,
+        "mtu": mr.get("mtu", meta["default_mtu"]), "port": mr.get("port", meta["default_port"]),
+        "status": "active", "link_up": True,
+    }
+    kh_ep = {
+        "node_id": kh_nid, "node_label": kh_node.get("label", kh_nid),
+        "id": kh_tid, "protocol": proto, "role": "kharej", "ifname": kh_ifname,
+        "subnet_prefix": sub, "local_tun": f"{sub}.2/30", "remote_tun": f"{sub}.1",
+        "local_real": kh_real, "remote_real": ir_real,
+        "mtu": mr.get("mtu", meta["default_mtu"]), "port": mr.get("port", meta["default_port"]),
+        "status": "active", "link_up": True,
+    }
+    pair_rec = {
+        "pair_id": mr.get("pair_id") or f"{proto}:{ir_nid}:{tid}->{kh_nid}:{kh_tid}",
+        "label": mr.get("label") or f"{meta['name']} #{tid}",
+        "protocol": proto, "protocol_name": meta["name"],
+        "paired": bool(ir_nid and kh_nid), "source": "managed", "status": status,
+        "mtu": mr.get("mtu", meta["default_mtu"]), "port": mr.get("port", meta["default_port"]),
+        "subnet_prefix": sub, "iran": ir_ep, "kharej": kh_ep, "created_at": mr.get("created_at"),
+    }
+    _attach_protocol_pair_fields(pair_rec, ir_ep, mr)
+    return pair_rec
+
+
 def discover_all_tunnels(
     managed_loader: Callable[[], List[Dict[str, Any]]],
     *,
@@ -1156,18 +1376,24 @@ def discover_all_tunnels(
     ssh_dir_override: Optional[str] = None,
     runner: Optional[Callable] = None,
     force_refresh: bool = False,
+    refresh_node_ids: Optional[Iterable[str]] = None,
 ) -> Dict[str, Any]:
-    """Discovers tunnels in parallel across Primary and all registered remote nodes."""
+    """Discovers tunnels in parallel across Primary and all (or targeted) registered nodes."""
     global _INFLIGHT_EVENT
     is_default_scope = nodes_path_override is None and ssh_dir_override is None and runner is None
+    refresh_set: Set[str] = (
+        {str(x).strip() for x in refresh_node_ids if str(x or "").strip()}
+        if refresh_node_ids is not None else set()
+    )
     wait_ev: Optional[threading.Event] = None
     own_ev: Optional[threading.Event] = None
 
-    if is_default_scope and not force_refresh:
+    if is_default_scope and not force_refresh and not refresh_set:
         now = time.monotonic()
         with _DISCOVERY_CACHE_LOCK:
             cached = _DISCOVERY_CACHE.get("data")
-            if isinstance(cached, dict) and (now - float(_DISCOVERY_CACHE.get("ts", 0.0))) < _DISCOVERY_CACHE_TTL:
+            cache_ttl = float(_DISCOVERY_CACHE.get("ttl") or _DISCOVERY_CACHE_TTL)
+            if isinstance(cached, dict) and (now - float(_DISCOVERY_CACHE.get("ts", 0.0))) < cache_ttl:
                 return dict(cached)
         with _INFLIGHT_LOCK:
             if _INFLIGHT_EVENT is not None:
@@ -1187,8 +1413,29 @@ def discover_all_tunnels(
         nodes = list_all_nodes(probe_primary=False, nodes_path_override=nodes_path_override, runner=runner)
         nodes_by_id = {n["id"]: n for n in nodes}
         node_results: Dict[str, Dict[str, Any]] = {}
+        probed_ids: Set[str] = set()
         primary_holder: Dict[str, Any] = {}
         lock = threading.Lock()
+
+        cached_node_snapshots: Dict[str, Dict[str, Any]] = {}
+        start_gen = 0
+        with _DISCOVERY_CACHE_LOCK:
+            start_gen = _CACHE_GENERATION
+            if is_default_scope and not force_refresh:
+                now_mono = time.monotonic()
+                for nid in nodes_by_id:
+                    entry = _NODE_DISCOVERY_CACHE.get(nid)
+                    if (
+                        nid not in refresh_set
+                        and isinstance(entry, dict)
+                        and entry.get("ok")
+                        and (now_mono - float(entry.get("ts", 0.0))) < _DISCOVERY_CACHE_TTL
+                    ):
+                        cached_node_snapshots[nid] = {
+                            "ok": True,
+                            "node_id": nid,
+                            "tunnels": [dict(ep) for ep in (entry.get("tunnels") or [])],
+                        }
 
         def _worker(n: Dict[str, Any]) -> None:
             res = discover_node_tunnels(
@@ -1203,9 +1450,19 @@ def discover_all_tunnels(
             with lock:
                 primary_holder["rec"] = rec
 
-        threads = [threading.Thread(target=_worker, args=(n,), daemon=True) for n in nodes]
+        threads: List[threading.Thread] = []
+        for n in nodes:
+            nid = n["id"]
+            if nid in cached_node_snapshots:
+                node_results[nid] = cached_node_snapshots[nid]
+            else:
+                probed_ids.add(nid)
+                threads.append(threading.Thread(target=_worker, args=(n,), daemon=True))
+
         primary_node = nodes_by_id.get(PRIMARY_NODE_ID)
-        if primary_node is not None and not primary_node.get("profile"):
+        if primary_node is not None and not primary_node.get("profile") and (
+            PRIMARY_NODE_ID in probed_ids or PRIMARY_NODE_ID in refresh_set
+        ):
             threads.append(threading.Thread(target=_probe_primary_worker, daemon=True))
 
         for th in threads:
@@ -1226,6 +1483,7 @@ def discover_all_tunnels(
 
         all_endpoints: List[Dict[str, Any]] = []
         node_errors: Dict[str, str] = {}
+        now_finish = time.monotonic()
         for n in nodes:
             nid = n["id"]
             res = results_snapshot.get(nid)
@@ -1240,10 +1498,32 @@ def discover_all_tunnels(
         result = {"ok": True, "nodes": nodes, "tunnels": paired, "raw_endpoints": all_endpoints, "node_errors": node_errors}
         if is_default_scope:
             with _DISCOVERY_CACHE_LOCK:
-                _DISCOVERY_CACHE["stale"] = dict(result)
-                if not node_errors:
-                    _DISCOVERY_CACHE["ts"] = time.monotonic()
-                    _DISCOVERY_CACHE["data"] = dict(result)
+                # Skip cache write if a concurrent mutation/invalidation happened while SSH discovery was in flight.
+                if _CACHE_GENERATION == start_gen:
+                    for stale_nid in list(_NODE_DISCOVERY_CACHE.keys()):
+                        if stale_nid not in nodes_by_id:
+                            _NODE_DISCOVERY_CACHE.pop(stale_nid, None)
+                    for nid in probed_ids:
+                        res = results_snapshot.get(nid)
+                        if isinstance(res, dict) and res.get("ok"):
+                            _NODE_DISCOVERY_CACHE[nid] = {
+                                "ts": now_finish,
+                                "ok": True,
+                                "tunnels": [dict(ep) for ep in (res.get("tunnels") or [])],
+                            }
+                        else:
+                            _NODE_DISCOVERY_CACHE.pop(nid, None)
+                    _DISCOVERY_CACHE["stale"] = dict(result)
+                    # Cache healthy fleets for 45s and partial-error fleets (at least 1 node OK) for 15s;
+                    # never cache total discovery failures so full outages retry immediately.
+                    if not node_errors:
+                        _DISCOVERY_CACHE["ts"] = now_finish
+                        _DISCOVERY_CACHE["ttl"] = _DISCOVERY_CACHE_TTL
+                        _DISCOVERY_CACHE["data"] = dict(result)
+                    elif len(nodes) > 0 and len(node_errors) < len(nodes):
+                        _DISCOVERY_CACHE["ts"] = now_finish
+                        _DISCOVERY_CACHE["ttl"] = _NODE_ERROR_CACHE_TTL
+                        _DISCOVERY_CACHE["data"] = dict(result)
         return result
     finally:
         if own_ev is not None:
@@ -1266,7 +1546,8 @@ def discover_tunnels_fast(
         now = time.monotonic()
         with _DISCOVERY_CACHE_LOCK:
             cached = _DISCOVERY_CACHE.get("data")
-            if isinstance(cached, dict) and (now - float(_DISCOVERY_CACHE.get("ts", 0.0))) < _DISCOVERY_CACHE_TTL:
+            cache_ttl = float(_DISCOVERY_CACHE.get("ttl") or _DISCOVERY_CACHE_TTL)
+            if isinstance(cached, dict) and (now - float(_DISCOVERY_CACHE.get("ts", 0.0))) < cache_ttl:
                 out = dict(cached)
                 out["syncing"] = False
                 return out
@@ -1285,6 +1566,17 @@ def discover_tunnels_fast(
 
         if isinstance(stale, dict):
             out = dict(stale)
+            try:
+                latest_nodes = list_all_nodes(probe_primary=False, nodes_path_override=nodes_path_override, runner=runner)
+                prev_primary = next((n for n in (out.get("nodes") or []) if isinstance(n, dict) and n.get("id") == PRIMARY_NODE_ID), None)
+                if prev_primary and prev_primary.get("profile"):
+                    for idx, n in enumerate(latest_nodes):
+                        if n.get("id") == PRIMARY_NODE_ID and not n.get("profile"):
+                            latest_nodes[idx] = {**n, "profile": prev_primary["profile"]}
+                            break
+                out["nodes"] = latest_nodes
+            except Exception:
+                pass
             out["syncing"] = True
             out["stale"] = True
             return out
@@ -1293,48 +1585,9 @@ def discover_tunnels_fast(
     nodes_by_id = {n["id"]: n for n in nodes}
     pairs: List[Dict[str, Any]] = []
     for mr in (managed_loader() or []):
-        proto = str(mr.get("protocol") or "ipip_fou").strip()
-        meta = TUNNEL_PROTOCOLS.get(proto)
-        if not meta:
-            continue
-        ir_nid = str(mr.get("iran_node_id") or "")
-        kh_nid = str(mr.get("kharej_node_id") or "")
-        try:
-            tid = max(1, int(mr.get("tunnel_id") or 1))
-        except (TypeError, ValueError):
-            tid = 1
-        sub = str(mr.get("subnet_prefix") or f"{meta['subnet_base']}.{tid}")
-        ifname = f"{meta['if_prefix']}{tid}"
-        ir_node = nodes_by_id.get(ir_nid, {})
-        kh_node = nodes_by_id.get(kh_nid, {})
-        ir_real = str(ir_node.get("host") or "")
-        kh_real = str(kh_node.get("host") or "")
-        ir_ep = {
-            "node_id": ir_nid, "node_label": ir_node.get("label", ir_nid),
-            "id": tid, "protocol": proto, "role": "iran", "ifname": ifname,
-            "subnet_prefix": sub, "local_tun": f"{sub}.1/30", "remote_tun": f"{sub}.2",
-            "local_real": ir_real, "remote_real": kh_real,
-            "mtu": mr.get("mtu", meta["default_mtu"]), "port": mr.get("port", meta["default_port"]),
-            "status": "active", "link_up": True,
-        }
-        kh_ep = {
-            "node_id": kh_nid, "node_label": kh_node.get("label", kh_nid),
-            "id": tid, "protocol": proto, "role": "kharej", "ifname": ifname,
-            "subnet_prefix": sub, "local_tun": f"{sub}.2/30", "remote_tun": f"{sub}.1",
-            "local_real": kh_real, "remote_real": ir_real,
-            "mtu": mr.get("mtu", meta["default_mtu"]), "port": mr.get("port", meta["default_port"]),
-            "status": "active", "link_up": True,
-        }
-        pair_rec = {
-            "pair_id": mr.get("pair_id") or f"{proto}:{ir_nid}:{tid}->{kh_nid}:{tid}",
-            "label": mr.get("label") or f"{meta['name']} #{tid}",
-            "protocol": proto, "protocol_name": meta["name"],
-            "paired": bool(ir_nid and kh_nid), "source": "managed", "status": "up",
-            "mtu": mr.get("mtu", meta["default_mtu"]), "port": mr.get("port", meta["default_port"]),
-            "subnet_prefix": sub, "iran": ir_ep, "kharej": kh_ep, "created_at": mr.get("created_at"),
-        }
-        _attach_protocol_pair_fields(pair_rec, ir_ep, mr)
-        pairs.append(pair_rec)
+        pair_rec = build_managed_tunnel_pair_preview(mr, nodes_by_id)
+        if pair_rec is not None:
+            pairs.append(pair_rec)
     return {
         "ok": True,
         "nodes": nodes,

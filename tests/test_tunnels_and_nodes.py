@@ -5023,6 +5023,241 @@ class TestXhttpSplitRelay(unittest.TestCase):
         for key in ("tunnels.carrier_desc_fou", "tunnels.carrier_desc_direct", "tunnels.carrier_desc_6to4", "tunnels.carrier_desc_4in6"):
             self.assertEqual(ijs.count(f'"{key}"'), 2, f"Expected EN+FA i18n key for {key}")
 
+    def test_per_node_discovery_cache_scoped_invalidation_and_patch_helpers(self):
+        """Verifies per-node caching, partial error tolerance, targeted node_ids refresh, and instant cache patching."""
+        import core.tunnel_discovery as td
+
+        td.invalidate_tunnel_discovery_cache()
+        try:
+            nodes_sample = [
+                {"id": "primary", "label": "Primary", "is_primary": True, "host": "198.51.100.1", "status": "online", "profile": {"hostname": "ir"}},
+                {"id": "kh-ok", "label": "Kharej OK", "is_primary": False, "host": "203.0.113.10", "status": "online", "profile": {"hostname": "de"}},
+                {"id": "kh-err", "label": "Kharej Offline", "is_primary": False, "host": "203.0.113.99", "status": "offline", "profile": {}},
+            ]
+            probed = []
+
+            def fake_discover(nid, label="", **kwargs):
+                probed.append(nid)
+                if nid == "kh-err":
+                    return {"ok": False, "node_id": nid, "error": "SSH timeout", "tunnels": []}
+                role = "iran" if nid == "primary" else "kharej"
+                return {
+                    "ok": True,
+                    "node_id": nid,
+                    "tunnels": [{"node_id": nid, "id": 1, "protocol": "ipip_fou", "role": role, "subnet_prefix": "10.81.1", "status": "active", "link_up": True}],
+                }
+
+            with patch("core.tunnel_discovery.list_all_nodes", return_value=nodes_sample), \
+                 patch("core.tunnel_discovery.discover_node_tunnels", side_effect=fake_discover):
+                r1 = td.discover_all_tunnels(managed_loader=lambda: [])
+                self.assertEqual(sorted(probed), ["kh-err", "kh-ok", "primary"])
+                self.assertEqual(len(r1["node_errors"]), 1)
+                self.assertEqual(len(r1["tunnels"]), 1)
+
+                # Partial error result IS cached for 15s so repeated page opens don't stall
+                probed.clear()
+                r2 = td.discover_all_tunnels(managed_loader=lambda: [])
+                self.assertEqual(probed, [])
+                self.assertEqual(r2["tunnels"], r1["tunnels"])
+
+                # Targeted refresh of a single node only probes that node (and any uncached failed node), reusing healthy nodes
+                probed.clear()
+                td.discover_all_tunnels(managed_loader=lambda: [], refresh_node_ids=["kh-ok"])
+                self.assertIn("kh-ok", probed)
+                self.assertNotIn("primary", probed)
+
+                # Scoped invalidation keeps untouched nodes cached
+                td.invalidate_tunnel_discovery_cache(node_ids=["primary"])
+                probed.clear()
+                td.discover_all_tunnels(managed_loader=lambda: [])
+                self.assertIn("primary", probed)
+                self.assertNotIn("kh-ok", probed)
+
+            # Instant cache patch helpers
+            new_node = {"id": "kh-new", "label": "FR", "is_primary": False, "host": "203.0.113.55", "status": "online", "profile": {}}
+            td.patch_discovery_cache_node(new_node)
+            with td._DISCOVERY_CACHE_LOCK:
+                snap = td._DISCOVERY_CACHE.get("data") or {}
+                node_ids = [n["id"] for n in snap.get("nodes", [])]
+            self.assertIn("kh-new", node_ids)
+
+            td.patch_discovery_cache_remove_tunnel(
+                pair_id="ipip_fou:primary:1->kh-ok:1",
+                targets=[("primary", "ipip_fou", 1), ("kh-ok", "ipip_fou", 1)],
+                protocol="ipip_fou",
+            )
+            with td._DISCOVERY_CACHE_LOCK:
+                snap = td._DISCOVERY_CACHE.get("data") or {}
+                self.assertEqual(snap.get("tunnels"), [])
+
+            td.patch_discovery_cache_remove_node("kh-new")
+            with td._DISCOVERY_CACHE_LOCK:
+                snap = td._DISCOVERY_CACHE.get("data") or {}
+                self.assertNotIn("kh-new", [n["id"] for n in snap.get("nodes", [])])
+        finally:
+            td.invalidate_tunnel_discovery_cache()
+
+    def test_tunnels_realtime_canvas_reconciliation_and_optimistic_ui(self):
+        """Verifies zero-flicker keyed canvas reconciliation, hover SVG optimization, and optimistic CRUD in tunnels.js."""
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        tunnels_js = (root / "web" / "js" / "modules" / "tunnels.js").read_text(encoding="utf-8")
+        canvas_js = (root / "web" / "js" / "modules" / "tunnels_canvas.js").read_text(encoding="utf-8")
+        web_py = (root / "core" / "web_server.py").read_text(encoding="utf-8")
+
+        # Canvas must support keyed reconciliation, in-place selection, and non-destructive hover wire highlights
+        for token in ("function reconcileColumn(", "function applySelectionChange(", "export function updateWireHighlights(", "data-wire-group"):
+            self.assertIn(token, canvas_js)
+
+        # Hover handlers must call updateWireHighlights instead of drawCanvasWires
+        hover_block = canvas_js.split('stage.addEventListener("mouseover"', 1)[1].split("document.getElementById(\"n8nInspectorBar\")", 1)[0]
+        self.assertIn("updateWireHighlights()", hover_block)
+        self.assertNotIn("drawCanvasWires()", hover_block)
+
+        # Click selection handlers must call applySelectionChange instead of full renderTunnelsCanvas
+        click_block = canvas_js.split('stage.addEventListener("click"', 1)[1].split('stage.addEventListener("mouseover"', 1)[0]
+        self.assertIn("applySelectionChange(", click_block)
+        self.assertNotIn("renderTunnelsCanvas(", click_block)
+
+        # Frontend tunnels.js must enforce sequence guard, session snapshot, and optimistic delete without blocking refresh=1
+        for token in ("workspaceFetchSeq", "applyLocalWorkspaceMutation", "saveTunnelsSessionSnapshot", "loadTunnelsSessionSnapshot"):
+            self.assertIn(token, tunnels_js)
+
+        del_node_block = tunnels_js.split("export async function deleteNodeItem", 1)[1].split("// ── Create Tunnel Wizard", 1)[0]
+        self.assertIn("applyLocalWorkspaceMutation(", del_node_block)
+        self.assertNotIn("force: true", del_node_block)
+
+        # Backend GET /api/tunnels supports targeted ?node_ids=...
+        self.assertIn('params.get("node_ids"', web_py)
+        self.assertIn("refresh_node_ids=refresh_node_ids", web_py)
+
+        # Animation polish: smooth wire tracking, enter/exit lifecycle, inspector diffing, and busy cleanup
+        for token in ("export function animateWiresForDuration(", "export function flashCanvasEntity(", "is-wire-entering", "inspSig", "n8n-insp-enter"):
+            self.assertIn(token, canvas_js)
+
+        for token in ("animateWiresForDuration(", "flashCanvasEntity(", "g[data-wire-group]", "is-wire-exiting"):
+            self.assertIn(token, tunnels_js)
+
+        trig_finally = tunnels_js.split("export async function triggerTunnelAction", 1)[1].split("} finally {", 1)[1].split("export async function runTunnelTest", 1)[0]
+        self.assertIn('setTunnelVisualState(idx, actionKey, visualCls, false)', trig_finally)
+
+        for css_rel in (("web", "css", "components.css"), ("web", "style.css")):
+            css_text = root.joinpath(*css_rel).read_text(encoding="utf-8")
+            for token in ("xfwdBgSweep", "xfwdFlashOk", "xfwdInspFade", "is-wire-exiting", "prefers-reduced-motion"):
+                self.assertIn(token, css_text)
+
+        # Audited UI/canvas fixes: cancelWireAnimation, langKey signature, deferred wire-enter clear, seq-guarded loading clear, secret scrub
+        self.assertIn("export function cancelWireAnimation(", canvas_js)
+        self.assertIn("cancelWireAnimation();", tunnels_js)
+        self.assertIn("langKey", canvas_js)
+        for ghost_tok in ("ghost:add-node-src|${langKey}", "ghost:create-tunnel|${langKey}", "ghost:add-exit|${langKey}"):
+            self.assertIn(ghost_tok, canvas_js)
+        draw_wires_body = canvas_js.split("export function drawCanvasWires()", 1)[1].split("export function renderTunnelsCanvasSkeleton()", 1)[0]
+        self.assertIn("recentEnteringTunnelKeys.clear();", draw_wires_body)
+        render_canvas_body = canvas_js.split("export function renderTunnelsCanvas(", 1)[1].split("export function initTunnelsCanvas(", 1)[0]
+        self.assertNotIn("recentEnteringTunnelKeys.clear();", render_canvas_body)
+        self.assertIn("if (mySeq === workspaceFetchSeq) setCanvasLoadingState(false);", tunnels_js)
+        for sec_tok in ('"ca_pem"', '"uuid"', '"api_key"'):
+            self.assertIn(sec_tok, tunnels_js)
+
+    def test_discovery_cache_generation_prevents_inflight_resurrection(self):
+        """Verifies concurrent node removal during an in-flight discovery prevents stale cache resurrection."""
+        import threading
+        import core.tunnel_discovery as td
+
+        td.invalidate_tunnel_discovery_cache()
+        try:
+            started_ev = threading.Event()
+            release_ev = threading.Event()
+            nodes_initial = [
+                {"id": "primary", "label": "Primary", "is_primary": True, "host": "198.51.100.1", "status": "online", "profile": {"hostname": "ir"}},
+                {"id": "kh-del", "label": "DeleteMe", "is_primary": False, "host": "203.0.113.77", "status": "online", "profile": {"hostname": "de"}},
+            ]
+
+            def slow_discover(nid, label="", **kwargs):
+                if nid == "kh-del":
+                    started_ev.set()
+                    release_ev.wait(timeout=3.0)
+                return {"ok": True, "node_id": nid, "tunnels": []}
+
+            holder = {}
+
+            def run_disc():
+                with patch("core.tunnel_discovery.list_all_nodes", return_value=nodes_initial), \
+                     patch("core.tunnel_discovery.discover_node_tunnels", side_effect=slow_discover):
+                    holder["res"] = td.discover_all_tunnels(managed_loader=lambda: [])
+
+            th = threading.Thread(target=run_disc, daemon=True)
+            th.start()
+            self.assertTrue(started_ev.wait(timeout=2.0), "In-flight discovery did not reach kh-del worker")
+            td.patch_discovery_cache_remove_node("kh-del")
+            release_ev.set()
+            th.join(timeout=3.0)
+
+            with td._DISCOVERY_CACHE_LOCK:
+                self.assertIsNone(td._DISCOVERY_CACHE.get("data"))
+                self.assertIsNone(td._DISCOVERY_CACHE.get("stale"))
+                self.assertNotIn("kh-del", td._NODE_DISCOVERY_CACHE)
+        finally:
+            td.invalidate_tunnel_discovery_cache()
+
+    def test_patch_discovery_cache_remove_tunnel_malformed_id_and_unmanaged(self):
+        """Verifies patch_discovery_cache_remove_tunnel handles malformed IDs and unmanaged tunnels safely."""
+        import core.tunnel_discovery as td
+
+        td.invalidate_tunnel_discovery_cache()
+        try:
+            with td._DISCOVERY_CACHE_LOCK:
+                td._NODE_DISCOVERY_CACHE["primary"] = {
+                    "ts": 999999999.0,
+                    "ok": True,
+                    "tunnels": [
+                        {"node_id": "primary", "protocol": "gre_fou", "id": "bad-id"},
+                        {"node_id": "primary", "protocol": "gre_fou", "id": 7},
+                    ],
+                }
+                td._DISCOVERY_CACHE["data"] = {
+                    "ok": True,
+                    "nodes": [{"id": "primary"}],
+                    "raw_endpoints": [
+                        {"node_id": "primary", "protocol": "gre_fou", "id": "bad-id"},
+                        {"node_id": "primary", "protocol": "gre_fou", "id": 7},
+                    ],
+                    "tunnels": [
+                        {
+                            "pair_id": "",
+                            "protocol": "gre_fou",
+                            "iran": {"node_id": "primary", "protocol": "gre_fou", "id": 7},
+                            "kharej": None,
+                        },
+                        {
+                            "pair_id": "gre_fou:primary:9->kh-1:9",
+                            "protocol": "gre_fou",
+                            "iran": {"node_id": "primary", "protocol": "gre_fou", "id": 9},
+                            "kharej": {"node_id": "kh-1", "protocol": "gre_fou", "id": 9},
+                        },
+                    ],
+                }
+                td._DISCOVERY_CACHE["stale"] = dict(td._DISCOVERY_CACHE["data"])
+
+            td.patch_discovery_cache_remove_tunnel(
+                pair_id="",
+                targets=[("primary", "gre_fou", 7), ("primary", "gre_fou", "not-a-num")],
+                protocol="gre_fou",
+            )
+
+            with td._DISCOVERY_CACHE_LOCK:
+                node_tuns = td._NODE_DISCOVERY_CACHE["primary"]["tunnels"]
+                self.assertEqual(len(node_tuns), 1)
+                self.assertEqual(node_tuns[0]["id"], "bad-id")
+                snap = td._DISCOVERY_CACHE["data"]
+                self.assertEqual(len(snap["raw_endpoints"]), 1)
+                self.assertEqual(len(snap["tunnels"]), 1)
+                self.assertEqual(snap["tunnels"][0]["pair_id"], "gre_fou:primary:9->kh-1:9")
+        finally:
+            td.invalidate_tunnel_discovery_cache()
+
 
 if __name__ == "__main__":
     unittest.main()

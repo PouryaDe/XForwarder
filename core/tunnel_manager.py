@@ -24,7 +24,7 @@ import threading
 import time
 import urllib.parse
 import uuid
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 try:
     from core.ssh_nodes import (
@@ -34,6 +34,7 @@ try:
         _get_storage_dir,
         _resolve_node_proxy,
         get_primary_node_record,
+        list_all_nodes,
         load_nodes_store,
         run_node_command,
         sync_directory_to_node,
@@ -43,6 +44,7 @@ try:
         _DISCOVERY_CACHE,
         _DISCOVERY_CACHE_LOCK,
         _pick_node_public_ipv4,
+        build_managed_tunnel_pair_preview,
         discover_all_tunnels as _discover_all_tunnels_impl,
         discover_tunnels_fast as _discover_tunnels_fast_impl,
         discover_node_tunnels,
@@ -50,6 +52,9 @@ try:
         invalidate_tunnel_discovery_cache,
         pair_discovered_tunnels,
         parse_node_tunnels_output,
+        patch_discovery_cache_node,
+        patch_discovery_cache_remove_node,
+        patch_discovery_cache_remove_tunnel,
         recommend_tunnel_params,
     )
     from core.bpftun_support import (
@@ -69,6 +74,7 @@ except ImportError:
         _get_storage_dir,
         _resolve_node_proxy,
         get_primary_node_record,
+        list_all_nodes,
         load_nodes_store,
         run_node_command,
         sync_directory_to_node,
@@ -78,6 +84,7 @@ except ImportError:
         _DISCOVERY_CACHE,
         _DISCOVERY_CACHE_LOCK,
         _pick_node_public_ipv4,
+        build_managed_tunnel_pair_preview,
         discover_all_tunnels as _discover_all_tunnels_impl,
         discover_tunnels_fast as _discover_tunnels_fast_impl,
         discover_node_tunnels,
@@ -85,6 +92,9 @@ except ImportError:
         invalidate_tunnel_discovery_cache,
         pair_discovered_tunnels,
         parse_node_tunnels_output,
+        patch_discovery_cache_node,
+        patch_discovery_cache_remove_node,
+        patch_discovery_cache_remove_tunnel,
         recommend_tunnel_params,
     )
     from bpftun_support import (
@@ -249,13 +259,18 @@ def load_managed_tunnels(path_override: Optional[str] = None) -> List[Dict[str, 
     return []
 
 
-def save_managed_tunnels(tunnels: List[Dict[str, Any]], path_override: Optional[str] = None) -> bool:
+def save_managed_tunnels(
+    tunnels: List[Dict[str, Any]],
+    path_override: Optional[str] = None,
+    *,
+    affected_node_ids: Optional[Iterable[str]] = None,
+) -> bool:
     """Atomically persists managed tunnel pair metadata."""
     path = get_tunnels_file_path(path_override)
     with _TUNNELS_LOCK:
         ok = _atomic_write_json(path, {"schema_version": 1, "tunnels": tunnels})
     if ok and path_override is None:
-        invalidate_tunnel_discovery_cache()
+        invalidate_tunnel_discovery_cache(node_ids=affected_node_ids)
     return ok
 
 
@@ -271,6 +286,7 @@ def discover_all_tunnels(
     ssh_dir_override: Optional[str] = None,
     runner: Optional[Callable] = None,
     force_refresh: bool = False,
+    refresh_node_ids: Optional[Iterable[str]] = None,
 ) -> Dict[str, Any]:
     """Discovers and pairs tunnels across Primary and all remote nodes."""
     return _discover_all_tunnels_impl(
@@ -279,6 +295,7 @@ def discover_all_tunnels(
         ssh_dir_override=ssh_dir_override,
         runner=runner,
         force_refresh=force_refresh,
+        refresh_node_ids=refresh_node_ids,
     )
 
 
@@ -1533,7 +1550,7 @@ def deploy_tunnel_pair_sync(
     with _TUNNELS_LOCK:
         managed = [m for m in load_managed_tunnels(tunnels_path_override) if m.get("pair_id") != pair_id]
         managed.append(record)
-        save_managed_tunnels(managed, tunnels_path_override)
+        save_managed_tunnels(managed, tunnels_path_override, affected_node_ids=[iran_id, kharej_id])
 
     if PRIMARY_NODE_ID in (iran_id, kharej_id):
         _invalidate_local_network_cache()
@@ -1579,7 +1596,23 @@ def deploy_tunnel_pair_sync(
     elif diag.get("error"):
         _log("verify", f"Verification incomplete: {diag['error']}")
 
+    preview_status = "up"
+    if isinstance(diag, dict) and diag.get("ok") and diag.get("healthy") is False:
+        preview_status = "degraded"
+    tunnel_pair: Optional[Dict[str, Any]] = None
+    try:
+        nodes_map = {
+            n["id"]: n
+            for n in list_all_nodes(probe_primary=False, nodes_path_override=nodes_path_override, runner=runner)
+            if isinstance(n, dict) and n.get("id")
+        }
+        tunnel_pair = build_managed_tunnel_pair_preview(record, nodes_map, status=preview_status)
+    except Exception:
+        tunnel_pair = None
+
     extra: Dict[str, Any] = {"pair": record, "diagnostics": diag}
+    if tunnel_pair is not None:
+        extra["tunnel_pair"] = tunnel_pair
     if probe_note:
         extra["probe_note"] = probe_note
     return True, "", extra
@@ -1627,7 +1660,7 @@ def start_create_tunnel_job(raw_payload: Dict[str, Any]) -> Tuple[bool, str, Dic
         try:
             ok_dep, dep_err, dep_res = deploy_tunnel_pair_sync(clean, job_id=job_id)
             if ok_dep:
-                invalidate_tunnel_discovery_cache()
+                invalidate_tunnel_discovery_cache(node_ids=[clean["iran_node_id"], clean["kharej_node_id"]])
                 diag_res = dep_res.get("diagnostics") if isinstance(dep_res, dict) else None
                 final_log = (
                     "Tunnel pair deployed with verification warnings"
@@ -2224,9 +2257,10 @@ def _execute_rebuild_tunnel(
         return False, f"Failed to clean up existing tunnel before rebuild: {'; '.join(un_errs)}", {}
 
     if pair_id:
+        affected_nids = sorted({nid for nid, _ in targets if nid})
         with _TUNNELS_LOCK:
             managed = [m for m in load_managed_tunnels(tunnels_path_override) if m.get("pair_id") != pair_id]
-            save_managed_tunnels(managed, tunnels_path_override)
+            save_managed_tunnels(managed, tunnels_path_override, affected_node_ids=affected_nids)
 
     return deploy_tunnel_pair_sync(
         clean_cfg,
@@ -2490,12 +2524,17 @@ def _update_managed_tunnel_fields(
     with _TUNNELS_LOCK:
         managed = load_managed_tunnels(tunnels_path_override)
         changed = False
+        affected_nids: Set[str] = set()
         for m in managed:
             if m.get("pair_id") == pair_id:
                 m.update(updates)
+                if m.get("iran_node_id"):
+                    affected_nids.add(str(m["iran_node_id"]))
+                if m.get("kharej_node_id"):
+                    affected_nids.add(str(m["kharej_node_id"]))
                 changed = True
         if changed:
-            save_managed_tunnels(managed, tunnels_path_override)
+            save_managed_tunnels(managed, tunnels_path_override, affected_node_ids=(sorted(affected_nids) or None))
 
 
 def _collect_node_esp_endpoints(
@@ -2925,12 +2964,20 @@ def execute_tunnel_action(
             c_port = next((d["charon_port"] for d in diags if d.get("charon_port")), 4501)
             port_note = f"Endpoint IKEv2 port differs from active charon port ({c_port}); optimize the paired tunnel on both servers with '--ike-port {c_port}'."
 
-    if cli_action == "uninstall" and pair_id:
+    if cli_action == "uninstall":
         any_ok = any(isinstance(r, dict) and r.get("ok") for r in results.values())
         if not errors or any_ok:
-            with _TUNNELS_LOCK:
-                managed = [m for m in load_managed_tunnels(tunnels_path_override) if m.get("pair_id") != pair_id]
-                save_managed_tunnels(managed, tunnels_path_override)
+            affected_nids = sorted({nid for nid, _ in targets if nid})
+            if pair_id:
+                with _TUNNELS_LOCK:
+                    managed = [m for m in load_managed_tunnels(tunnels_path_override) if m.get("pair_id") != pair_id]
+                    save_managed_tunnels(managed, tunnels_path_override, affected_node_ids=affected_nids)
+            if tunnels_path_override is None:
+                patch_discovery_cache_remove_tunnel(
+                    pair_id=pair_id,
+                    targets=[(nid, proto, tid) for nid, tid in targets],
+                    protocol=proto,
+                )
 
     if any(nid == PRIMARY_NODE_ID for nid, _ in targets):
         _invalidate_local_network_cache()
@@ -2976,7 +3023,14 @@ def start_tunnel_action_job(
                 runner=runner,
             )
             if ok_act:
-                invalidate_tunnel_discovery_cache()
+                affected_nids = sorted({nid for nid, _ in spec["targets"] if nid})
+                invalidate_tunnel_discovery_cache(node_ids=affected_nids or None)
+                if spec["cli_action"] == "uninstall" and tunnels_path_override is None:
+                    patch_discovery_cache_remove_tunnel(
+                        pair_id=spec["pair_id"],
+                        targets=[(nid, spec["protocol"], tid) for nid, tid in spec["targets"]],
+                        protocol=spec["protocol"],
+                    )
                 _update_job(job_id, status="succeeded", step="done", result=act_res, log=f"Action '{spec['action']}' completed")
             else:
                 _update_job(job_id, status="failed", step="failed", error=err_act, result=act_res, log=f"ERROR: {err_act}")

@@ -9,9 +9,59 @@ let isCanvasLoading = false;
 let selectedItem = null; // { kind: "tunnel" | "node" | "unreg", id: string }
 let hoveredItem = null;
 let lastState = { nodes: [], tunnels: [], nodeErrors: {}, protoMeta: {} };
+let lastLayout = null;
 let actionHandlers = {};
 let resizeObserver = null;
 let redrawRaf = 0;
+let wireAnimRaf = 0;
+let wireAnimEndTs = 0;
+let recentEnteringTunnelKeys = new Set();
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** Cancels any active 60fps wire tracking animation loop. */
+export function cancelWireAnimation() {
+    if (wireAnimRaf) {
+        cancelAnimationFrame(wireAnimRaf);
+        wireAnimRaf = 0;
+    }
+    wireAnimEndTs = 0;
+}
+
+/** Continuously redraws SVG Bezier wires at 60fps during layout enter/exit transitions. */
+export function animateWiresForDuration(durationMs = 260) {
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    wireAnimEndTs = Math.max(wireAnimEndTs, now + Math.max(60, Number(durationMs) || 260));
+    if (wireAnimRaf) return;
+    const step = ts => {
+        drawCanvasWires();
+        const curr = typeof ts === "number" ? ts : (typeof performance !== "undefined" ? performance.now() : Date.now());
+        if (curr < wireAnimEndTs) {
+            wireAnimRaf = requestAnimationFrame(step);
+        } else {
+            wireAnimRaf = 0;
+            drawCanvasWires();
+        }
+    };
+    wireAnimRaf = requestAnimationFrame(step);
+}
+
+/** Triggers a non-layout-shifting completion or warning halo pulse on a canvas card. */
+export function flashCanvasEntity(kind, id, tone = "ok") {
+    if (!kind || !id) return;
+    const stage = document.getElementById("n8nFlowStage");
+    if (!stage) return;
+    const escKind = CSS.escape(String(kind));
+    const escId = CSS.escape(String(id));
+    const flashCls = tone === "warn" ? "xfwd-flash-warn" : "xfwd-flash-ok";
+    stage.querySelectorAll(`.n8n-node[data-entity-kind="${escKind}"][data-entity-id="${escId}"]`).forEach(el => {
+        el.classList.remove("xfwd-flash-ok", "xfwd-flash-warn");
+        void el.offsetWidth;
+        el.classList.add(flashCls);
+        const clearFlash = () => el.classList.remove("xfwd-flash-ok", "xfwd-flash-warn");
+        el.addEventListener("animationend", clearFlash, { once: true });
+        setTimeout(clearFlash, 750);
+    });
+}
 
 const PROTO_ICONS = {
     ipip_fou: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
@@ -141,15 +191,15 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
         const dirMode = String(tun?.direction || ir?.direction || kh?.direction || "direct").toLowerCase();
         const sni = String(tun?.sni || ir?.sni || kh?.sni || "dl.google.com").trim();
         const carrierChips = {
-            "esp-slim": "ESP-Slim · 28B",
-            "quic-udp": `QUIC-UDP :${port || 8443} · 33B`,
-            "fake-tcp": `FakeTCP :${port || 4433} · 45B`,
+            "esp-slim": "esp-slim · 28B",
+            "quic-udp": `quic-udp :${port || 8443} · 33B`,
+            "fake-tcp": `fake-tcp :${port || 4433} · 45B`,
         };
-        chips.push({ text: carrierChips[carrier] || "ESP-Slim · 28B", tone: "accent" });
+        chips.push({ text: carrierChips[carrier] || carrier, tone: "accent" });
         chips.push({ text: dirMode === "reverse" ? "⇄ Reverse" : "→ Direct", tone: dirMode === "reverse" ? "accent" : "neutral" });
         if (hasSpoof) chips.push({ text: isHalfSpoof ? `Half-Spoof ${khSpoof}` : "Spoof", tone: "accent" });
         specs.push(
-            { key: "carrier", label: t("tunnels.wiz_bpf_carrier", {}, "eBPF Wire Carrier"), value: carrier.toUpperCase(), mono: true },
+            { key: "carrier", label: t("tunnels.wiz_bpf_carrier", {}, "BPF-TUN Carrier"), value: carrier, mono: true },
             { key: "direction", label: t("tunnels.wiz_direction", {}, "Connection Direction"), value: dirMode === "reverse" ? "Reverse (Kharej → Iran)" : "Direct (Iran → Kharej)", mono: false },
             { key: "port", label: t("tunnels.wiz_port", {}, "Transport Port"), value: carrier === "esp-slim" ? "Raw IP Proto 50" : `${carrier === "fake-tcp" ? "TCP" : "UDP"} ${port || (carrier === "fake-tcp" ? 4433 : 8443)}`, mono: true },
         );
@@ -715,10 +765,15 @@ function renderTunnelCanvasNode(item, enteringTunnelKeys = null) {
     const meta = lastState.protoMeta[tun.protocol] || { nameKey: tun.protocol };
     const dirMode = String(tun?.direction || tun?.iran?.direction || tun?.kharej?.direction || "direct").toLowerCase();
     let protoTitle = t(meta.nameKey, {}, tun.protocol).replace(/\s*\(.*?\)\s*/g, "").trim() || tun.protocol;
-    let labelText = tun.label || protoTitle;
+    let labelText = (tun.label || protoTitle).replace(/\s*\(eBPF[^)]*\)|\beBPF\b/gi, "").replace(/\s{2,}/g, " ").trim() || protoTitle;
     if (tun.protocol === "esp_direct" && dirMode === "reverse") {
         protoTitle = protoTitle.replace(/ESP-Direct/i, "ESP-Reverse");
         labelText = labelText.replace(/ESP-Direct/i, "ESP-Reverse");
+    } else if (tun.protocol === "bpf_tun") {
+        const bpfCarrier = String(tun?.carrier || tun?.iran?.carrier || tun?.kharej?.carrier || "esp-slim").toLowerCase();
+        if (!labelText.toLowerCase().includes(bpfCarrier)) {
+            labelText = `${labelText} · ${bpfCarrier}`;
+        }
     }
     const isSel = selectedItem?.kind === "tunnel" && selectedItem.id === key;
     const isEntering = Boolean(enteringTunnelKeys && enteringTunnelKeys.has(key));
@@ -765,19 +820,47 @@ function renderTunnelCanvasNode(item, enteringTunnelKeys = null) {
     </div>`;
 }
 
+function applyInspectorEnterAnimation(bar, keyChanged) {
+    if (!bar || !keyChanged) return;
+    const targets = [bar.querySelector(".n8n-insp-info"), bar.querySelector(".n8n-insp-actions")].filter(Boolean);
+    const els = targets.length > 0 ? targets : (bar.firstElementChild ? [bar.firstElementChild] : []);
+    els.forEach(el => {
+        el.classList.remove("n8n-insp-enter");
+        void el.offsetWidth;
+        el.classList.add("n8n-insp-enter");
+        el.addEventListener("animationend", () => el.classList.remove("n8n-insp-enter"), { once: true });
+    });
+}
+
 function renderInspector(layout) {
     const bar = document.getElementById("n8nInspectorBar");
     if (!bar) return;
 
+    const langKey = document.documentElement?.getAttribute("lang") || document.documentElement?.dir || "en";
+
     if (!selectedItem) {
+        const inspKey = "empty";
+        const inspSig = `${langKey}|empty`;
+        if (bar.dataset.inspKey === inspKey && bar.dataset.inspSig === inspSig) return;
+        const keyChanged = Boolean(bar.dataset.inspKey && bar.dataset.inspKey !== inspKey);
+        bar.dataset.inspKey = inspKey;
+        bar.dataset.inspSig = inspSig;
         bar.innerHTML = `<div class="n8n-inspector-empty">${escapeHtml(t("tunnels.inspector_idle", {}, "Select any server or tunnel node on the canvas to inspect metrics and run actions."))}</div>`;
+        applyInspectorEnterAnimation(bar, keyChanged);
         return;
     }
 
     if (selectedItem.kind === "tunnel") {
         const entry = layout.tunnelItems.find(p => p.key === selectedItem.id);
         if (!entry) {
+            const inspKey = "empty";
+            const inspSig = `${langKey}|empty`;
+            if (bar.dataset.inspKey === inspKey && bar.dataset.inspSig === inspSig) return;
+            const keyChanged = Boolean(bar.dataset.inspKey && bar.dataset.inspKey !== inspKey);
+            bar.dataset.inspKey = inspKey;
+            bar.dataset.inspSig = inspSig;
             bar.innerHTML = `<div class="n8n-inspector-empty">${escapeHtml(t("tunnels.inspector_idle", {}, "Select any server or tunnel node on the canvas to inspect metrics and run actions."))}</div>`;
+            applyInspectorEnterAnimation(bar, keyChanged);
             return;
         }
         const { tun, idx, isRegistered } = entry;
@@ -801,12 +884,30 @@ function renderInspector(layout) {
         const inspChipsHtml = specModel.chips
             .map(ch => `<span class="n8n-insp-pill${ch.tone === "accent" ? " is-accent" : ""}">${escapeHtml(ch.text)}</span>`)
             .join("");
+        const bpfCarrier = tun.protocol === "bpf_tun"
+            ? String(tun?.carrier || ir?.carrier || kh?.carrier || "esp-slim").toLowerCase()
+            : "";
+        const protoTagText = tun.protocol === "bpf_tun"
+            ? `BPF-TUN / ${bpfCarrier}`
+            : (lastState.protoMeta[tun.protocol]?.id?.toUpperCase() || tun.protocol);
+        const inspTitle = String(tun.label || tun.protocol).replace(/\s*\(eBPF[^)]*\)|\beBPF\b/gi, "").replace(/\s{2,}/g, " ").trim() || tun.protocol;
+
+        const inspKey = `tunnel:${entry.key}`;
+        const inspSig = [
+            langKey, idx, protoTagText, inspTitle, statusCls, isRegistered ? "1" : "0",
+            tun.source, irLabel, irEndpointMeta, khLabel, khEndpointMeta,
+            missingHost, missingRole, specModel.chips.map(c => `${c.tone}:${c.text}`).join(","),
+        ].join("|");
+        if (bar.dataset.inspKey === inspKey && bar.dataset.inspSig === inspSig) return;
+        const keyChanged = Boolean(bar.dataset.inspKey && bar.dataset.inspKey !== inspKey);
+        bar.dataset.inspKey = inspKey;
+        bar.dataset.inspSig = inspSig;
 
         bar.innerHTML = `
         <div class="n8n-insp-info">
             <div class="n8n-insp-head">
-                <span class="tunnel-proto-tag">${escapeHtml(lastState.protoMeta[tun.protocol]?.id?.toUpperCase() || tun.protocol)}</span>
-                <strong class="n8n-insp-title">${escapeHtml(tun.label || tun.protocol)}</strong>
+                <span class="tunnel-proto-tag">${escapeHtml(protoTagText)}</span>
+                <strong class="n8n-insp-title">${escapeHtml(inspTitle)}</strong>
                 <span class="tunnel-state-pill ${statusCls}">${escapeHtml(isRegistered ? st.toUpperCase() : t("tunnels.unreg_badge", {}, "Unregistered"))}</span>
                 <span class="tunnel-source-tag ${tun.source === "discovered" ? "src-discovered" : "src-managed"}">${escapeHtml(tun.source === "discovered" ? t("tunnels.src_discovered", {}, "Discovered") : t("tunnels.src_panel", {}, "Panel"))}</span>
             </div>
@@ -827,6 +928,7 @@ function renderInspector(layout) {
             <button type="button" class="btn btn-ghost-subtle btn-xs" data-act="rebuild-tunnel" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_rebuild", {}, "Rebuild"))}</span></button>
             <button type="button" class="btn btn-danger-soft btn-xs" data-act="tunnel-op" data-op="delete" data-idx="${idx}"><span>${escapeHtml(t("tunnels.btn_delete", {}, "Delete"))}</span></button>
         </div>`;
+        applyInspectorEnterAnimation(bar, keyChanged);
         return;
     }
 
@@ -848,6 +950,19 @@ function renderInspector(layout) {
                 ? `<span class="n8n-insp-pill is-ok font-mono ltr-mono">SSH OK &middot; ${Math.round(Number(sshRes.latency_ms) || 0)} ms &middot; ${escapeHtml(sshPathLabel)}</span>`
                 : `<span class="n8n-insp-pill is-err font-mono ltr-mono">SSH Down</span>`)
             : "";
+
+        const inspKey = `node:${node.id}`;
+        const inspSig = [
+            langKey, node.status, node.label, node.username, node.host, node.port, node.is_primary ? "1" : "0",
+            prof.cpu_cores, ramText, prof.wan_mtu, prof.os_pretty, defaultConnectRole,
+            caps.ipip_fou?.supported ? "1" : "0", caps.gre_fou?.supported ? "1" : "0",
+            caps.esp_direct?.supported ? "1" : "0", caps.bpf_tun?.supported ? "1" : "0",
+            errMsg, sshRes ? `${sshRes.ok}:${Math.round(Number(sshRes.latency_ms) || 0)}:${sshRes.via_proxy ? 1 : 0}` : "",
+        ].join("|");
+        if (bar.dataset.inspKey === inspKey && bar.dataset.inspSig === inspSig) return;
+        const keyChanged = Boolean(bar.dataset.inspKey && bar.dataset.inspKey !== inspKey);
+        bar.dataset.inspKey = inspKey;
+        bar.dataset.inspSig = inspSig;
 
         bar.innerHTML = `
         <div class="n8n-insp-info">
@@ -878,12 +993,20 @@ function renderInspector(layout) {
             ${!node.is_primary ? `<button type="button" class="btn btn-ghost-subtle btn-xs" data-act="edit-node" data-node-id="${escapeHtml(node.id)}"><span>${escapeHtml(t("nodes.edit", {}, "Edit"))}</span></button>` : ""}
             ${!node.is_primary ? `<button type="button" class="btn btn-danger-soft btn-xs" data-act="delete-node" data-node-id="${escapeHtml(node.id)}"><span>${escapeHtml(t("nodes.remove", {}, "Remove"))}</span></button>` : ""}
         </div>`;
+        applyInspectorEnterAnimation(bar, keyChanged);
         return;
     }
 
     if (selectedItem.kind === "unreg") {
         const unreg = layout.unregAll.find(u => u.id === selectedItem.id);
         if (!unreg) return;
+        const inspKey = `unreg:${unreg.id}`;
+        const inspSig = `${langKey}|${unreg.host || ""}|${unreg.tunIp || ""}|${unreg.roleHint || ""}`;
+        if (bar.dataset.inspKey === inspKey && bar.dataset.inspSig === inspSig) return;
+        const keyChanged = Boolean(bar.dataset.inspKey && bar.dataset.inspKey !== inspKey);
+        bar.dataset.inspKey = inspKey;
+        bar.dataset.inspSig = inspSig;
+
         bar.innerHTML = `
         <div class="n8n-insp-info">
             <div class="n8n-insp-head">
@@ -897,7 +1020,62 @@ function renderInspector(layout) {
         <div class="n8n-insp-actions">
             <button type="button" class="btn btn-primary btn-xs" data-act="enroll-unreg" data-host="${escapeHtml(unreg.host || "")}" data-role="${escapeHtml(unreg.roleHint || "kharej")}">${PLUS_ICON_SM}<span>${escapeHtml(t("tunnels.enroll_ssh", {}, "Register Server (SSH)"))}</span></button>
         </div>`;
+        applyInspectorEnterAnimation(bar, keyChanged);
     }
+}
+
+function isEdgeHighlighted(edge, activeTunKey) {
+    if (!edge) return false;
+    return activeTunKey === edge.tunKey
+        || (hoveredItem?.kind === "tunnel" && hoveredItem.id === edge.tunKey)
+        || (selectedItem?.kind === "node" && (edge.srcDomId === `node:${selectedItem.id}` || edge.dstDomId === `node:${selectedItem.id}`))
+        || (selectedItem?.kind === "unreg" && (edge.srcDomId === selectedItem.id || edge.dstDomId === selectedItem.id))
+        || (hoveredItem?.kind === "node" && (edge.srcDomId === `node:${hoveredItem.id}` || edge.dstDomId === `node:${hoveredItem.id}`))
+        || (hoveredItem?.kind === "unreg" && (edge.srcDomId === hoveredItem.id || edge.dstDomId === hoveredItem.id));
+}
+
+function getActiveHighlightTunnelKey() {
+    return selectedItem?.kind === "tunnel"
+        ? selectedItem.id
+        : (hoveredItem?.kind === "tunnel" ? hoveredItem.id : null);
+}
+
+/** Toggles `.is-active` classes on existing SVG wires in-place so hover/selection never resets animations. */
+export function updateWireHighlights() {
+    const svg = document.getElementById("n8nWiresSvg");
+    if (!svg || isCanvasLoading) return;
+    const activeTunKey = getActiveHighlightTunnelKey();
+    svg.querySelectorAll("g[data-wire-group]").forEach(grp => {
+        const tunKey = grp.getAttribute("data-wire-tun") || "";
+        const srcDom = grp.getAttribute("data-wire-src") || "";
+        const dstDom = grp.getAttribute("data-wire-dst") || "";
+        const active = isEdgeHighlighted({ tunKey, srcDomId: srcDom, dstDomId: dstDom }, activeTunKey);
+        const basePath = grp.querySelector(".n8n-wire");
+        const flowPath = grp.querySelector(".n8n-wire-flow");
+        if (basePath) basePath.classList.toggle("is-active", active);
+        if (flowPath) flowPath.classList.toggle("is-active", active);
+    });
+}
+
+/** Applies a selection change in-place without rebuilding canvas columns or SVG elements. */
+function applySelectionChange(nextItem) {
+    if (!nextItem || !nextItem.kind || !nextItem.id) return;
+    if (selectedItem?.kind === nextItem.kind && selectedItem?.id === nextItem.id) return;
+    selectedItem = { kind: nextItem.kind, id: nextItem.id };
+
+    const stage = document.getElementById("n8nFlowStage");
+    if (stage) {
+        stage.querySelectorAll(".n8n-node.is-selected").forEach(el => el.classList.remove("is-selected"));
+        const target = stage.querySelector(
+            `.n8n-node[data-entity-kind="${CSS.escape(nextItem.kind)}"][data-entity-id="${CSS.escape(nextItem.id)}"]`
+        );
+        if (target) target.classList.add("is-selected");
+    }
+
+    const layout = lastLayout || buildCanvasTopology(lastState.nodes, lastState.tunnels);
+    lastLayout = layout;
+    renderInspector(layout);
+    updateWireHighlights();
 }
 
 export function drawCanvasWires() {
@@ -912,7 +1090,7 @@ export function drawCanvasWires() {
     svg.setAttribute("width", String(stageRect.width));
     svg.setAttribute("height", String(stageRect.height));
 
-    const connectBezier = (fromEl, toEl, cls, wireAttr = "", showFlow = false) => {
+    const computeBezierD = (fromEl, toEl) => {
         if (!fromEl || !toEl) return "";
         const r1 = fromEl.getBoundingClientRect();
         const r2 = toEl.getBoundingClientRect();
@@ -922,57 +1100,134 @@ export function drawCanvasWires() {
         const y2 = r2.top + r2.height / 2 - stageRect.top;
         const dx = Math.max(40, Math.abs(x2 - x1) * 0.48);
         const dir = x2 >= x1 ? 1 : -1;
-        const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx * dir).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx * dir).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
-        return `${wireAttr ? `<path class="n8n-wire-hit" ${wireAttr} d="${d}"/>` : ""}<path class="n8n-wire ${cls}" d="${d}"/>${showFlow ? `<path class="n8n-wire-flow ${cls.includes("is-active") ? "is-active" : ""}" d="${d}"/>` : ""}`;
+        return `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx * dir).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx * dir).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
     };
 
     if (isCanvasLoading) {
-        const skelPaths = [
-            connectBezier(stage.querySelector('[data-port-out="skel:src"]'), stage.querySelector('[data-port-in="skel:tun1"]'), "is-skeleton"),
-            connectBezier(stage.querySelector('[data-port-out="skel:tun1"]'), stage.querySelector('[data-port-in="skel:dst1"]'), "is-skeleton"),
-            connectBezier(stage.querySelector('[data-port-out="skel:src"]'), stage.querySelector('[data-port-in="skel:tun2"]'), "is-skeleton"),
-            connectBezier(stage.querySelector('[data-port-out="skel:tun2"]'), stage.querySelector('[data-port-in="skel:dst2"]'), "is-skeleton"),
+        svg.dataset.mode = "skeleton";
+        const skelConns = [
+            [stage.querySelector('[data-port-out="skel:src"]'), stage.querySelector('[data-port-in="skel:tun1"]')],
+            [stage.querySelector('[data-port-out="skel:tun1"]'), stage.querySelector('[data-port-in="skel:dst1"]')],
+            [stage.querySelector('[data-port-out="skel:src"]'), stage.querySelector('[data-port-in="skel:tun2"]')],
+            [stage.querySelector('[data-port-out="skel:tun2"]'), stage.querySelector('[data-port-in="skel:dst2"]')],
         ];
-        svg.innerHTML = skelPaths.join("");
+        svg.innerHTML = skelConns.map(([a, b]) => {
+            const d = computeBezierD(a, b);
+            return d ? `<path class="n8n-wire is-skeleton" d="${d}"/>` : "";
+        }).join("");
         return;
     }
 
-    const layout = buildCanvasTopology(lastState.nodes, lastState.tunnels);
-    const activeTunKey = selectedItem?.kind === "tunnel"
-        ? selectedItem.id
-        : (hoveredItem?.kind === "tunnel" ? hoveredItem.id : null);
+    if (svg.dataset.mode === "skeleton") {
+        svg.innerHTML = "";
+    }
+    svg.dataset.mode = "live";
 
-    const basePaths = [];
-    const activePaths = [];
+    const layout = lastLayout || buildCanvasTopology(lastState.nodes, lastState.tunnels);
+    lastLayout = layout;
+    const activeTunKey = getActiveHighlightTunnelKey();
+
+    const existingGroups = new Map();
+    svg.querySelectorAll("g[data-wire-group]").forEach(grp => {
+        const gKey = grp.getAttribute("data-wire-group");
+        if (gKey) existingGroups.set(gKey, grp);
+    });
+
+    const hadExistingWires = existingGroups.size > 0;
+    const seenKeys = new Set();
+    const syncWireSegment = (wireKey, fromEl, toEl, edge, stCls, isHighlighted, showFlow) => {
+        const d = computeBezierD(fromEl, toEl);
+        if (!d) return;
+        seenKeys.add(wireKey);
+
+        let grp = existingGroups.get(wireKey);
+        if (!grp) {
+            grp = document.createElementNS(SVG_NS, "g");
+            grp.setAttribute("data-wire-group", wireKey);
+
+            const hit = document.createElementNS(SVG_NS, "path");
+            hit.setAttribute("class", "n8n-wire-hit");
+            hit.setAttribute("data-wire-role", "hit");
+
+            const base = document.createElementNS(SVG_NS, "path");
+            base.setAttribute("data-wire-role", "base");
+
+            grp.appendChild(hit);
+            grp.appendChild(base);
+            svg.appendChild(grp);
+
+            if (hadExistingWires || recentEnteringTunnelKeys.has(edge.tunKey)) {
+                grp.classList.add("is-wire-entering");
+                const clearWireEnter = () => grp.classList.remove("is-wire-entering");
+                grp.addEventListener("animationend", clearWireEnter, { once: true });
+                setTimeout(clearWireEnter, 320);
+            }
+        }
+
+        grp.setAttribute("data-wire-tun", edge.tunKey);
+        grp.setAttribute("data-wire-src", edge.srcDomId);
+        grp.setAttribute("data-wire-dst", edge.dstDomId);
+
+        const hit = grp.querySelector('[data-wire-role="hit"]');
+        const base = grp.querySelector('[data-wire-role="base"]');
+        let flow = grp.querySelector('[data-wire-role="flow"]');
+
+        [hit, base].forEach(p => {
+            if (!p) return;
+            p.setAttribute("d", d);
+            p.setAttribute("data-wire-tun", edge.tunKey);
+            p.setAttribute("data-wire-src", edge.srcDomId);
+            p.setAttribute("data-wire-dst", edge.dstDomId);
+        });
+        if (base) {
+            base.setAttribute("class", `n8n-wire ${stCls}${isHighlighted ? " is-active" : ""}`);
+        }
+
+        if (showFlow) {
+            if (!flow) {
+                flow = document.createElementNS(SVG_NS, "path");
+                flow.setAttribute("data-wire-role", "flow");
+                grp.appendChild(flow);
+            }
+            flow.setAttribute("d", d);
+            flow.setAttribute("data-wire-tun", edge.tunKey);
+            flow.setAttribute("data-wire-src", edge.srcDomId);
+            flow.setAttribute("data-wire-dst", edge.dstDomId);
+            flow.setAttribute("class", `n8n-wire-flow${isHighlighted ? " is-active" : ""}`);
+        } else if (flow) {
+            flow.remove();
+        }
+    };
+
     layout.edges.forEach(edge => {
-        const isHighlighted = activeTunKey === edge.tunKey
-            || (selectedItem?.kind === "node" && (edge.srcDomId === `node:${selectedItem.id}` || edge.dstDomId === `node:${selectedItem.id}`))
-            || (selectedItem?.kind === "unreg" && (edge.srcDomId === selectedItem.id || edge.dstDomId === selectedItem.id));
-
+        const isHighlighted = isEdgeHighlighted(edge, activeTunKey);
         const stCls = !edge.isRegistered
             ? "is-unregistered"
             : (edge.status === "up" ? "is-up" : (edge.status === "degraded" ? "is-warn" : "is-down"));
-        const wireCls = `${stCls} ${isHighlighted ? "is-active" : ""}`.trim();
         const showFlow = edge.isRegistered && edge.status === "up";
-        const wireAttr = `data-wire-tun="${escapeHtml(edge.tunKey)}"`;
-        const targetArr = isHighlighted ? activePaths : basePaths;
 
-        targetArr.push(connectBezier(
+        syncWireSegment(
+            `in:${edge.tunKey}:${edge.srcDomId}`,
             stage.querySelector(`[data-port-out="${CSS.escape(edge.srcDomId)}"]`),
             stage.querySelector(`[data-port-in="${CSS.escape(edge.tunDomId)}"]`),
-            wireCls, wireAttr, showFlow
-        ));
-        targetArr.push(connectBezier(
+            edge, stCls, isHighlighted, showFlow
+        );
+        syncWireSegment(
+            `out:${edge.tunKey}:${edge.dstDomId}`,
             stage.querySelector(`[data-port-out="${CSS.escape(edge.tunDomId)}"]`),
             stage.querySelector(`[data-port-in="${CSS.escape(edge.dstDomId)}"]`),
-            wireCls, wireAttr, showFlow
-        ));
+            edge, stCls, isHighlighted, showFlow
+        );
     });
 
-    svg.innerHTML = basePaths.join("") + activePaths.join("");
+    existingGroups.forEach((grp, gKey) => {
+        if (!seenKeys.has(gKey)) grp.remove();
+    });
+    recentEnteringTunnelKeys.clear();
 }
 
 export function renderTunnelsCanvasSkeleton() {
+    cancelWireAnimation();
     isCanvasLoading = true;
     const colSources = document.getElementById("n8nColSources");
     const colTunnels = document.getElementById("n8nColTunnels");
@@ -997,6 +1252,8 @@ export function renderTunnelsCanvasSkeleton() {
     colExits.innerHTML = skelCard("skel:dst1", null) + skelCard("skel:dst2", null);
 
     if (bar) {
+        delete bar.dataset.inspKey;
+        delete bar.dataset.inspSig;
         bar.innerHTML = `
         <div class="n8n-insp-info is-skel">
             <div class="n8n-insp-head">
@@ -1018,6 +1275,7 @@ export function renderTunnelsCanvasSkeleton() {
 }
 
 export function renderTunnelsCanvasError(msg) {
+    cancelWireAnimation();
     isCanvasLoading = false;
     const svg = document.getElementById("n8nWiresSvg");
     const colSources = document.getElementById("n8nColSources");
@@ -1031,6 +1289,8 @@ export function renderTunnelsCanvasError(msg) {
         colTunnels.innerHTML = `<div class="n8n-canvas-err-box">${escapeHtml(msg || "Failed to load topology")}</div>`;
     }
     if (bar) {
+        delete bar.dataset.inspKey;
+        delete bar.dataset.inspSig;
         bar.innerHTML = `
         <div class="n8n-inspector-empty">${escapeHtml(msg || "Failed to load topology")}</div>
         <div class="n8n-insp-actions">
@@ -1045,6 +1305,116 @@ export function scheduleRedrawCanvasWires() {
         redrawRaf = 0;
         drawCanvasWires();
     });
+}
+
+/** Incrementally reconciles a canvas column by `data-recon-key`, preserving untouched DOM nodes and transient states. */
+function reconcileColumn(colEl, descriptors) {
+    if (!colEl) return;
+    const existingByKey = new Map();
+    Array.from(colEl.children).forEach(child => {
+        const rk = child.getAttribute("data-recon-key");
+        if (rk) {
+            existingByKey.set(rk, child);
+        } else {
+            child.remove();
+        }
+    });
+
+    const keepKeys = new Set(descriptors.map(d => d.key));
+    existingByKey.forEach((el, rk) => {
+        if (!keepKeys.has(rk)) el.remove();
+    });
+
+    const transientClasses = ["is-busy", "is-pending-delete", "is-deleting"];
+    descriptors.forEach((desc, index) => {
+        let nodeEl = existingByKey.get(desc.key);
+        if (nodeEl) {
+            if (nodeEl.getAttribute("data-render-sig") !== desc.sig) {
+                const tpl = document.createElement("template");
+                tpl.innerHTML = desc.html.trim();
+                const fresh = tpl.content.firstElementChild;
+                if (fresh) {
+                    const activeTransient = transientClasses.filter(c => nodeEl.classList.contains(c));
+                    const nextClass = fresh.getAttribute("class") || "";
+                    nodeEl.setAttribute("class", nextClass.replace(/\bxfwd-enter-pop\b/g, "").trim());
+                    activeTransient.forEach(c => nodeEl.classList.add(c));
+                    for (const attr of Array.from(fresh.attributes)) {
+                        if (attr.name !== "class") {
+                            nodeEl.setAttribute(attr.name, attr.value);
+                        }
+                    }
+                    nodeEl.innerHTML = fresh.innerHTML;
+                    nodeEl.setAttribute("data-recon-key", desc.key);
+                    nodeEl.setAttribute("data-render-sig", desc.sig);
+                }
+            }
+            if (typeof desc.isSelected === "boolean" && nodeEl.classList.contains("n8n-node")) {
+                nodeEl.classList.toggle("is-selected", desc.isSelected);
+            }
+        } else {
+            const tpl = document.createElement("template");
+            tpl.innerHTML = desc.html.trim();
+            nodeEl = tpl.content.firstElementChild;
+            if (!nodeEl) return;
+            nodeEl.setAttribute("data-recon-key", desc.key);
+            nodeEl.setAttribute("data-render-sig", desc.sig);
+            if (nodeEl.classList.contains("xfwd-enter-pop")) {
+                nodeEl.addEventListener("animationend", () => nodeEl.classList.remove("xfwd-enter-pop"), { once: true });
+            }
+        }
+
+        const refChild = colEl.children[index] || null;
+        if (refChild !== nodeEl) {
+            colEl.insertBefore(nodeEl, refChild);
+        }
+    });
+}
+
+function buildEntryDescriptor(entry, columnKind, layout, enteringNodeIds, langKey = "en") {
+    if (entry.kind === "node") {
+        const n = entry.data;
+        const prof = n.profile || {};
+        const sshTest = n._last_ssh_test;
+        const isSel = selectedItem?.kind === "node" && selectedItem.id === n.id;
+        const sig = [
+            langKey, columnKind, n.label, n.host, n.port, n.username, n.status, n.is_primary,
+            n.key_enrolled, prof.cpu_cores, prof.ram_mb, prof.wan_mtu,
+            sshTest ? `${sshTest.ok}:${Math.round(Number(sshTest.latency_ms) || 0)}:${sshTest.via_proxy ? 1 : 0}` : "",
+        ].join("|");
+        return {
+            key: `node:${columnKind}:${n.id}`,
+            sig,
+            isSelected: isSel,
+            html: renderServerCanvasNode(n, columnKind, layout, enteringNodeIds),
+        };
+    }
+    const u = entry.data;
+    const isSel = selectedItem?.kind === "unreg" && selectedItem.id === u.id;
+    return {
+        key: `unreg:${columnKind}:${u.id}`,
+        sig: `${langKey}|${columnKind}|${u.host}|${u.tunIp}`,
+        isSelected: isSel,
+        html: renderUnregisteredPeerNode(u, columnKind),
+    };
+}
+
+function buildTunnelDescriptor(item, enteringTunnelKeys, langKey = "en") {
+    const { tun, isRegistered, key, idx } = item;
+    const isSel = selectedItem?.kind === "tunnel" && selectedItem.id === key;
+    const ir = tun.iran;
+    const kh = tun.kharej;
+    const sig = [
+        langKey, idx, tun.label, tun.protocol, tun.status, isRegistered ? "1" : "0",
+        tun.mtu, tun.port, tun.subnet_prefix, tun.carrier, tun.direction, tun.encap,
+        tun.spoof_ip || ir?.spoof_ip || kh?.spoof_ip, tun.remote_port, tun.local_port, tun.transport,
+        ir?.ifname, kh?.ifname, ir?.id, kh?.id, tun.source,
+    ].join("|");
+    return {
+        key: `tun:${key}`,
+        sig,
+        isSelected: isSel,
+        html: renderTunnelCanvasNode(item, enteringTunnelKeys),
+    };
 }
 
 export function renderTunnelsCanvas(nodes, tunnels, nodeErrors, protoMeta, animOpts = {}) {
@@ -1067,37 +1437,56 @@ export function renderTunnelsCanvas(nodes, tunnels, nodeErrors, protoMeta, animO
     if (!colSources || !colTunnels || !colExits) return;
 
     const layout = buildCanvasTopology(lastState.nodes, lastState.tunnels);
+    lastLayout = layout;
     ensureValidSelection(layout);
 
-    const sourcesHtml = layout.sourceColumns
-        .map(entry => entry.kind === "node"
-            ? renderServerCanvasNode(entry.data, "source", layout, enteringNodeIds)
-            : renderUnregisteredPeerNode(entry.data, "source"))
-        .join("");
-    colSources.innerHTML = sourcesHtml
-        || `<button type="button" class="n8n-ghost-node" data-ghost-action="add-node">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("nodes.add_btn", {}, "Add Server Node")))}</span></button>`;
+    if (wasSkeleton) {
+        colSources.innerHTML = "";
+        colTunnels.innerHTML = "";
+        colExits.innerHTML = "";
+    }
 
-    colTunnels.innerHTML = layout.tunnelItems.length > 0
-        ? layout.tunnelItems.map(item => renderTunnelCanvasNode(item, enteringTunnelKeys)).join("")
-        : `<button type="button" class="n8n-ghost-node" data-ghost-action="create-tunnel">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("tunnels.ghost_add_tunnel", {}, "Deploy First Tunnel")))}</span></button>`;
+    const langKey = document.documentElement?.getAttribute("lang") || document.documentElement?.dir || "en";
+    const sourceDescriptors = layout.sourceColumns.length > 0
+        ? layout.sourceColumns.map(entry => buildEntryDescriptor(entry, "source", layout, enteringNodeIds, langKey))
+        : [{
+            key: "ghost:add-node-src",
+            sig: `ghost:add-node-src|${langKey}`,
+            html: `<button type="button" class="n8n-ghost-node" data-ghost-action="add-node">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("nodes.add_btn", {}, "Add Server Node")))}</span></button>`,
+        }];
+    reconcileColumn(colSources, sourceDescriptors);
 
-    const exitsHtml = layout.exitColumns
-        .map(entry => entry.kind === "node"
-            ? renderServerCanvasNode(entry.data, "exit", layout, enteringNodeIds)
-            : renderUnregisteredPeerNode(entry.data, "exit"))
-        .join("");
-    colExits.innerHTML = `
-        ${exitsHtml}
-        <button type="button" class="n8n-ghost-node" data-ghost-action="add-node">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("tunnels.ghost_add_exit", {}, "+ Add Exit Server")))}</span></button>
-    `;
+    const tunnelDescriptors = layout.tunnelItems.length > 0
+        ? layout.tunnelItems.map(item => buildTunnelDescriptor(item, enteringTunnelKeys, langKey))
+        : [{
+            key: "ghost:create-tunnel",
+            sig: `ghost:create-tunnel|${langKey}`,
+            html: `<button type="button" class="n8n-ghost-node" data-ghost-action="create-tunnel">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("tunnels.ghost_add_tunnel", {}, "Deploy First Tunnel")))}</span></button>`,
+        }];
+    reconcileColumn(colTunnels, tunnelDescriptors);
 
+    const exitDescriptors = layout.exitColumns.map(entry => buildEntryDescriptor(entry, "exit", layout, enteringNodeIds, langKey));
+    exitDescriptors.push({
+        key: "ghost:add-exit",
+        sig: `ghost:add-exit|${langKey}`,
+        html: `<button type="button" class="n8n-ghost-node" data-ghost-action="add-node">${PLUS_ICON_MD}<span>${escapeHtml(stripBtnLeadingPlus(t("tunnels.ghost_add_exit", {}, "+ Add Exit Server")))}</span></button>`,
+    });
+    reconcileColumn(colExits, exitDescriptors);
+
+    recentEnteringTunnelKeys = new Set(enteringTunnelKeys || []);
+    const hasEnteringItems = Boolean((enteringNodeIds && enteringNodeIds.size > 0) || recentEnteringTunnelKeys.size > 0);
     renderInspector(layout);
     if (wasSkeleton && stage) {
         stage.classList.remove("is-entering");
         void stage.offsetWidth;
         stage.classList.add("is-entering");
+        stage.addEventListener("animationend", () => stage.classList.remove("is-entering"), { once: true });
     }
-    scheduleRedrawCanvasWires();
+    if (hasEnteringItems) {
+        animateWiresForDuration(280);
+    } else {
+        scheduleRedrawCanvasWires();
+    }
 }
 
 export function initTunnelsCanvas(handlers) {
@@ -1117,8 +1506,7 @@ export function initTunnelsCanvas(handlers) {
                 e.stopPropagation();
                 const nodeId = sshBtn.getAttribute("data-node-id") || "";
                 if (nodeId && (selectedItem?.kind !== "node" || selectedItem?.id !== nodeId)) {
-                    selectedItem = { kind: "node", id: nodeId };
-                    renderTunnelsCanvas(lastState.nodes, lastState.tunnels, lastState.nodeErrors, lastState.protoMeta);
+                    applySelectionChange({ kind: "node", id: nodeId });
                 }
                 if (nodeId) actionHandlers.onTestNodeSsh?.(nodeId);
                 return;
@@ -1130,8 +1518,7 @@ export function initTunnelsCanvas(handlers) {
                 const parentCard = specBtn.closest("[data-entity-kind='tunnel']");
                 const tunId = parentCard?.getAttribute("data-entity-id");
                 if (tunId && (selectedItem?.kind !== "tunnel" || selectedItem?.id !== tunId)) {
-                    selectedItem = { kind: "tunnel", id: tunId };
-                    renderTunnelsCanvas(lastState.nodes, lastState.tunnels, lastState.nodeErrors, lastState.protoMeta);
+                    applySelectionChange({ kind: "tunnel", id: tunId });
                 }
                 if (idx >= 0) actionHandlers.onInspectTunnel?.(idx);
                 return;
@@ -1153,8 +1540,7 @@ export function initTunnelsCanvas(handlers) {
             if (wireHit) {
                 const nextId = wireHit.getAttribute("data-wire-tun");
                 if (selectedItem?.kind === "tunnel" && selectedItem?.id === nextId) return;
-                selectedItem = { kind: "tunnel", id: nextId };
-                renderTunnelsCanvas(lastState.nodes, lastState.tunnels, lastState.nodeErrors, lastState.protoMeta);
+                applySelectionChange({ kind: "tunnel", id: nextId });
                 return;
             }
             const nodeCard = e.target.closest("[data-entity-kind]");
@@ -1162,24 +1548,26 @@ export function initTunnelsCanvas(handlers) {
                 const nextKind = nodeCard.getAttribute("data-entity-kind");
                 const nextId = nodeCard.getAttribute("data-entity-id");
                 if (selectedItem?.kind === nextKind && selectedItem?.id === nextId) return;
-                selectedItem = { kind: nextKind, id: nextId };
-                renderTunnelsCanvas(lastState.nodes, lastState.tunnels, lastState.nodeErrors, lastState.protoMeta);
+                applySelectionChange({ kind: nextKind, id: nextId });
             }
         });
 
         stage.addEventListener("mouseover", e => {
-            const nodeCard = e.target.closest("[data-entity-kind='tunnel']");
-            const nextHover = nodeCard ? { kind: "tunnel", id: nodeCard.getAttribute("data-entity-id") } : null;
-            if ((hoveredItem?.id || null) !== (nextHover?.id || null)) {
+            const nodeCard = e.target.closest("[data-entity-kind]");
+            const wireHit = !nodeCard ? e.target.closest("[data-wire-tun]") : null;
+            const nextHover = nodeCard
+                ? { kind: nodeCard.getAttribute("data-entity-kind"), id: nodeCard.getAttribute("data-entity-id") }
+                : (wireHit ? { kind: "tunnel", id: wireHit.getAttribute("data-wire-tun") } : null);
+            if ((hoveredItem?.kind || null) !== (nextHover?.kind || null) || (hoveredItem?.id || null) !== (nextHover?.id || null)) {
                 hoveredItem = nextHover;
-                drawCanvasWires();
+                updateWireHighlights();
             }
         });
 
         stage.addEventListener("mouseleave", () => {
             if (hoveredItem) {
                 hoveredItem = null;
-                drawCanvasWires();
+                updateWireHighlights();
             }
         });
     }

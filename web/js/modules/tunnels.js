@@ -14,6 +14,9 @@ import {
     renderTunnelsCanvasSkeleton,
     renderTunnelsCanvasError,
     scheduleRedrawCanvasWires,
+    animateWiresForDuration,
+    cancelWireAnimation,
+    flashCanvasEntity,
     classifyWorkspaceTunnel,
     buildTunnelSpecModel,
 } from "./tunnels_canvas.js";
@@ -28,6 +31,9 @@ let cachedNodeErrors = {};
 let lastTunnelsFetchTs = 0;
 let inFlightTunnelsPromise = null;
 let hasCompletedTunnelsLoad = false;
+let workspaceFetchSeq = 0;
+const TUNNELS_SESSION_SNAP_KEY = "xfwd_tunnels_snap_v1";
+const TUNNELS_SESSION_SNAP_TTL_MS = 10 * 60 * 1000;
 let wizardProto = "ipip_fou";
 let wizardJobPollTimer = null;
 let rebuildJobPollTimer = null;
@@ -100,12 +106,22 @@ function setCanvasLoadingState(active, text = "") {
     pill.setAttribute("aria-hidden", active ? "false" : "true");
 }
 
-async function animateSmoothExit(elements, wireSelector = "") {
+async function animateSmoothExit(elements, wireGroupSelector = "") {
     const valid = (elements || []).filter(Boolean);
-    if (wireSelector) {
-        document.querySelectorAll(wireSelector).forEach(w => w.remove());
-    }
+    const exitingWires = wireGroupSelector
+        ? Array.from(document.querySelectorAll(wireGroupSelector))
+        : [];
+    exitingWires.forEach(w => {
+        w.classList.remove("is-wire-entering");
+        w.classList.add("is-wire-exiting");
+    });
     if (valid.length === 0) {
+        if (exitingWires.length > 0) {
+            await new Promise(resolve => setTimeout(resolve, 185));
+            exitingWires.forEach(w => {
+                if (w.isConnected) w.remove();
+            });
+        }
         scheduleRedrawCanvasWires();
         return;
     }
@@ -115,7 +131,11 @@ async function animateSmoothExit(elements, wireSelector = "") {
         el.classList.remove("is-pending-delete", "is-busy");
         el.classList.add("is-deleting");
     });
-    await new Promise(resolve => setTimeout(resolve, 230));
+    animateWiresForDuration(280);
+    await new Promise(resolve => setTimeout(resolve, 235));
+    exitingWires.forEach(w => {
+        if (w.isConnected) w.remove();
+    });
     valid.forEach(el => {
         if (el.isConnected) el.remove();
     });
@@ -316,6 +336,8 @@ function isTunnelsSectionVisible() {
 }
 
 export function resetTunnelsWorkspaceState() {
+    workspaceFetchSeq += 1;
+    cancelWireAnimation();
     if (wizardJobPollTimer) {
         clearTimeout(wizardJobPollTimer);
         wizardJobPollTimer = null;
@@ -330,6 +352,72 @@ export function resetTunnelsWorkspaceState() {
     lastTunnelsFetchTs = 0;
     hasCompletedTunnelsLoad = false;
     inFlightTunnelsPromise = null;
+    try {
+        sessionStorage.removeItem(TUNNELS_SESSION_SNAP_KEY);
+    } catch (_) {}
+}
+
+function _stripSnapshotSecrets(obj) {
+    if (Array.isArray(obj)) return obj.map(_stripSnapshotSecrets);
+    if (!obj || typeof obj !== "object") return obj;
+    const secretKeys = new Set([
+        "password", "private_key", "passphrase", "socks5_proxy",
+        "psk", "token", "cert_pem", "key_pem", "ca_pem",
+        "uuid", "secret", "api_key", "auth_token", "proxy_url",
+    ]);
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+        if (!secretKeys.has(k)) out[k] = _stripSnapshotSecrets(v);
+    }
+    return out;
+}
+
+function saveTunnelsSessionSnapshot() {
+    try {
+        const snap = {
+            ts: Date.now(),
+            nodes: _stripSnapshotSecrets(cachedNodes),
+            tunnels: _stripSnapshotSecrets(cachedTunnels),
+            node_errors: cachedNodeErrors || {},
+        };
+        sessionStorage.setItem(TUNNELS_SESSION_SNAP_KEY, JSON.stringify(snap));
+    } catch (_) {}
+}
+
+function loadTunnelsSessionSnapshot() {
+    try {
+        const raw = sessionStorage.getItem(TUNNELS_SESSION_SNAP_KEY);
+        if (!raw) return false;
+        const snap = JSON.parse(raw);
+        if (!snap || typeof snap !== "object" || !Array.isArray(snap.nodes) || snap.nodes.length === 0) return false;
+        if ((Date.now() - Number(snap.ts || 0)) > TUNNELS_SESSION_SNAP_TTL_MS) {
+            sessionStorage.removeItem(TUNNELS_SESSION_SNAP_KEY);
+            return false;
+        }
+        cachedNodes = snap.nodes;
+        cachedTunnels = Array.isArray(snap.tunnels) ? snap.tunnels : [];
+        cachedNodeErrors = (snap.node_errors && typeof snap.node_errors === "object") ? snap.node_errors : {};
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+function applyLocalWorkspaceMutation(mutatorFn) {
+    workspaceFetchSeq += 1;
+    if (typeof mutatorFn === "function") mutatorFn();
+    saveTunnelsSessionSnapshot();
+    const tunnelEntries = getTunnelEntriesSorted();
+    if (isTunnelsSectionVisible()) {
+        renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META, {
+            enteringNodeIds: recentlyAddedNodeIds,
+            enteringTunnelKeys: recentlyAddedTunnelKeys,
+        });
+    }
+    recentlyAddedNodeIds.clear();
+    recentlyAddedTunnelKeys.clear();
+    updateTunnelsSummaryBadges(tunnelEntries);
+    return tunnelEntries;
 }
 
 if (typeof window !== "undefined") {
@@ -341,7 +429,7 @@ if (typeof window !== "undefined") {
 export function syncSidebarTunnelsCount(fallbackCount) {
     const elNavBadge = document.getElementById("navTunnelsCount");
     if (!elNavBadge) return;
-    if (hasCompletedTunnelsLoad) {
+    if (hasCompletedTunnelsLoad || cachedTunnels.length > 0) {
         elNavBadge.textContent = String(getTunnelEntriesSorted().length);
     } else if (typeof fallbackCount === "number" && Number.isFinite(fallbackCount)) {
         elNavBadge.textContent = String(Math.max(0, Math.floor(fallbackCount)));
@@ -350,9 +438,13 @@ export function syncSidebarTunnelsCount(fallbackCount) {
 
 export async function loadTunnelsWorkspace(showFeedback = false, animOpts = {}) {
     const forceRefresh = Boolean(showFeedback || animOpts?.force);
+    const targetedNodeIds = Array.isArray(animOpts?.nodeIds)
+        ? animOpts.nodeIds.map(x => String(x || "").trim()).filter(Boolean)
+        : [];
+    const silent = Boolean(animOpts?.silent);
     const cacheFresh = hasCompletedTunnelsLoad && (Date.now() - lastTunnelsFetchTs < 45000);
 
-    if (!forceRefresh && cacheFresh) {
+    if (!forceRefresh && targetedNodeIds.length === 0 && cacheFresh) {
         const tunnelEntries = getTunnelEntriesSorted();
         if (isTunnelsSectionVisible()) {
             renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META, {
@@ -364,19 +456,28 @@ export async function loadTunnelsWorkspace(showFeedback = false, animOpts = {}) 
         return;
     }
 
+    if (cachedNodes.length === 0 && !forceRefresh && targetedNodeIds.length === 0) {
+        if (loadTunnelsSessionSnapshot() && isTunnelsSectionVisible()) {
+            renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
+            updateTunnelsSummaryBadges(getTunnelEntriesSorted());
+        }
+    }
+
     if (cachedNodes.length === 0 && isTunnelsSectionVisible()) {
         renderTunnelsCanvasSkeleton();
-    } else if (isTunnelsSectionVisible()) {
-        renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
-        updateTunnelsSummaryBadges(getTunnelEntriesSorted());
+    } else if (isTunnelsSectionVisible() && !silent) {
         setCanvasLoadingState(true, t("tunnels.syncing_canvas", {}, "Syncing servers & tunnels..."));
     }
 
-    if (inFlightTunnelsPromise && !forceRefresh) {
+    if (inFlightTunnelsPromise && !forceRefresh && targetedNodeIds.length === 0) {
         return inFlightTunnelsPromise;
     }
 
+    const mySeq = ++workspaceFetchSeq;
     const applyWorkspaceData = data => {
+        if (mySeq !== workspaceFetchSeq) {
+            return getTunnelEntriesSorted();
+        }
         const nextNodes = Array.isArray(data.nodes) ? data.nodes : [];
         const nextTunnels = Array.isArray(data.tunnels) ? data.tunnels : [];
         if (animOpts?.prevNodeIds instanceof Set) {
@@ -393,6 +494,7 @@ export async function loadTunnelsWorkspace(showFeedback = false, animOpts = {}) 
         cachedNodes = nextNodes;
         cachedTunnels = nextTunnels;
         cachedNodeErrors = data.node_errors || {};
+        saveTunnelsSessionSnapshot();
         if (!data.syncing) {
             lastTunnelsFetchTs = Date.now();
             hasCompletedTunnelsLoad = true;
@@ -413,36 +515,39 @@ export async function loadTunnelsWorkspace(showFeedback = false, animOpts = {}) 
     let runPromise = null;
     const runLoad = async () => {
         try {
-            const useFast = !forceRefresh && !hasCompletedTunnelsLoad;
+            const useFast = !forceRefresh && targetedNodeIds.length === 0;
             const url = forceRefresh
                 ? `${API_BASE}/tunnels?refresh=1`
-                : (useFast ? `${API_BASE}/tunnels?fast=1` : `${API_BASE}/tunnels`);
+                : (targetedNodeIds.length > 0
+                    ? `${API_BASE}/tunnels?node_ids=${encodeURIComponent(targetedNodeIds.join(","))}`
+                    : `${API_BASE}/tunnels?fast=1`);
             const res = await fetch(url, { headers: { "Accept": "application/json" } });
             const data = await res.json();
             if (!res.ok || !data.ok) {
                 throw new Error(data.error || "Failed to load nodes and tunnels");
             }
+            if (mySeq !== workspaceFetchSeq) return;
             const tunnelEntries = applyWorkspaceData(data);
 
             if (useFast && data.syncing) {
-                if (isTunnelsSectionVisible()) {
+                if (isTunnelsSectionVisible() && !silent) {
                     setCanvasLoadingState(true, t("tunnels.syncing_canvas", {}, "Syncing servers & tunnels..."));
                 }
                 const liveRes = await fetch(`${API_BASE}/tunnels`, { headers: { "Accept": "application/json" } });
                 const liveData = await liveRes.json();
-                if (liveRes.ok && liveData.ok) {
+                if (liveRes.ok && liveData.ok && mySeq === workspaceFetchSeq) {
                     applyWorkspaceData(liveData);
                 }
             } else if (showFeedback) {
                 showToast(t("tunnels.refreshed", { count: tunnelEntries.length }, `Synced ${cachedNodes.length} server(s) & ${tunnelEntries.length} tunnel(s)`), "success");
             }
         } catch (e) {
-            if (cachedNodes.length === 0 && isTunnelsSectionVisible()) {
+            if (mySeq === workspaceFetchSeq && cachedNodes.length === 0 && isTunnelsSectionVisible()) {
                 renderTunnelsCanvasError(e.message);
             }
             if (showFeedback) showToast(e.message, "error");
         } finally {
-            setCanvasLoadingState(false);
+            if (mySeq === workspaceFetchSeq) setCanvasLoadingState(false);
             if (inFlightTunnelsPromise === runPromise) {
                 inFlightTunnelsPromise = null;
             }
@@ -683,14 +788,36 @@ async function handleSaveNodeForm(e) {
         if (!res.ok || !data.ok) {
             throw new Error(data.error || "Failed to save node");
         }
+        const isEdit = Boolean(editingNodeId);
         closeNodeModal();
         const savedMsg = data.via_proxy
             ? t("nodes.saved_via_proxy", {}, "Server node connected via SOCKS5 proxy fallback and saved")
             : t("nodes.saved", {}, "Server node connected and saved");
         showToast(savedMsg, "success");
         if (data.warning) showToast(data.warning, "warning");
-        setCanvasLoadingState(true, t("tunnels.syncing_canvas", {}, "Syncing server & tunnels..."));
-        await loadTunnelsWorkspace(false, { prevNodeIds, force: true });
+        if (data.node && data.node.id) {
+            const savedNode = data.node;
+            applyLocalWorkspaceMutation(() => {
+                const idx = cachedNodes.findIndex(n => n.id === savedNode.id);
+                if (idx >= 0) {
+                    cachedNodes[idx] = savedNode;
+                } else {
+                    cachedNodes.push(savedNode);
+                }
+                delete cachedNodeErrors[savedNode.id];
+                if (!isEdit && !prevNodeIds.has(savedNode.id)) {
+                    recentlyAddedNodeIds.add(savedNode.id);
+                }
+            });
+            if (isEdit) {
+                flashCanvasEntity("node", savedNode.id, "ok");
+            }
+            // Silently discover any pre-existing CLI tunnels on the added/updated server in background
+            loadTunnelsWorkspace(false, { nodeIds: [savedNode.id], silent: true });
+        } else {
+            setCanvasLoadingState(true, t("tunnels.syncing_canvas", {}, "Syncing server & tunnels..."));
+            await loadTunnelsWorkspace(false, { prevNodeIds, force: true });
+        }
     } catch (e) {
         if (errBox) {
             errBox.textContent = _formatNodeNetworkError(e, "SSH test failed");
@@ -742,6 +869,7 @@ async function _probeExistingNode(nodeId, mode = "refresh") {
                 "warning"
             );
             renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
+            flashCanvasEntity("node", nodeId, "warn");
             return;
         }
         delete cachedNodeErrors[nodeId];
@@ -754,15 +882,19 @@ async function _probeExistingNode(nodeId, mode = "refresh") {
                 "success"
             );
             renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
+            flashCanvasEntity("node", nodeId, "ok");
             return;
         }
         showToast(t("nodes.refreshed", {}, "Node status updated"), "success");
-        await loadTunnelsWorkspace(false, { force: true });
+        applyLocalWorkspaceMutation(() => {});
+        flashCanvasEntity("node", nodeId, "ok");
+        loadTunnelsWorkspace(false, { nodeIds: [nodeId], silent: true });
     } catch (e) {
         const errMsg = _formatNodeNetworkError(e, isSshTest ? "SSH test failed" : "Node refresh failed");
         cachedNodeErrors[nodeId] = errMsg;
         showToast(errMsg, "error");
         renderTunnelsCanvas(cachedNodes, cachedTunnels, cachedNodeErrors, PROTOCOL_META);
+        flashCanvasEntity("node", nodeId, "warn");
     } finally {
         pendingNodeOps.delete(nodeId);
         setNodeVisualState(nodeId, "is-busy", false);
@@ -804,10 +936,29 @@ export async function deleteNodeItem(nodeId) {
         deleted = true;
         const esc = CSS.escape(String(nodeId));
         const els = Array.from(document.querySelectorAll(`.n8n-node-server[data-entity-id="${esc}"]`));
-        await animateSmoothExit(els, `path[data-wire-src="node:${esc}"], path[data-wire-dst="node:${esc}"]`);
+        await animateSmoothExit(els, `g[data-wire-group][data-wire-src="node:${esc}"], g[data-wire-group][data-wire-dst="node:${esc}"]`);
+        applyLocalWorkspaceMutation(() => {
+            cachedNodes = cachedNodes.filter(n => n.id !== nodeId);
+            delete cachedNodeErrors[nodeId];
+            cachedTunnels = cachedTunnels.reduce((acc, tun) => {
+                if (!tun || typeof tun !== "object") return acc;
+                const irMatch = tun.iran?.node_id === nodeId;
+                const khMatch = tun.kharej?.node_id === nodeId;
+                if (!irMatch && !khMatch) {
+                    acc.push(tun);
+                    return acc;
+                }
+                const nextTun = {
+                    ...tun,
+                    iran: irMatch ? null : tun.iran,
+                    kharej: khMatch ? null : tun.kharej,
+                    paired: false,
+                };
+                if (nextTun.iran || nextTun.kharej) acc.push(nextTun);
+                return acc;
+            }, []);
+        });
         showToast(t("nodes.deleted", {}, "Server node removed"), "success");
-        setCanvasLoadingState(true, t("tunnels.syncing_canvas", {}, "Updating topology..."));
-        await loadTunnelsWorkspace(false, { force: true });
     } catch (e) {
         setNodeVisualState(nodeId, "is-pending-delete", false);
         showToast(e.message, "error");
@@ -1339,8 +1490,36 @@ async function pollModalJobProgress(opts) {
                 }
             }
             if (doneBtn) doneBtn.style.display = "inline-flex";
-            setCanvasLoadingState(true, t("tunnels.syncing_canvas", {}, "Syncing tunnels & topology..."));
-            await loadTunnelsWorkspace(false, { prevTunnelKeys, force: true });
+            const previewPair = job.result?.tunnel_pair;
+            const rawPair = job.result?.pair;
+            const affectedNodeIds = Array.from(new Set([
+                previewPair?.iran?.node_id,
+                previewPair?.kharej?.node_id,
+                rawPair?.iran_node_id,
+                rawPair?.kharej_node_id,
+            ].filter(Boolean)));
+            if (previewPair && previewPair.pair_id) {
+                const wasExistingPair = cachedTunnels.some(tItem => tItem?.pair_id === previewPair.pair_id);
+                applyLocalWorkspaceMutation(() => {
+                    const existingIdx = cachedTunnels.findIndex(tItem => tItem?.pair_id === previewPair.pair_id);
+                    if (existingIdx >= 0) {
+                        cachedTunnels[existingIdx] = previewPair;
+                    } else {
+                        cachedTunnels.push(previewPair);
+                    }
+                    if (!(prevTunnelKeys instanceof Set) || !prevTunnelKeys.has(previewPair.pair_id)) {
+                        recentlyAddedTunnelKeys.add(previewPair.pair_id);
+                    }
+                });
+                if (wasExistingPair) {
+                    flashCanvasEntity("tunnel", previewPair.pair_id, "ok");
+                }
+            }
+            if (affectedNodeIds.length > 0) {
+                loadTunnelsWorkspace(false, { prevTunnelKeys, nodeIds: affectedNodeIds, silent: true });
+            } else {
+                loadTunnelsWorkspace(false, { prevTunnelKeys, force: true, silent: Boolean(previewPair) });
+            }
         }
     } catch (e) {
         if (!document.documentElement.classList.contains("pre-auth")) return;
@@ -1887,6 +2066,7 @@ export async function triggerTunnelAction(idx, action) {
     const visualEls = setTunnelVisualState(idx, actionKey, visualCls, true);
     showToast(t("tunnels.action_running", { action }, `Running '${action}'...`), "info");
 
+    const affectedNodeIds = Array.from(new Set([tun.iran?.node_id, tun.kharej?.node_id].filter(Boolean)));
     let succeeded = false;
     try {
         const res = await fetch(`${API_BASE}/tunnels/action`, {
@@ -1912,8 +2092,14 @@ export async function triggerTunnelAction(idx, action) {
         succeeded = true;
         if (action === "delete") {
             const escKey = CSS.escape(String(actionKey));
-            await animateSmoothExit(visualEls, `path[data-wire-tun="${escKey}"]`);
-            setCanvasLoadingState(true, t("tunnels.syncing_canvas", {}, "Updating topology..."));
+            await animateSmoothExit(visualEls, `g[data-wire-group][data-wire-tun="${escKey}"]`);
+            applyLocalWorkspaceMutation(() => {
+                cachedTunnels = cachedTunnels.filter((item, itemIdx) => {
+                    if (!item) return false;
+                    if (tun.pair_id && item.pair_id === tun.pair_id) return false;
+                    return getTunnelPairKey(item, itemIdx) !== actionKey;
+                });
+            });
         }
         const extraNotes = [actionResult?.auto_port_note, actionResult?.auto_encap_note].filter(Boolean).join(" ");
         const doneMsg = extraNotes || t("tunnels.action_done", { action }, `Tunnel '${action}' completed`);
@@ -1923,9 +2109,19 @@ export async function triggerTunnelAction(idx, action) {
         showToast(e.message || "Tunnel action failed", "error");
     } finally {
         pendingTunnelActions.delete(actionKey);
+        if (action !== "delete" || !succeeded) {
+            setTunnelVisualState(idx, actionKey, visualCls, false);
+        }
+        if (succeeded && action !== "delete") {
+            flashCanvasEntity("tunnel", actionKey, "ok");
+        }
         setTunnelActionButtonsBusy(idx, action, false);
-        if (succeeded || action === "delete") {
-            await loadTunnelsWorkspace(false, { force: true });
+        if (succeeded) {
+            if (affectedNodeIds.length > 0) {
+                loadTunnelsWorkspace(false, { nodeIds: affectedNodeIds, silent: true });
+            } else if (action !== "delete") {
+                loadTunnelsWorkspace(false, { force: true, silent: true });
+            }
         }
     }
 }

@@ -8899,7 +8899,7 @@
     align-items: center;
     gap: 72px;
     min-width: 820px;
-    min-height: 230px;
+    min-height: 240px;
 }
 
 .n8n-wires-svg {
@@ -8924,7 +8924,7 @@
     fill: none;
     stroke-width: 2.25px;
     stroke-linecap: round;
-    transition: stroke var(--fast) var(--ease), stroke-width var(--fast) var(--ease), opacity var(--fast) var(--ease);
+    transition: stroke 0.16s ease, stroke-width 0.16s ease, stroke-opacity 0.16s ease, opacity 0.16s ease;
 }
 
 .n8n-wire.is-up {
@@ -8967,7 +8967,23 @@
     stroke-dasharray: 7 10;
     stroke-linecap: round;
     opacity: 0.72;
+    transition: opacity 0.18s ease, stroke-width 0.18s ease;
     animation: n8nDashFlow 1.4s linear infinite;
+}
+
+g[data-wire-group].is-wire-entering {
+    animation: xfwdWireEnter 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes xfwdWireEnter {
+    0% { opacity: 0; }
+    100% { opacity: 1; }
+}
+
+g[data-wire-group].is-wire-exiting {
+    opacity: 0;
+    transition: opacity 0.18s ease-out;
+    pointer-events: none;
 }
 
 .n8n-wire-flow.is-active {
@@ -8999,11 +9015,12 @@
     border: 1.5px solid var(--line);
     box-shadow: var(--card-shadow);
     cursor: pointer;
-    transition: border-color var(--fast) var(--ease), box-shadow var(--med) var(--ease), background var(--fast) var(--ease);
+    transition: border-color 0.18s ease, box-shadow 0.22s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.18s ease, opacity 0.18s ease;
 }
 
 .n8n-node:hover {
     border-color: var(--line-strong);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18), var(--card-shadow);
 }
 
 .n8n-node.is-selected {
@@ -9217,6 +9234,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
 }
 
 .n8n-port-in {
@@ -9227,8 +9245,13 @@
     inset-inline-end: -7px;
 }
 
+.n8n-node:hover .n8n-port {
+    border-color: color-mix(in srgb, var(--accent) 65%, var(--line-strong));
+}
+
 .n8n-node.is-selected .n8n-port {
     border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-wash);
 }
 
 .n8n-port-add-btn {
@@ -9249,13 +9272,18 @@
     justify-content: center;
     cursor: pointer;
     box-shadow: var(--card-shadow);
-    transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+    transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease), transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .n8n-port-add-btn:hover {
     background: var(--accent);
     border-color: var(--accent);
     color: var(--accent-ink);
+    transform: scale(1.08);
+}
+
+.n8n-port-add-btn:active {
+    transform: scale(0.95);
 }
 
 .n8n-ghost-node {
@@ -9290,6 +9318,7 @@
     justify-content: space-between;
     gap: 16px;
     flex-wrap: wrap;
+    min-height: 82px;
     padding: 16px 20px;
     border-top: 1px solid var(--line);
     background: color-mix(in srgb, var(--raise) 94%, transparent);
@@ -9532,9 +9561,9 @@
     position: absolute;
     inset: 0;
     border-radius: inherit;
-    clip-path: inset(0 round 14px);
-    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 10%, transparent), transparent);
-    animation: xfwdSkelShimmer 1.2s ease-in-out infinite;
+    background: linear-gradient(105deg, transparent 30%, color-mix(in srgb, var(--accent) 13%, transparent) 50%, transparent 70%);
+    background-size: 240% 100%;
+    animation: xfwdBgSweep 1.35s ease-in-out infinite;
     pointer-events: none;
 }
 
@@ -9565,10 +9594,15 @@
     position: absolute;
     inset: 0;
     border-radius: inherit;
-    clip-path: inset(0 round 14px);
-    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--bad) 14%, transparent), transparent);
-    animation: xfwdSkelShimmer 1.0s ease-in-out infinite;
+    background: linear-gradient(105deg, transparent 30%, color-mix(in srgb, var(--bad) 16%, transparent) 50%, transparent 70%);
+    background-size: 240% 100%;
+    animation: xfwdBgSweep 1.05s ease-in-out infinite;
     pointer-events: none;
+}
+
+@keyframes xfwdBgSweep {
+    0% { background-position: 180% 0; }
+    100% { background-position: -180% 0; }
 }
 
 .node-card.is-deleting,
@@ -9590,6 +9624,14 @@
     overflow: hidden !important;
     border-color: color-mix(in srgb, var(--bad, #ef4444) 55%, transparent) !important;
     pointer-events: none !important;
+}
+
+.n8n-stage-col > .n8n-node.is-deleting:not(:last-child) {
+    margin-bottom: -18px !important;
+}
+
+.n8n-stage-col > .n8n-node.is-deleting:last-child:not(:first-child) {
+    margin-top: -18px !important;
 }
 
 .n8n-canvas-loading-pill {
@@ -9640,7 +9682,7 @@
 
 /* Canvas nodes animate opacity/glow without transform so SVG wire port coordinates stay exact on first frame */
 .n8n-node.xfwd-enter-pop {
-    animation: xfwdCanvasEnterFade 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: xfwdCanvasEnterFade 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes xfwdEnterPop {
@@ -9659,8 +9701,83 @@
         opacity: 0;
         box-shadow: 0 0 0 4px var(--accent-wash), var(--card-shadow);
     }
+    65% {
+        opacity: 1;
+        box-shadow: 0 0 0 2px var(--accent-wash), var(--card-shadow);
+    }
     100% {
         opacity: 1;
+        box-shadow: var(--card-shadow);
+    }
+}
+
+.n8n-node.xfwd-flash-ok {
+    animation: xfwdFlashOk 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.n8n-node.xfwd-flash-warn {
+    animation: xfwdFlashWarn 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes xfwdFlashOk {
+    0% {
+        border-color: var(--good, #34e0a1);
+        box-shadow: 0 0 0 4px color-mix(in srgb, var(--good, #34e0a1) 24%, transparent), var(--card-shadow);
+    }
+    100% {
+        box-shadow: var(--card-shadow);
+    }
+}
+
+@keyframes xfwdFlashWarn {
+    0% {
+        border-color: var(--bad, #ff6b57);
+        box-shadow: 0 0 0 4px color-mix(in srgb, var(--bad, #ff6b57) 24%, transparent), var(--card-shadow);
+    }
+    100% {
+        box-shadow: var(--card-shadow);
+    }
+}
+
+.n8n-insp-enter {
+    animation: xfwdInspFade 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes xfwdInspFade {
+    0% {
+        opacity: 0.35;
+        transform: translateY(3px);
+    }
+    100% {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .n8n-wire-flow {
+        animation: none;
+    }
+    .n8n-node.xfwd-enter-pop,
+    .n8n-node.xfwd-flash-ok,
+    .n8n-node.xfwd-flash-warn,
+    .n8n-insp-enter,
+    .n8n-flow-stage.is-entering,
+    g[data-wire-group].is-wire-entering {
+        animation: none !important;
+    }
+    .n8n-node.is-busy::after,
+    .n8n-node.is-pending-delete::after {
+        animation: none !important;
+    }
+    .n8n-node,
+    .n8n-port,
+    .n8n-port-add-btn,
+    .n8n-wire,
+    .n8n-wire-flow,
+    .n8n-node.is-deleting,
+    g[data-wire-group].is-wire-exiting {
+        transition-duration: 0.01ms !important;
     }
 }
 
