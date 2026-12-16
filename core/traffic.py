@@ -202,7 +202,7 @@ TUNNEL_TYPE_LABELS: Dict[str, str] = {
     "faketcp": "FakeTCP Tunnel (ftcp*)",
     "ipsec_esp": "IPsec ESP / XFRM Tunnel",
     "backhaul": "Backhaul Tunnel (bh*)",
-    "bpf_tun": "BPF-TUN eBPF Tunnel (bpftun*)",
+    "bpf_tun": "BPF-TUN Tunnel (bpftun*)",
     "xhttp_split": "XHTTP Split-Upload (xhttp*)",
     "6to4": "6to4 IPv6 Tunnel (sit*)",
     "vxlan": "VXLAN Overlay (vxlan*)",

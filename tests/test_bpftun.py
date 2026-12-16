@@ -317,6 +317,73 @@ class TestBpfTunSuite(unittest.TestCase):
             self.assertTrue(ok_i, err_i)
             self.assertEqual(clean_i["remote_spoof"], "194.225.152.3")
 
+    def test_bpftun_friendly_type_displays_carrier_without_ebpf(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for fname, body in (
+                ("bpftun-1.conf", "TUN_ID=1\nIFNAME=bpftun1\nCARRIER=quic-udp\nPORT=8443\n"),
+                ("bpftun-2.conf", "TUN_ID=2\nIFNAME=bpftun2\nCARRIER=esp-slim\nPORT=8443\n"),
+                ("bpftun-3.conf", "TUN_ID=3\nIFNAME=bpftun3\nCARRIER=fake-tcp\nPORT=4433\n"),
+                ("bpftun-4.conf", "TUN_ID=4\nIFNAME=bpftun4\nCARRIER=unknown\n"),
+            ):
+                with open(os.path.join(tmpdir, fname), "w", encoding="utf-8") as f:
+                    f.write(body)
+
+            parsed = system_info._discover_bpftun_conf_map(tmpdir)
+            self.assertEqual(parsed["bpftun1"]["CARRIER"], "quic-udp")
+            self.assertEqual(parsed["bpftun2"]["CARRIER"], "esp-slim")
+            self.assertEqual(parsed["bpftun3"]["CARRIER"], "fake-tcp")
+
+            ip_j_addrs = json.dumps([
+                {"ifname": "eth0", "flags": ["UP"], "operstate": "UP", "mtu": 1500, "addr_info": [
+                    {"family": "inet", "local": "198.51.100.10", "scope": "global"}
+                ]},
+                {"ifname": "bpftun1", "flags": ["UP"], "operstate": "UP", "mtu": 1420, "addr_info": [
+                    {"family": "inet", "local": "10.92.1.1", "scope": "global"}
+                ]},
+                {"ifname": "bpftun2", "flags": ["UP"], "operstate": "UP", "mtu": 1420, "addr_info": [
+                    {"family": "inet", "local": "10.92.2.1", "scope": "global"}
+                ]},
+                {"ifname": "bpftun3", "flags": ["UP"], "operstate": "UP", "mtu": 1400, "addr_info": [
+                    {"family": "inet", "local": "10.92.3.1", "scope": "global"}
+                ]},
+                {"ifname": "bpftun4", "flags": ["UP"], "operstate": "UP", "mtu": 1420, "addr_info": [
+                    {"family": "inet", "local": "10.92.4.1", "scope": "global"}
+                ]},
+            ])
+
+            system_info.invalidate_network_cache()
+            with patch.object(system_info.sys, "platform", "linux"), \
+                 patch.object(system_info.subprocess, "check_output", side_effect=["default via 198.51.100.1 dev eth0", ip_j_addrs]), \
+                 patch("core.system_info._discover_bpftun_conf_map", return_value=parsed), \
+                 patch("core.system_info._discover_tunnel_remote_endpoints", return_value=({}, {})), \
+                 patch("core.system_info._discover_tunnel_directions", return_value={}), \
+                 patch("core.system_info.ping_target", return_value=(True, 25.0)):
+                info = system_info.get_network_interfaces_info(config_loader_fn=lambda: {"wan_interface": "auto", "rules": []})
+            system_info.invalidate_network_cache()
+
+        by_name = {t["name"]: t for t in info["tunnel_interfaces"]}
+        self.assertEqual(by_name["bpftun1"]["type"], "BPF-TUN / quic-udp Tunnel")
+        self.assertEqual(by_name["bpftun1"]["carrier"], "quic-udp")
+        self.assertEqual(by_name["bpftun2"]["type"], "BPF-TUN / esp-slim Tunnel")
+        self.assertEqual(by_name["bpftun3"]["type"], "BPF-TUN / fake-tcp Tunnel")
+        self.assertEqual(by_name["bpftun4"]["type"], "BPF-TUN Tunnel")
+        self.assertNotIn("carrier", by_name["bpftun4"])
+        for t_entry in by_name.values():
+            self.assertNotIn("eBPF", t_entry["type"])
+
+        with open(os.path.join(REPO_ROOT, "core", "traffic.py"), "r", encoding="utf-8") as f:
+            self.assertIn('"bpf_tun": "BPF-TUN Tunnel (bpftun*)"', f.read())
+        self.assertEqual(tunnel_discovery.TUNNEL_PROTOCOLS["bpf_tun"]["name"], "BPF-TUN")
+
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "i18n.js"), "r", encoding="utf-8") as f:
+            i18n_src = f.read()
+        self.assertEqual(i18n_src.count('"tunnels.proto_bpftun_name": "BPF-TUN"'), 2)
+
+        with open(os.path.join(REPO_ROOT, "web", "js", "modules", "tunnels_canvas.js"), "r", encoding="utf-8") as f:
+            canvas_src = f.read()
+        self.assertIn("`BPF-TUN / ${bpfCarrier}`", canvas_src)
+        self.assertIn("`quic-udp :${port || 8443} · 33B`", canvas_src)
+
 
 if __name__ == "__main__":
     unittest.main()

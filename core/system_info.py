@@ -578,6 +578,22 @@ def _discover_backhaul_env_map(backhaul_dir: str = "/etc/backhaul") -> Dict[str,
     return out
 
 
+def _discover_bpftun_conf_map(bpftun_dir: str = "/etc/bpftun") -> Dict[str, Dict[str, str]]:
+    """Parses /etc/bpftun/bpftun-*.conf metadata keyed by interface name (e.g. bpftun1)."""
+    out: Dict[str, Dict[str, str]] = {}
+    if not bpftun_dir or not os.path.isdir(bpftun_dir):
+        return out
+    for cfg_path in glob.glob(os.path.join(bpftun_dir, "bpftun-*.conf")):
+        m_id = re.match(r"^bpftun-(\d+)\.conf$", os.path.basename(cfg_path))
+        if not m_id:
+            continue
+        vals = _parse_xhttp_env_file(cfg_path)
+        ifname = (vals.get("IFNAME") or f"bpftun{m_id.group(1)}").strip()
+        if ifname:
+            out[ifname] = vals
+    return out
+
+
 def _discover_tunnel_remote_endpoints(
     tunnel_names: List[str],
     local_wan_ips: Set[str],
@@ -1018,6 +1034,7 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
     server_ips: List[Dict[str, Any]] = []
     tunnel_interfaces: List[Dict[str, Any]] = []
     bh_env_map: Optional[Dict[str, Dict[str, str]]] = None
+    bpftun_conf_map: Optional[Dict[str, Dict[str, str]]] = None
     primary_iface = "eth0"
 
     # 1. Detect primary WAN interface
@@ -1130,6 +1147,7 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
             # Determine tunnel friendly type
             link_type = item.get("link_type", "")
             lower_name = ifname.lower()
+            bpf_carrier = ""
             if "ipip" in lower_name or link_type == "ipip":
                 friendly_type = "IPIP Tunnel"
             elif "gre" in lower_name or link_type == "gre":
@@ -1145,7 +1163,15 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
             elif "udptun" in lower_name:
                 friendly_type = "UDP-ROTATE Tunnel"
             elif "bpftun" in lower_name:
-                friendly_type = "BPF-TUN eBPF Tunnel"
+                if bpftun_conf_map is None:
+                    bpftun_conf_map = _discover_bpftun_conf_map()
+                bpf_meta = bpftun_conf_map.get(ifname) or {}
+                raw_carrier = (bpf_meta.get("CARRIER") or "").strip().lower()
+                if raw_carrier in ("esp-slim", "quic-udp", "fake-tcp"):
+                    bpf_carrier = raw_carrier
+                    friendly_type = f"BPF-TUN / {bpf_carrier} Tunnel"
+                else:
+                    friendly_type = "BPF-TUN Tunnel"
             elif "tun" in lower_name:
                 friendly_type = "L3 Tunnel"
             elif "tap" in lower_name:
@@ -1205,7 +1231,7 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
             if not local_ip and not peer_ip and not is_up:
                 continue
 
-            tunnel_interfaces.append({
+            tun_entry: Dict[str, Any] = {
                 "name": ifname,
                 "ip": local_ip or "No IP assigned",
                 "peer_ip": peer_ip,
@@ -1218,7 +1244,10 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
                 "target_to_ping": target_to_ping,
                 "reachable": False,
                 "latency_ms": None
-            })
+            }
+            if bpf_carrier:
+                tun_entry["carrier"] = bpf_carrier
+            tunnel_interfaces.append(tun_entry)
 
     if tunnel_interfaces:
         wan_ip_set = {str(s.get("ip") or "").strip() for s in server_ips if s.get("ip")}

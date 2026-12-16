@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Iran DSR &amp; BGP Topology Map</title>
+<style>
+  :root {
+    --bg: #09090b;
+    --surface: #111115;
+    --surface-2: #18181e;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text: #f4f4f5;
+    --muted: #a1a1aa;
+    --dim: #71717a;
+    --green: #10b981;
+    --green-soft: rgba(16, 185, 129, 0.12);
+    --red: #ef4444;
+    --red-soft: rgba(239, 68, 68, 0.12);
+    --amber: #f59e0b;
+    --amber-soft: rgba(245, 158, 11, 0.12);
+    --blue: #38bdf8;
+    --blue-soft: rgba(56, 189, 248, 0.12);
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    padding: 24px;
+  }
+
+  .container { max-width: 1340px; margin: 0 auto; }
+
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    padding-bottom: 20px;
+    margin-bottom: 20px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  h1 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: #fff;
+  }
+
+  .subtitle { color: var(--muted); font-size: 13px; margin-top: 4px; }
+
+  .metrics { display: flex; gap: 10px; flex-wrap: wrap; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .pill-green { color: var(--green); border-color: rgba(16,185,129,0.3); background: var(--green-soft); }
+  .pill-red { color: var(--red); border-color: rgba(239,68,68,0.3); background: var(--red-soft); }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 18px 20px;
+    margin-bottom: 18px;
+  }
+
+  .card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+
+  .card-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: #fff;
+    letter-spacing: -0.01em;
+  }
+
+  .checker-row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .ip-input {
+    flex: 1;
+    min-width: 240px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    color: #fff;
+    font-family: var(--mono);
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.15s ease;
+  }
+  .ip-input:focus { border-color: var(--blue); }
+
+  .btn-primary {
+    background: #fafafa;
+    color: #09090b;
+    border: none;
+    padding: 10px 18px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 0.15s ease;
+  }
+  .btn-primary:hover { opacity: 0.9; }
+  .btn-primary:disabled { opacity: 0.5; cursor: wait; }
+
+  .result-box {
+    display: none;
+    margin-top: 14px;
+    padding: 14px 16px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+  .result-box.show { display: block; }
+  .result-box.pass { border-color: rgba(16,185,129,0.45); background: var(--green-soft); }
+  .result-box.fail { border-color: rgba(239,68,68,0.45); background: var(--red-soft); }
+  .result-box.unknown { border-color: rgba(245,158,11,0.45); background: var(--amber-soft); }
+
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 2.35fr 1fr;
+    gap: 18px;
+  }
+  @media (max-width: 1024px) { .grid-2 { grid-template-columns: 1fr; } }
+
+  .svg-wrap {
+    background: #0c0c10;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+    overflow-x: auto;
+  }
+  svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+
+  .fnode { cursor: pointer; transition: opacity 0.2s ease, filter 0.15s ease; }
+  .fnode:hover { filter: brightness(1.16); }
+  .fnode.highlighted rect {
+    stroke-width: 3 !important;
+    filter: drop-shadow(0 0 12px rgba(56, 189, 248, 0.55));
+  }
+
+  .inspector-box {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+  }
+  .kv { font-size: 13px; margin: 7px 0; color: var(--muted); }
+  .kv b { color: var(--text); font-weight: 500; }
+  .mono { font-family: var(--mono); font-size: 12.5px; }
+
+  .toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .btn {
+    background: var(--surface-2);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    padding: 5px 11px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .btn:hover { color: var(--text); border-color: var(--border-strong); }
+  .btn.active { background: var(--blue-soft); color: var(--blue); border-color: rgba(56,189,248,0.4); }
+
+  .search {
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    padding: 6px 12px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    min-width: 220px;
+    outline: none;
+  }
+  .search:focus { border-color: var(--blue); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td {
+    padding: 10px 12px;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+  }
+  th { color: var(--dim); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+  tr:hover td { background: rgba(255,255,255,0.02); }
+
+  .badge {
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .b-pass { background: var(--green-soft); color: var(--green); }
+  .b-fail { background: var(--red-soft); color: var(--red); }
+  .b-mixed { background: var(--amber-soft); color: var(--amber); }
+  .b-neutral { background: rgba(255,255,255,0.07); color: var(--text); }
+</style>
+</head>
+<body>
+<div class="container">
+
+  <header>
+    <div>
+      <h1>Iran DSR &amp; BGP Topology Map</h1>
+      <div class="subtitle">Local offline-ready analyzer — Live RIPE Stat lookup matched against verified DSR return-path tests (<span class="mono">data.js</span>)</div>
+    </div>
+    <div class="metrics">
+      <span id="statPass" class="pill pill-green">PASS</span>
+      <span id="statFail" class="pill pill-red">FAIL</span>
+    </div>
+  </header>
+
+  <!-- Live IP Checker -->
+  <section class="card">
+    <div class="card-head">
+      <h2 class="card-title">1. Live IP &amp; ASN Check</h2>
+      <span style="font-size:12px; color:var(--dim)">Untested ASNs strictly return "Uncertain" without guessing</span>
+    </div>
+    <div class="checker-row">
+      <input id="ipInput" class="ip-input" type="text" placeholder="Enter an Iranian IPv4 (e.g. 94.184.40.66 or 2.144.29.57)" onkeydown="if(event.key==='Enter') checkIp()">
+      <button id="checkBtn" class="btn-primary" onclick="checkIp()">Check ASN &amp; Path</button>
+    </div>
+    <div id="checkResult" class="result-box"></div>
+  </section>
+
+  <!-- Flowchart + Inspector -->
+  <section class="grid-2">
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">2. BGP Hierarchy &amp; DSR Return-Path Flowchart</h2>
+        <div class="toolbar">
+          <button class="btn active" onclick="filterChart('all', this)">All</button>
+          <button class="btn" onclick="filterChart('PASS', this)">PASS Only</button>
+          <button class="btn" onclick="filterChart('FAIL', this)">FAIL Only</button>
+        </div>
+      </div>
+      <div class="svg-wrap">
+        <svg id="flowSvg" viewBox="0 0 1240 660" width="1240" height="660" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arrGray" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+              <path d="M0,0 L7,3.5 L0,7 Z" fill="#52525b"/>
+            </marker>
+            <marker id="arrGreen" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+              <path d="M0,0 L7,3.5 L0,7 Z" fill="#10b981"/>
+            </marker>
+            <marker id="arrRed" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+              <path d="M0,0 L7,3.5 L0,7 Z" fill="#ef4444"/>
+            </marker>
+            <marker id="arrAmber" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+              <path d="M0,0 L7,3.5 L0,7 Z" fill="#f59e0b"/>
+            </marker>
+          </defs>
+
+          <!-- Level 1 -> Level 2 -->
+          <line x1="620" y1="74" x2="620" y2="114" stroke="#52525b" stroke-width="1.8" marker-end="url(#arrGray)"/>
+
+          <!-- Level 2 (620, 178) -> Level 3 (centers: 260, 515, 735, 945, 1135) -->
+          <path d="M 520 178 C 520 206, 260 198, 260 230" fill="none" stroke="#52525b" stroke-width="1.8" marker-end="url(#arrGray)"/>
+          <path d="M 575 178 C 575 206, 515 198, 515 230" fill="none" stroke="#ef4444" stroke-width="1.8" marker-end="url(#arrRed)"/>
+          <path d="M 620 178 C 620 206, 735 198, 735 230" fill="none" stroke="#f59e0b" stroke-width="1.8" marker-end="url(#arrAmber)"/>
+          <path d="M 665 178 C 665 206, 945 198, 945 230" fill="none" stroke="#ef4444" stroke-width="1.8" marker-end="url(#arrRed)"/>
+          <path d="M 715 178 C 715 206, 1135 198, 1135 230" fill="none" stroke="#10b981" stroke-width="1.8" marker-end="url(#arrGreen)"/>
+
+          <!-- Level 3 DCI (260, 294) -> Level 4 Respina (260, 350) & AbreNik (735, 350) -->
+          <path d="M 260 294 L 260 346" fill="none" stroke="#10b981" stroke-width="2" marker-end="url(#arrGreen)"/>
+          <path d="M 320 294 C 320 322, 735 314, 735 346" fill="none" stroke="#52525b" stroke-width="1.8" marker-end="url(#arrGray)"/>
+
+          <!-- Level 4 Respina (260, 414) -> Level 5 Leafs (95, 275, 455, 645, 1120) -->
+          <path d="M 190 414 C 190 442, 95 434, 95 464" fill="none" stroke="#10b981" stroke-width="2" marker-end="url(#arrGreen)"/>
+          <path d="M 235 414 C 235 442, 275 434, 275 464" fill="none" stroke="#10b981" stroke-width="2" marker-end="url(#arrGreen)"/>
+          <path d="M 285 414 C 285 442, 455 434, 455 464" fill="none" stroke="#10b981" stroke-width="2" marker-end="url(#arrGreen)"/>
+          <path d="M 330 414 C 330 442, 645 434, 645 464" fill="none" stroke="#10b981" stroke-width="2" marker-end="url(#arrGreen)"/>
+          <path d="M 355 414 C 355 448, 1120 430, 1120 464" fill="none" stroke="#f59e0b" stroke-width="1.8" marker-end="url(#arrAmber)"/>
+
+          <!-- Level 4 AbreNik (735, 414) -> Level 5 MizbanDadeh (875, 464) -->
+          <path d="M 735 414 C 735 442, 875 434, 875 464" fill="none" stroke="#f59e0b" stroke-width="2" marker-end="url(#arrAmber)"/>
+
+          <!-- Level 1: Kharej -->
+          <g class="fnode" data-asn="KHAREJ" data-status="GATEWAY" onclick="selectAsn('KHAREJ')">
+            <rect x="495" y="18" width="250" height="56" rx="10" fill="#151922" stroke="#38bdf8" stroke-width="1.5"/>
+            <text x="620" y="41" text-anchor="middle" fill="#38bdf8" font-size="13" font-weight="600">Kharej Spoof Server</text>
+            <text x="620" y="60" text-anchor="middle" fill="#d4d4d8" font-size="12" font-family="Consolas, monospace">132.243.161.53</text>
+          </g>
+
+          <!-- Level 2: TIC -->
+          <g class="fnode" data-asn="49666" data-status="GATEWAY" onclick="selectAsn('49666')">
+            <rect x="470" y="118" width="300" height="60" rx="10" fill="#1b1710" stroke="#f59e0b" stroke-width="1.8"/>
+            <text x="620" y="143" text-anchor="middle" fill="#fbbf24" font-size="13" font-weight="600">Iran Border Gateway (uRPF / Anti-Spoof)</text>
+            <text x="620" y="163" text-anchor="middle" fill="#fde68a" font-size="12" font-family="Consolas, monospace">AS49666 · TIC-GW-AS</text>
+          </g>
+
+          <!-- Level 3 -->
+          <g class="fnode" data-asn="12880" data-status="GATEWAY" onclick="selectAsn('12880')">
+            <rect x="150" y="234" width="220" height="60" rx="10" fill="#151922" stroke="#3f3f46" stroke-width="1.5"/>
+            <text x="260" y="259" text-anchor="middle" fill="#e4e4e7" font-size="13" font-weight="600" font-family="Consolas, monospace">AS12880 · DCI-AS</text>
+            <text x="260" y="279" text-anchor="middle" fill="#a1a1aa" font-size="11.5">Domestic Tier-1 Transit</text>
+          </g>
+
+          <g class="fnode" data-asn="25184" data-status="MIXED" onclick="selectAsn('25184')">
+            <rect x="420" y="234" width="190" height="60" rx="10" fill="#1c160d" stroke="#f59e0b" stroke-width="1.5"/>
+            <text x="515" y="259" text-anchor="middle" fill="#fbbf24" font-size="13" font-weight="600" font-family="Consolas, monospace">AS25184 · Afranet</text>
+            <text x="515" y="279" text-anchor="middle" fill="#fcd34d" font-size="11">MIXED (2/227 /24 PASS)</text>
+          </g>
+
+          <g class="fnode" data-asn="44244" data-status="MIXED" onclick="selectAsn('44244')">
+            <rect x="640" y="234" width="190" height="60" rx="10" fill="#1c160d" stroke="#f59e0b" stroke-width="1.5"/>
+            <text x="735" y="259" text-anchor="middle" fill="#fbbf24" font-size="13" font-weight="600" font-family="Consolas, monospace">AS44244 · Irancell</text>
+            <text x="735" y="279" text-anchor="middle" fill="#fcd34d" font-size="11">MIXED (2.145.0.0/16 PASS)</text>
+          </g>
+
+          <g class="fnode" data-asn="214192" data-status="FAIL" onclick="selectAsn('214192')">
+            <rect x="850" y="234" width="190" height="60" rx="10" fill="#1c1113" stroke="#ef4444" stroke-width="1.5"/>
+            <text x="945" y="259" text-anchor="middle" fill="#f87171" font-size="12" font-weight="600" font-family="Consolas, monospace">AS214192 · AS213807</text>
+            <text x="945" y="279" text-anchor="middle" fill="#fca5a5" font-size="11">EspyrCloud / Tehran · 0/3</text>
+          </g>
+
+          <g class="fnode" data-asn="34412" data-status="PASS" onclick="selectAsn('34412')">
+            <rect x="1055" y="234" width="165" height="60" rx="10" fill="#0d1f1a" stroke="#10b981" stroke-width="1.6"/>
+            <text x="1137" y="259" text-anchor="middle" fill="#34d399" font-size="12.5" font-weight="600" font-family="Consolas, monospace">AS34412 · Saba</text>
+            <text x="1137" y="279" text-anchor="middle" fill="#6ee7b7" font-size="11" font-weight="600">PASS 3/3 (AS43754)</text>
+          </g>
+
+          <!-- Level 4 -->
+          <g class="fnode" data-asn="42337" data-status="PASS" onclick="selectAsn('42337')">
+            <rect x="150" y="350" width="220" height="64" rx="10" fill="#0d1f1a" stroke="#10b981" stroke-width="2"/>
+            <text x="260" y="376" text-anchor="middle" fill="#34d399" font-size="13" font-weight="600" font-family="Consolas, monospace">AS42337 · Respina</text>
+            <text x="260" y="397" text-anchor="middle" fill="#a7f3d0" font-size="11.5">PASS · 109.122.248.85</text>
+          </g>
+
+          <g class="fnode" data-asn="214078" data-status="PASS" onclick="selectAsn('214078')">
+            <rect x="405" y="350" width="195" height="64" rx="10" fill="#0d1f1a" stroke="#10b981" stroke-width="1.6"/>
+            <text x="502" y="376" text-anchor="middle" fill="#34d399" font-size="12.5" font-weight="600" font-family="Consolas, monospace">AS214078 · Pingbaz</text>
+            <text x="502" y="397" text-anchor="middle" fill="#a7f3d0" font-size="11">PASS 2/2 · 87.107.168.x</text>
+          </g>
+
+          <g class="fnode" data-asn="205207" data-status="GATEWAY" onclick="selectAsn('205207')">
+            <rect x="630" y="350" width="210" height="64" rx="10" fill="#151922" stroke="#3f3f46" stroke-width="1.5"/>
+            <text x="735" y="376" text-anchor="middle" fill="#e4e4e7" font-size="13" font-weight="600" font-family="Consolas, monospace">AS205207 · AbreNik</text>
+            <text x="735" y="397" text-anchor="middle" fill="#a1a1aa" font-size="11.5">Primary Upstream: AS24631</text>
+          </g>
+
+          <g class="fnode" data-asn="60631" data-status="PASS" onclick="selectAsn('60631')">
+            <rect x="860" y="350" width="175" height="64" rx="10" fill="#0d1f1a" stroke="#10b981" stroke-width="1.6"/>
+            <text x="947" y="376" text-anchor="middle" fill="#34d399" font-size="12.5" font-weight="600" font-family="Consolas, monospace">AS60631 · ParsPack</text>
+            <text x="947" y="397" text-anchor="middle" fill="#a7f3d0" font-size="11">PASS 2/2 · 94.184.11.x</text>
+          </g>
+
+          <g class="fnode" data-asn="215633" data-status="PASS" onclick="selectAsn('215633')">
+            <rect x="1050" y="350" width="175" height="64" rx="10" fill="#0d1f1a" stroke="#10b981" stroke-width="1.6"/>
+            <text x="1137" y="376" text-anchor="middle" fill="#34d399" font-size="12" font-weight="600" font-family="Consolas, monospace">AbrBaran / Nahor-1</text>
+            <text x="1137" y="397" text-anchor="middle" fill="#a7f3d0" font-size="11">PASS 2/2 · 62.60.188/223</text>
+          </g>
+
+          <!-- Level 5: Leaf Nodes -->
+          <g class="fnode" data-asn="219466" data-status="PASS" onclick="selectAsn('219466')">
+            <rect x="15" y="468" width="160" height="72" rx="10" fill="#0d1f1a" stroke="#10b981" stroke-width="1.6"/>
+            <text x="95" y="492" text-anchor="middle" fill="#34d399" font-size="12.5" font-weight="600" font-family="Consolas, monospace">AS219466</text>
+            <text x="95" y="511" text-anchor="middle" fill="#e4e4e7" font-size="11">MehranHost · 94.184.40.x</text>
+            <text x="95" y="529" text-anchor="middle" fill="#6ee7b7" font-size="11" font-weight="600">PASS 3/3</text>
+          </g>
+
+          <g class="fnode" data-asn="49556" data-status="PASS" onclick="selectAsn('49556')">
+            <rect x="195" y="468" width="160" height="72" rx="10" fill="#0d1f1a" stroke="#10b981" stroke-width="1.6"/>
+            <text x="275" y="492" text-anchor="middle" fill="#34d399" font-size="12.5" font-weight="600" font-family="Consolas, monospace">AS49556</text>
+            <text x="275" y="511" text-anchor="middle" fill="#e4e4e7" font-size="11">Webdade · 185.27.45.27</text>
+            <text x="275" y="529" text-anchor="middle" fill="#6ee7b7" font-size="11" font-weight="600">PASS 3/3</text>
+          </g>
+
+          <g class="fnode" data-asn="214567" data-status="PASS" onclick="selectAsn('214567')">
+            <rect x="375" y="468" width="165" height="72" rx="10" fill="#0d1f1a" stroke="#10b981" stroke-width="1.6"/>
+            <text x="457" y="492" text-anchor="middle" fill="#34d399" font-size="12.5" font-weight="600" font-family="Consolas, monospace">AS214567</text>
+            <text x="457" y="511" text-anchor="middle" fill="#e4e4e7" font-size="11">MitralHost · 109.122.251.x</text>
+            <text x="457" y="529" text-anchor="middle" fill="#6ee7b7" font-size="11" font-weight="600">PASS (Production)</text>
+          </g>
+
+          <g class="fnode" data-asn="202468" data-status="PASS" onclick="selectAsn('202468')">
+            <rect x="560" y="468" width="170" height="72" rx="10" fill="#0d1f1a" stroke="#10b981" stroke-width="1.6"/>
+            <text x="645" y="492" text-anchor="middle" fill="#34d399" font-size="12.5" font-weight="600" font-family="Consolas, monospace">AS202468</text>
+            <text x="645" y="511" text-anchor="middle" fill="#e4e4e7" font-size="11">AbrArvan · 37.152.178.x</text>
+            <text x="645" y="529" text-anchor="middle" fill="#6ee7b7" font-size="11" font-weight="600">PASS 3/3</text>
+          </g>
+
+          <g class="fnode" data-asn="213953" data-status="MIXED" onclick="selectAsn('213953')">
+            <rect x="755" y="468" width="240" height="72" rx="10" fill="#1c160d" stroke="#f59e0b" stroke-width="1.6"/>
+            <text x="875" y="492" text-anchor="middle" fill="#fbbf24" font-size="12.5" font-weight="600" font-family="Consolas, monospace">AS213953 · MizbanDadeh</text>
+            <text x="875" y="511" text-anchor="middle" fill="#e4e4e7" font-size="11">88.218.16 / 193.228.169 PASS · 2x FAIL</text>
+            <text x="875" y="529" text-anchor="middle" fill="#fcd34d" font-size="11" font-weight="600">MIXED (Per-Prefix)</text>
+          </g>
+
+          <g class="fnode" data-asn="214922" data-status="MIXED" onclick="selectAsn('214922')">
+            <rect x="1015" y="468" width="210" height="72" rx="10" fill="#1c160d" stroke="#f59e0b" stroke-width="1.6"/>
+            <text x="1120" y="492" text-anchor="middle" fill="#fbbf24" font-size="12" font-weight="600" font-family="Consolas, monospace">AS214922 · ManageIt</text>
+            <text x="1120" y="511" text-anchor="middle" fill="#e4e4e7" font-size="11">85.133.202.x PASS · 5x FAIL</text>
+            <text x="1120" y="529" text-anchor="middle" fill="#fcd34d" font-size="11" font-weight="600">MIXED (Per-Prefix)</text>
+          </g>
+
+          <!-- Level 6 -->
+          <g class="fnode" data-asn="213727" data-status="MIXED" onclick="selectAsn('213727')">
+            <rect x="15" y="570" width="265" height="72" rx="10" fill="#1c160d" stroke="#f59e0b" stroke-width="1.6"/>
+            <text x="147" y="594" text-anchor="middle" fill="#fbbf24" font-size="12" font-weight="600" font-family="Consolas, monospace">AS213727 · Varesh Cloud</text>
+            <text x="147" y="613" text-anchor="middle" fill="#e4e4e7" font-size="11">91.102.127 &amp; 178.239.159 PASS · 5x FAIL</text>
+            <text x="147" y="631" text-anchor="middle" fill="#fcd34d" font-size="11" font-weight="600">MIXED (2/7 Prefixes)</text>
+          </g>
+        </svg>
+      </div>
+    </div>
+
+    <!-- Node Inspector -->
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">Node Inspector</h2>
+      </div>
+      <div id="inspector" class="inspector-box"></div>
+      <div class="inspector-box" style="margin-top:14px;">
+        <div style="font-weight:600; color:#fff; margin-bottom:6px;">Classification Rules</div>
+        <div class="kv">• <b style="color:var(--green)">PASS:</b> ASN or IP directly verified to pass DSR return packets.</div>
+        <div class="kv">• <b style="color:var(--red)">FAIL:</b> ASN or IP verified to drop DSR return packets at the border.</div>
+        <div class="kv">• <b style="color:var(--amber)">Uncertain:</b> Any untested ASN returns <i>Uncertain</i> without speculation.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tested IPs Table -->
+  <section class="card">
+    <div class="card-head">
+      <h2 class="card-title">3. Verified IP &amp; ASN Registry</h2>
+      <div class="toolbar">
+        <input id="searchInput" class="search" type="text" placeholder="Filter by IP, ASN, holder..." oninput="renderTable()">
+        <button class="btn active" onclick="setTableFilter('all', this)">All</button>
+        <button class="btn" onclick="setTableFilter('PASS', this)">PASS</button>
+        <button class="btn" onclick="setTableFilter('FAIL', this)">FAIL</button>
+      </div>
+    </div>
+    <div style="overflow-x:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>IP Address</th>
+            <th>ASN</th>
+            <th>Holder</th>
+            <th>Primary Upstream</th>
+            <th>Status</th>
+            <th>Notes</th>
+          </tr>
+        </thead>
+        <tbody id="tableBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+</div>
+
+<script src="./data.js"></script>
+<script>
+const { knownPrefixes = {}, knownAsns, transitAsns, testedIps } = window.DSR_DATA;
+let tableFilter = "all";
+
+function initStats() {
+  const passCount = Object.values(knownAsns).filter(a => a.status === "PASS").length;
+  const failCount = Object.values(knownAsns).filter(a => a.status === "FAIL").length;
+  document.getElementById("statPass").textContent = `${passCount} Verified ASNs (PASS)`;
+  document.getElementById("statFail").textContent = `${failCount} Blocked ASNs (FAIL)`;
+}
+
+function highlightNode(asn) {
+  document.querySelectorAll("#flowSvg .fnode").forEach(el => {
+    el.classList.toggle("highlighted", el.getAttribute("data-asn") === String(asn));
+  });
+}
+
+function selectAsn(asn) {
+  highlightNode(asn);
+  const el = document.getElementById("inspector");
+  if (asn === "KHAREJ") {
+    el.innerHTML = `
+      <div style="font-weight:600; color:#38bdf8; margin-bottom:8px;" class="mono">132.243.161.53 · Kharej Spoof Source</div>
+      <div class="kv"><b>Role:</b> Raw socket (<span class="mono">IP_HDRINCL</span>) test sender</div>
+      <div class="kv">Sends 3 TCP SYN packets with <span class="mono">src = target_ip</span> toward Iran to verify border uRPF behavior.</div>
+    `;
+    return;
+  }
+  const info = knownAsns[asn] || transitAsns[asn];
+  if (!info) return;
+  const badgeCls = info.status === "PASS" ? "b-pass" : (info.status === "FAIL" ? "b-fail" : (info.status === "MIXED" ? "b-mixed" : "b-neutral"));
+  el.innerHTML = `
+    <div style="font-weight:600; color:#fff; margin-bottom:8px;" class="mono">AS${asn} — ${info.label}</div>
+    <div class="kv"><b>Status:</b> <span class="badge ${badgeCls}">${info.status}</span></div>
+    <div class="kv"><b>BGP Upstreams:</b> <span class="mono">${info.upstreams}</span></div>
+    <div class="kv"><b>Tested IPs:</b> <span class="mono">${info.ips.length ? info.ips.join(", ") : "—"}</span></div>
+    <div class="kv" style="margin-top:10px; color:var(--text);">${info.summary}</div>
+  `;
+}
+
+function filterChart(mode, btn) {
+  btn.parentElement.querySelectorAll(".btn").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+  document.querySelectorAll("#flowSvg .fnode").forEach(el => {
+    const st = el.getAttribute("data-status");
+    const show = mode === "all" || st === "GATEWAY" || st === mode;
+    el.style.opacity = show ? "1" : "0.18";
+  });
+}
+
+function setTableFilter(mode, btn) {
+  tableFilter = mode;
+  btn.parentElement.querySelectorAll(".btn").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+  renderTable();
+}
+
+function renderTable() {
+  const q = (document.getElementById("searchInput").value || "").trim().toLowerCase();
+  document.getElementById("tableBody").innerHTML = testedIps
+    .filter(r => tableFilter === "all" || r.result === tableFilter)
+    .filter(r => !q || (r.ip + r.asn + r.holder + r.upstream + r.note).toLowerCase().includes(q))
+    .map(r => `
+      <tr>
+        <td class="mono">${r.ip}</td>
+        <td class="mono">${r.asn}</td>
+        <td>${r.holder}</td>
+        <td class="mono">${r.upstream}</td>
+        <td><span class="badge ${r.result === 'PASS' ? 'b-pass' : 'b-fail'}">${r.result}</span></td>
+        <td style="color:var(--muted)">${r.note}</td>
+      </tr>
+    `).join("");
+}
+
+function ipToInt(ip) {
+  return ip.split(".").reduce((acc, oct) => ((acc << 8) | (parseInt(oct, 10) & 255)) >>> 0, 0);
+}
+
+function findPrefixMatch(ip, announcedPrefix) {
+  if (knownPrefixes[announcedPrefix]) return knownPrefixes[announcedPrefix];
+  const ipInt = ipToInt(ip);
+  let best = null;
+  let bestMask = -1;
+  for (const [cidr, info] of Object.entries(knownPrefixes)) {
+    const [netStr, maskStr] = cidr.split("/");
+    const maskLen = parseInt(maskStr, 10);
+    const mask = maskLen === 0 ? 0 : (0xffffffff << (32 - maskLen)) >>> 0;
+    if (((ipInt & mask) >>> 0) === ((ipToInt(netStr) & mask) >>> 0) && maskLen > bestMask) {
+      best = info;
+      bestMask = maskLen;
+    }
+  }
+  return best;
+}
+
+async function checkIp() {
+  const ip = document.getElementById("ipInput").value.trim();
+  const box = document.getElementById("checkResult");
+  const btn = document.getElementById("checkBtn");
+
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
+    box.className = "result-box show unknown";
+    box.innerHTML = `Please enter a valid IPv4 address (e.g. <span class="mono">94.184.40.66</span>).`;
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = "Querying RIPE Stat...";
+  box.className = "result-box show";
+  box.innerHTML = `Fetching live BGP prefix and ASN data from <span class="mono">stat.ripe.net</span>...`;
+
+  try {
+    const niResp = await fetch(`https://stat.ripe.net/data/network-info/data.json?resource=${encodeURIComponent(ip)}`);
+    const niData = (await niResp.json()).data || {};
+    const asns = niData.asns || [];
+    const exactIp = testedIps.find(x => x.ip === ip);
+    const exactPrefix = findPrefixMatch(ip, niData.prefix || "");
+    const fallbackAsn = (exactPrefix && exactPrefix.asn) || (exactIp && String(exactIp.asn || "").replace(/^AS/i, "")) || "";
+    const asn = asns.length ? String(asns[0]) : fallbackAsn;
+    const prefix = niData.prefix || (exactIp && exactIp.upstream) || "Unknown";
+
+    if (!asn) {
+      box.className = "result-box show unknown";
+      box.innerHTML = `<b>Uncertain:</b> No active origin ASN found in BGP for <span class="mono">${ip}</span>.`;
+      highlightNode("");
+      return;
+    }
+
+    const [ovResp, nbResp] = await Promise.all([
+      fetch(`https://stat.ripe.net/data/as-overview/data.json?resource=AS${asn}`),
+      fetch(`https://stat.ripe.net/data/asn-neighbours/data.json?resource=AS${asn}`)
+    ]);
+    const holder = ((await ovResp.json()).data || {}).holder || (exactIp && exactIp.holder) || "Unknown";
+    const neighbours = (((await nbResp.json()).data || {}).neighbours || [])
+      .filter(n => n.type === "left")
+      .sort((a, b) => b.power - a.power)
+      .slice(0, 6)
+      .map(n => `AS${n.asn} (${n.power})`);
+
+    const known = knownAsns[asn];
+
+    if (exactIp) {
+      const cls = exactIp.result === "PASS" ? "pass" : "fail";
+      const headline = exactIp.result === "PASS"
+        ? "PASS — This exact IP passed live DSR testing."
+        : "FAIL — This exact IP was blocked at the border in live testing.";
+      box.className = `result-box show ${cls}`;
+      box.innerHTML = buildResultHtml(ip, prefix, asn, holder, neighbours, headline, exactIp.note);
+      selectAsn(asn);
+    } else if (exactPrefix) {
+      const cls = exactPrefix.status === "PASS" ? "pass" : "fail";
+      const headline = exactPrefix.status === "PASS"
+        ? `LIKELY PASS — Prefix ${prefix} (AS${asn}) passed live DSR testing.`
+        : `LIKELY FAIL — Prefix ${prefix} (AS${asn}) failed live DSR testing.`;
+      box.className = `result-box show ${cls}`;
+      box.innerHTML = buildResultHtml(ip, prefix, asn, holder, neighbours, headline, exactPrefix.note);
+      selectAsn(asn);
+    } else if (known && known.status !== "MIXED") {
+      const cls = known.status === "PASS" ? "pass" : "fail";
+      const headline = known.status === "PASS"
+        ? `LIKELY PASS — AS${asn} (${known.label}) is in our verified PASS list.`
+        : `LIKELY FAIL — AS${asn} (${known.label}) is in our verified FAIL list.`;
+      box.className = `result-box show ${cls}`;
+      box.innerHTML = buildResultHtml(ip, prefix, asn, holder, neighbours, headline, known.summary);
+      selectAsn(asn);
+    } else if (known && known.status === "MIXED") {
+      box.className = "result-box show unknown";
+      box.innerHTML = buildResultHtml(
+        ip, prefix, asn, holder, neighbours,
+        `UNCERTAIN — AS${asn} (${known.label}) has mixed per-prefix DSR results.`,
+        `${known.summary} Prefix ${prefix} has not been tested yet.`
+      );
+      selectAsn(asn);
+    } else {
+      box.className = "result-box show unknown";
+      box.innerHTML = buildResultHtml(
+        ip, prefix, asn, holder, neighbours,
+        `UNCERTAIN — AS${asn} has not been live-tested yet.`,
+        "No prediction is made for untested ASNs. Run a live raw-packet DSR test to classify this ASN."
+      );
+      highlightNode("");
+    }
+  } catch (err) {
+    box.className = "result-box show unknown";
+    box.innerHTML = `Error querying <span class="mono">stat.ripe.net</span>: <span class="mono">${err.message}</span>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Check ASN & Path";
+  }
+}
+
+function buildResultHtml(ip, prefix, asn, holder, neighbours, headline, note) {
+  return `
+    <div style="font-size:14.5px; font-weight:600; color:#fff; margin-bottom:8px;">${headline}</div>
+    <div class="kv"><b>IP:</b> <span class="mono">${ip}</span> &nbsp;·&nbsp; <b>Prefix:</b> <span class="mono">${prefix}</span></div>
+    <div class="kv"><b>Origin ASN:</b> <span class="mono">AS${asn}</span> &nbsp;·&nbsp; <b>Holder:</b> ${holder}</div>
+    <div class="kv"><b>BGP Upstreams:</b> <span class="mono">${neighbours.length ? neighbours.join(", ") : "—"}</span></div>
+    <div class="kv" style="color:var(--text); margin-top:8px;">${note}</div>
+  `;
+}
+
+initStats();
+renderTable();
+selectAsn("42337");
+</script>
+</body>
+</html>
