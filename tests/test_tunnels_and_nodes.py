@@ -5157,7 +5157,18 @@ class TestXhttpSplitRelay(unittest.TestCase):
         self.assertIn("recentEnteringTunnelKeys.clear();", draw_wires_body)
         render_canvas_body = canvas_js.split("export function renderTunnelsCanvas(", 1)[1].split("export function initTunnelsCanvas(", 1)[0]
         self.assertNotIn("recentEnteringTunnelKeys.clear();", render_canvas_body)
-        self.assertIn("if (mySeq === workspaceFetchSeq) setCanvasLoadingState(false);", tunnels_js)
+        self.assertIn("clearCanvasSyncPill(mySeq);", tunnels_js)
+        for sync_tok in ("showCanvasSyncPill", "clearCanvasSyncPill", "activeVisibleSyncTimers", "pendingDeleteNodeIds", "findMatchingTunnelIndex", "replacePairKey"):
+            self.assertIn(sync_tok, tunnels_js)
+        self.assertNotIn("is-pending-delete", del_node_block)
+        self.assertIn("animateCanvasTransition(", del_node_block)
+        self.assertIn("parseJsonSafe(res)", del_node_block)
+        self.assertIn("affectedTunnels", del_node_block)
+        save_node_block = tunnels_js.split("async function handleSaveNodeForm", 1)[1].split("async function _probeExistingNode", 1)[0]
+        self.assertIn("animateCanvasTransition(", save_node_block)
+        poll_job_block = tunnels_js.split("async function pollModalJobProgress", 1)[1].split("function pollTunnelDeploymentJob", 1)[0]
+        self.assertIn("animateCanvasTransition(", poll_job_block)
+        self.assertIn("findMatchingTunnelIndex(", poll_job_block)
         for sec_tok in ('"ca_pem"', '"uuid"', '"api_key"'):
             self.assertIn(sec_tok, tunnels_js)
 
@@ -5265,6 +5276,60 @@ class TestXhttpSplitRelay(unittest.TestCase):
                 self.assertEqual(snap["tunnels"][0]["pair_id"], "gre_fou:primary:9->kh-1:9")
         finally:
             td.invalidate_tunnel_discovery_cache()
+
+    def test_tunnels_crud_helpers_and_sync_pill_edge_cases(self):
+        """Verifies sync pill tracking, modal reset hygiene, and node/tunnel CRUD helper edge cases."""
+        import shutil
+        import subprocess
+        from pathlib import Path
+
+        root = Path(REPO_ROOT)
+        tunnels_js = (root / "web" / "js" / "modules" / "tunnels.js").read_text(encoding="utf-8")
+
+        begin_block = tunnels_js.split("function beginModalJobTracking(", 1)[1].split("function closeJobProgressModal(", 1)[0]
+        self.assertIn('modal.dataset.completedPairId = "";', begin_block)
+        self.assertIn('modal.dataset.rebuildPairKey = "";', begin_block)
+
+        reset_block = tunnels_js.split("export function resetTunnelsWorkspaceState()", 1)[1].split("function _stripSnapshotSecrets(", 1)[0]
+        self.assertIn("clearCanvasSyncPill();", reset_block)
+        self.assertIn("pendingDeleteNodeIds.clear();", reset_block)
+        self.assertIn("pendingDeleteTunnelKeys.clear();", reset_block)
+
+        node_bin = shutil.which("node")
+        if node_bin:
+            pair_key_fn = "function getTunnelPairKey(" + tunnels_js.split("function getTunnelPairKey(", 1)[1].split("function _stripDeletedNodesFromTunnels(", 1)[0]
+            strip_fn = "function _stripDeletedNodesFromTunnels(" + tunnels_js.split("function _stripDeletedNodesFromTunnels(", 1)[1].split("function findMatchingTunnelIndex(", 1)[0]
+            find_fn = "function findMatchingTunnelIndex(" + tunnels_js.split("function findMatchingTunnelIndex(", 1)[1].split("function setModalLoading(", 1)[0]
+
+            js_script = (
+                f"{pair_key_fn}\n{strip_fn}\n{find_fn}\n"
+                "const assertEq = (a, b, label) => {"
+                "  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(label + ': ' + JSON.stringify(a) + ' != ' + JSON.stringify(b));"
+                "};"
+                "assertEq(_stripDeletedNodesFromTunnels(null, new Set(['n1'])), [], 'null list');"
+                "const tuns = ["
+                "  { pair_id: 'p1', protocol: 'gre_fou', paired: true, iran: { node_id: 'primary', id: 1 }, kharej: { node_id: 'kh1', id: 1 } },"
+                "  { pair_id: 'p2', protocol: 'ipip_fou', paired: false, iran: null, kharej: { node_id: 'kh1', id: 2 } },"
+                "  { pair_id: 'p3', protocol: 'tcp_tun', paired: true, iran: { node_id: 'primary', id: 3 }, kharej: { node_id: 'kh2', id: 3 } },"
+                "];"
+                "const stripped = _stripDeletedNodesFromTunnels(tuns, new Set(['kh1']));"
+                "assertEq(stripped.length, 2, 'drops kh1-only tunnel while unpairing paired p1');"
+                "assertEq(stripped[0].paired, false, 'p1 becomes unpaired');"
+                "assertEq(stripped[0].kharej, null, 'p1 kharej nulled');"
+                "assertEq(stripped[0].iran.node_id, 'primary', 'p1 iran preserved');"
+                "assertEq(stripped[1].pair_id, 'p3', 'p3 untouched');"
+                "const list = ["
+                "  { protocol: 'gre_fou', iran: { node_id: 'primary', id: 5 }, kharej: { node_id: 'kh1', id: 5 } },"
+                "  { pair_id: 'ipip_fou:primary:2->kh2:2', protocol: 'ipip_fou', iran: { node_id: 'primary', id: 2 }, kharej: { node_id: 'kh2', id: 2 } },"
+                "];"
+                "assertEq(findMatchingTunnelIndex(list, { pair_id: 'gre_fou:primary:5->kh1:5', protocol: 'gre_fou', iran: { node_id: 'primary', id: 5 }, kharej: { node_id: 'kh1', id: 5 } }, 'gre_fou:0'), 0, 'replacePairKey match');"
+                "assertEq(findMatchingTunnelIndex(list, { pair_id: 'gre_fou:primary:5->kh1:5', protocol: 'gre_fou', iran: { node_id: 'primary', id: 5 }, kharej: { node_id: 'kh1', id: 5 } }, ''), 0, 'endpoint identity match');"
+                "assertEq(findMatchingTunnelIndex(list, { pair_id: 'ipip_fou:primary:2->kh2:2' }, ''), 1, 'pair_id match');"
+                "assertEq(findMatchingTunnelIndex(list, { pair_id: 'missing', protocol: 'udp_rotate', iran: { node_id: 'primary', id: 9 }, kharej: { node_id: 'kh2', id: 9 } }, ''), -1, 'unmatched returns -1');"
+                "console.log('OK');"
+            )
+            proc = subprocess.run([node_bin, "-e", js_script], capture_output=True, text=True, check=True)
+            self.assertEqual(proc.stdout.strip(), "OK")
 
 
 if __name__ == "__main__":
