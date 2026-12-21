@@ -159,6 +159,11 @@ import {
     initGlobalFailoverSettings,
     syncGlobalFailoverSettings
 } from "./js/modules/failover_policies.js";
+import {
+    initDsrRoutingSection,
+    loadDsrRoutingWorkspace,
+    resetDsrRoutingState
+} from "./js/modules/dsr_routing.js";
 
 // Re-expose public functions on window for inline HTML event handlers (e.g. onclick="...")
 window.openAddRuleModal = openAddRuleModal;
@@ -172,6 +177,7 @@ window.loadNetworkQualityMetrics = loadNetworkQualityMetrics;
 window.copyRuleJson = copyRuleJson;
 window.copyCategoryJson = copyCategoryJson;
 window.loadTunnelsWorkspace = loadTunnelsWorkspace;
+window.loadDsrRoutingWorkspace = loadDsrRoutingWorkspace;
 window.openAddNodeModal = openAddNodeModal;
 window.openEditNodeModal = openEditNodeModal;
 window.refreshNodeItem = refreshNodeItem;
@@ -445,6 +451,8 @@ async function startAuthenticatedSession(username) {
         if (typeof window.loadOverviewTrafficChart === "function") criticalTasks.push(window.loadOverviewTrafficChart());
     } else if (activeSec === "tunnels" && typeof window.loadTunnelsWorkspace === "function") {
         criticalTasks.push(window.loadTunnelsWorkspace(false));
+    } else if (activeSec === "routing" && typeof window.loadDsrRoutingWorkspace === "function") {
+        criticalTasks.push(window.loadDsrRoutingWorkspace(false));
     }
     await Promise.allSettled(criticalTasks);
     setTimeout(() => {
@@ -468,6 +476,7 @@ function stopAuthenticatedSession() {
         statusPollInterval = null;
     }
     resetTunnelsWorkspaceState();
+    resetDsrRoutingState();
 }
 
 if (typeof window !== "undefined") {
@@ -498,6 +507,7 @@ async function initApp() {
     initLogs();
     initApiKeysManager();
     initTunnelsSection();
+    initDsrRoutingSection();
     initGlobalFailoverSettings(fetchStatus);
     window.addEventListener("xfwd:refresh-status", () => {
         fetchStatus();

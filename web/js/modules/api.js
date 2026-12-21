@@ -5,8 +5,8 @@
 import { showToast } from "./utils.js";
 
 // Valid SPA section path segments (hash-free clean URL routing)
-export const VALID_SECTIONS = ["rules", "overview", "traffic", "tunnels", "services", "security", "updates", "logs"];
-const SECTION_SUFFIX_RE = /\/(rules|overview|traffic|tunnels|services|security|updates|logs)$/i;
+export const VALID_SECTIONS = ["rules", "overview", "traffic", "tunnels", "routing", "services", "security", "updates", "logs"];
+const SECTION_SUFFIX_RE = /\/(rules|overview|traffic|tunnels|routing|services|security|updates|logs)$/i;
 
 // Dynamically compute base path & API prefix (supports custom security secret paths & section subpaths)
 const rawCleanPath = window.location.pathname.replace(/\/index\.html?$/i, "").replace(/\/+$/, "");
@@ -17,7 +17,7 @@ export const API_BASE = BASE_PATH ? `${BASE_PATH}/api` : "/api";
 if (typeof window !== "undefined" && typeof window.fetch === "function") {
     const _nativeFetch = window.fetch;
     // Endpoints allowed extra time (90s) for remote SSH/update/bulk sync or 50-probe sweeps
-    const _LONG_API_RE = /\/api\/(?:v1\/)?(?:system\/(?:update|optimize|transport-test|spoof-test)|services\/restart|tunnels|nodes|test-loss|test-target|metrics\/trigger-round|import|config\/import|rules\/bulk-edit)(?=\/|\?|$)/;
+    const _LONG_API_RE = /\/api\/(?:v1\/)?(?:system\/(?:update|optimize|transport-test|spoof-test)|services\/restart|tunnels|nodes|dsr-routing|test-loss|test-target|metrics\/trigger-round|import|config\/import|rules\/bulk-edit)(?=\/|\?|$)/;
     window.fetch = async function (resource, init = {}) {
         let url = "";
         if (typeof resource === "string") {

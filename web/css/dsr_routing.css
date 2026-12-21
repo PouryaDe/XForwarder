@@ -1,0 +1,571 @@
+/* ==========================================================================
+   XForwarder - DSR Return Routing & Detour Manager Stylesheet
+   Reuses global Purple-Indigo design tokens for seamless Dark/Light & RTL parity.
+   ========================================================================== */
+
+.dsr-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 18px;
+}
+
+.dsr-subtitle {
+    margin: 4px 0 0;
+    font-size: 0.86rem;
+    color: var(--ink-2);
+    line-height: 1.5;
+}
+
+/* ── Hero IP / Prefix Tester Card ─────────────────────────────────────── */
+.dsr-tester-card {
+    background: var(--bg-card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 20px 22px;
+    margin-bottom: 18px;
+    box-shadow: inset 0 1px 0 var(--edge), 0 16px 36px -26px rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(20px);
+}
+
+[data-theme="light"] .dsr-tester-card {
+    box-shadow: inset 0 1px 0 var(--edge), 0 14px 32px -24px rgba(20, 16, 48, 0.14);
+}
+
+.dsr-tester-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+    flex-wrap: wrap;
+}
+
+.dsr-tester-title {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--ink);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.dsr-tester-desc {
+    margin: 4px 0 0;
+    font-size: 0.83rem;
+    color: var(--ink-2);
+}
+
+.dsr-tester-form {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+.dsr-tester-input-wrap {
+    position: relative;
+    flex: 1 1 260px;
+    min-width: 210px;
+}
+
+.dsr-tester-input-wrap .input-icon {
+    position: absolute;
+    top: 50%;
+    left: 14px;
+    transform: translateY(-50%);
+    color: var(--ink-3);
+    pointer-events: none;
+    display: inline-flex;
+}
+
+[dir="rtl"] .dsr-tester-input-wrap .input-icon {
+    left: auto;
+    right: 14px;
+}
+
+.dsr-tester-input {
+    width: 100%;
+    height: 44px;
+    padding: 0 14px 0 40px;
+    border-radius: 12px;
+    border: 1px solid var(--line-strong);
+    background: var(--raise);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: 0.92rem;
+    direction: ltr;
+    text-align: left;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease;
+    box-sizing: border-box;
+}
+
+[dir="rtl"] .dsr-tester-input {
+    padding: 0 40px 0 14px;
+}
+
+.dsr-tester-input:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(139, 116, 255, 0.18);
+}
+
+.dsr-tester-btn {
+    height: 44px;
+    padding: 0 20px;
+    white-space: nowrap;
+}
+
+.dsr-test-result {
+    margin-top: 16px;
+}
+
+.dsr-verdict-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: var(--raise-2);
+    flex-wrap: wrap;
+}
+
+.dsr-verdict-banner.is-healthy {
+    border-color: rgba(53, 224, 176, 0.42);
+    background: rgba(53, 224, 176, 0.08);
+}
+
+.dsr-verdict-banner.is-warning {
+    border-color: rgba(255, 182, 72, 0.45);
+    background: rgba(255, 182, 72, 0.09);
+}
+
+.dsr-verdict-banner.is-disrupted {
+    border-color: rgba(255, 107, 87, 0.48);
+    background: rgba(255, 107, 87, 0.1);
+}
+
+.dsr-verdict-text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.dsr-verdict-title {
+    font-weight: 700;
+    font-size: 0.94rem;
+    color: var(--ink);
+}
+
+.dsr-verdict-sub {
+    font-size: 0.82rem;
+    color: var(--ink-2);
+    line-height: 1.45;
+}
+
+.dsr-verdict-actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+.dsr-test-node-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));
+    gap: 10px;
+    margin-top: 12px;
+}
+
+.dsr-test-node-card {
+    background: var(--raise);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.dsr-test-node-card.is-bad {
+    border-color: rgba(255, 107, 87, 0.42);
+}
+
+.dsr-test-node-card.is-ok {
+    border-color: rgba(53, 224, 176, 0.25);
+}
+
+.dsr-test-node-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.dsr-node-name {
+    font-weight: 650;
+    font-size: 0.86rem;
+    color: var(--ink);
+}
+
+.dsr-test-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.dsr-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    line-height: 1.2;
+    border: 1px solid var(--line);
+    background: var(--raise-2);
+    color: var(--ink-2);
+    white-space: nowrap;
+}
+
+.dsr-chip.is-green {
+    color: var(--accent-emerald);
+    border-color: rgba(53, 224, 176, 0.35);
+    background: rgba(53, 224, 176, 0.1);
+}
+
+.dsr-chip.is-amber {
+    color: var(--accent-amber);
+    border-color: rgba(255, 182, 72, 0.35);
+    background: rgba(255, 182, 72, 0.1);
+}
+
+.dsr-chip.is-red {
+    color: var(--accent-rose);
+    border-color: rgba(255, 107, 87, 0.38);
+    background: rgba(255, 107, 87, 0.1);
+}
+
+.dsr-chip.is-violet {
+    color: var(--accent-text, var(--accent));
+    border-color: rgba(139, 116, 255, 0.38);
+    background: rgba(139, 116, 255, 0.12);
+}
+
+.dsr-hops-line {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    color: var(--ink-3);
+    direction: ltr;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ── Workspace Tabs & Toolbars ────────────────────────────────────────── */
+.dsr-workspace-tabs {
+    display: inline-flex;
+    gap: 6px;
+    padding: 5px;
+    border-radius: 12px;
+    background: var(--raise);
+    border: 1px solid var(--line);
+    margin-bottom: 14px;
+    flex-wrap: wrap;
+}
+
+.dsr-tab-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 0.84rem;
+    font-weight: 600;
+    padding: 8px 14px;
+    border-radius: 9px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 0.16s ease, color 0.16s ease;
+}
+
+.dsr-tab-btn:hover {
+    color: var(--ink);
+    background: var(--raise-2);
+}
+
+.dsr-tab-btn.active {
+    background: var(--accent);
+    color: var(--accent-ink);
+}
+
+.dsr-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+
+.dsr-toolbar-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.dsr-search-input,
+.dsr-select,
+.dsr-num-input {
+    height: 36px;
+    border-radius: 10px;
+    border: 1px solid var(--line-strong);
+    background: var(--raise);
+    color: var(--ink);
+    font-size: 0.84rem;
+    padding: 0 12px;
+    box-sizing: border-box;
+}
+
+.dsr-search-input {
+    min-width: 210px;
+    font-family: var(--font-mono);
+    direction: ltr;
+    text-align: left;
+}
+
+.dsr-num-input {
+    width: 78px;
+    text-align: center;
+    font-family: var(--font-mono);
+}
+
+.dsr-select {
+    padding-inline-end: 30px;
+}
+
+/* ── Tables & Cards ───────────────────────────────────────────────────── */
+.dsr-panel-card {
+    background: var(--bg-card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 16px 18px;
+    box-shadow: inset 0 1px 0 var(--edge), 0 16px 36px -26px rgba(0, 0, 0, 0.55);
+}
+
+[data-theme="light"] .dsr-panel-card {
+    box-shadow: inset 0 1px 0 var(--edge), 0 14px 32px -24px rgba(20, 16, 48, 0.14);
+}
+
+.dsr-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.dsr-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.84rem;
+}
+
+.dsr-table th {
+    text-align: start;
+    padding: 10px 12px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--ink-3);
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+}
+
+.dsr-table td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+    color: var(--ink);
+}
+
+.dsr-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+.dsr-table tbody tr:hover {
+    background: rgba(139, 116, 255, 0.04);
+}
+
+.dsr-cidr-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 8px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--ink);
+    direction: ltr;
+    unicode-bidi: embed;
+}
+
+.dsr-targets-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.dsr-row-actions {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+}
+
+.dsr-nodes-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+    gap: 14px;
+}
+
+.dsr-node-card {
+    background: var(--bg-card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.dsr-node-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.dsr-iface-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.dsr-iface-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--raise);
+    border: 1px solid var(--line);
+    font-size: 0.8rem;
+}
+
+.dsr-empty-state {
+    text-align: center;
+    padding: 36px 20px;
+    color: var(--ink-2);
+}
+
+.dsr-empty-state h3 {
+    margin: 0 0 8px;
+    font-size: 1rem;
+    color: var(--ink);
+}
+
+.dsr-empty-state p {
+    margin: 0 0 16px;
+    font-size: 0.85rem;
+    max-width: 480px;
+    margin-inline: auto;
+    line-height: 1.55;
+}
+
+.dsr-modal-preset-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+
+.dsr-assign-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 280px;
+    overflow-y: auto;
+    padding-inline-end: 2px;
+}
+
+.dsr-assign-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+    gap: 10px;
+    align-items: center;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--raise);
+    border: 1px solid var(--line);
+}
+
+.dsr-preflight-box {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--raise-2);
+    font-size: 0.82rem;
+    line-height: 1.45;
+}
+
+.dsr-preflight-box.is-ok {
+    border-color: rgba(53, 224, 176, 0.42);
+    color: var(--accent-emerald);
+}
+
+.dsr-preflight-box.is-bad {
+    border-color: rgba(255, 107, 87, 0.45);
+    color: var(--accent-rose);
+}
+
+.dsr-bulk-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(139, 116, 255, 0.42);
+    background: rgba(139, 116, 255, 0.1);
+    flex-wrap: wrap;
+}
+
+@media (max-width: 1120px) {
+    .dsr-kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 640px) {
+    .dsr-kpi-grid {
+        grid-template-columns: 1fr;
+    }
+    .dsr-assign-row {
+        grid-template-columns: 1fr;
+    }
+    .dsr-tester-card {
+        padding: 16px;
+    }
+}

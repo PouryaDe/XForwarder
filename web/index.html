@@ -84,7 +84,8 @@
             href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=Hanken+Grotesk:wght@400;500;600;700&family=Inter:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Vazirmatn:wght@300;400;500;600;700;800;900&display=swap"
             rel="stylesheet">
     </noscript>
-    <link rel="stylesheet" href="style.css?v=3.2.53">
+    <link rel="stylesheet" href="style.css?v=3.2.54">
+    <link rel="stylesheet" href="css/dsr_routing.css?v=1.32.0">
 </head>
 
 <body>
@@ -324,7 +325,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.31.4</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.32.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -376,6 +377,16 @@
                     </svg>
                     <span class="nav-label" data-i18n="nav.tunnels">Tunnels</span>
                     <span class="nav-badge" id="navTunnelsCount">0</span>
+                </button>
+
+                <button class="nav-item" data-section="routing" id="navItemRouting">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="6" cy="19" r="3" />
+                        <path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15" />
+                        <circle cx="18" cy="5" r="3" />
+                    </svg>
+                    <span class="nav-label" data-i18n="nav.routing">DSR Routing</span>
+                    <span class="nav-badge" id="navRoutingCount">0</span>
                 </button>
 
                 <button class="nav-item" data-section="services" id="navItemServices">
@@ -1505,6 +1516,165 @@
                 </div>
             </section>
 
+            <!-- SECTION: DSR Return Routing & Detour Manager -->
+            <section class="dashboard-section" id="sectionRouting" style="display:none;">
+                <div class="page-header">
+                    <div class="page-header-text">
+                        <h1 class="page-title" data-i18n="dsr_routing.title">DSR Return Routing</h1>
+                        <p class="dsr-subtitle" data-i18n="dsr_routing.subtitle">Inspect active proto 53 detour rules, test user IPs live, and move broken ranges safely with Zero-Loop protection.</p>
+                    </div>
+                    <div class="page-header-actions">
+                        <button type="button" class="btn btn-secondary" id="btnDsrRefreshFleet">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M23 4v6h-6" />
+                                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                            </svg>
+                            <span data-i18n="dsr_routing.btn_refresh">Refresh Fleet</span>
+                        </button>
+                        <button type="button" class="btn btn-secondary" id="btnDsrSaveSnapshot">
+                            <span data-i18n="dsr_routing.btn_save_snapshot">Save Snapshot</span>
+                        </button>
+                        <button type="button" class="btn btn-secondary" id="btnDsrApplySnapshot" style="display:none;">
+                            <span data-i18n="dsr_routing.btn_apply_snapshot">Re-Apply Snapshot</span>
+                        </button>
+                        <button type="button" class="btn btn-primary" id="btnDsrAddRoute">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <line x1="12" y1="5" x2="12" y2="19" />
+                                <line x1="5" y1="12" x2="19" y2="12" />
+                            </svg>
+                            <span data-i18n="dsr_routing.btn_add_route">Add Prefix</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Summary KPIs -->
+                <div class="dsr-kpi-grid">
+                    <div class="stat-card">
+                        <div class="stat-icon icon-cyan">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <rect x="2" y="2" width="20" height="8" rx="2" />
+                                <rect x="2" y="14" width="20" height="8" rx="2" />
+                            </svg>
+                        </div>
+                        <div class="stat-content">
+                            <span class="stat-title" data-i18n="dsr_routing.kpi_ready_nodes">Detour-Ready Nodes</span>
+                            <span class="stat-number font-mono ltr-mono" id="dsrKpiReadyNodes">0/0</span>
+                            <span class="stat-subtext" data-i18n="dsr_routing.kpi_ready_sub">SSH nodes with active detour* links</span>
+                        </div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-icon icon-emerald">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <circle cx="6" cy="19" r="3" />
+                                <path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15" />
+                                <circle cx="18" cy="5" r="3" />
+                            </svg>
+                        </div>
+                        <div class="stat-content">
+                            <span class="stat-title" data-i18n="dsr_routing.kpi_prefixes">Active Prefixes</span>
+                            <span class="stat-number font-mono ltr-mono" id="dsrKpiPrefixes">0</span>
+                            <span class="stat-subtext" id="dsrKpiPrefixesSub">0 total proto 53 routes</span>
+                        </div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-icon icon-emerald">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                            </svg>
+                        </div>
+                        <div class="stat-content">
+                            <span class="stat-title" data-i18n="dsr_routing.kpi_loops">Detected Loops</span>
+                            <span class="stat-number font-mono ltr-mono text-emerald" id="dsrKpiLoops">0</span>
+                            <span class="stat-subtext" data-i18n="dsr_routing.kpi_loops_sub">Bidirectional peer overlap guard</span>
+                        </div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-icon icon-amber">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M12 2v20" />
+                                <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+                            </svg>
+                        </div>
+                        <div class="stat-content">
+                            <span class="stat-title" data-i18n="dsr_routing.kpi_drops">Detour TX Drops</span>
+                            <span class="stat-number font-mono ltr-mono" id="dsrKpiDrops">0</span>
+                            <span class="stat-subtext" id="dsrKpiSnapshotSub">No snapshot saved yet</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Hero Live IP / Prefix Tester -->
+                <div class="dsr-tester-card">
+                    <div class="dsr-tester-head">
+                        <div>
+                            <h2 class="dsr-tester-title" data-i18n="dsr_routing.tester_title">Live User IP / Prefix Tester</h2>
+                            <p class="dsr-tester-desc" data-i18n="dsr_routing.tester_desc">Enter a user IP or CIDR to check its exact route, transit carrier (DE-CIX/Delta vs Sparkle/RETN), and live TCP health.</p>
+                        </div>
+                    </div>
+                    <form class="dsr-tester-form" id="dsrTesterForm">
+                        <div class="dsr-tester-input-wrap">
+                            <span class="input-icon" aria-hidden="true">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="11" cy="11" r="8" />
+                                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                                </svg>
+                            </span>
+                            <input type="text" class="dsr-tester-input" id="dsrTesterInput" data-i18n-placeholder="dsr_routing.tester_placeholder" placeholder="e.g. 198.51.100.10 or 198.51.100.0/24" autocomplete="off" spellcheck="false">
+                        </div>
+                        <button type="submit" class="btn btn-primary dsr-tester-btn" id="btnDsrRunTest" data-i18n="dsr_routing.btn_run_test">Test Path</button>
+                    </form>
+                    <div class="dsr-test-result" id="dsrTestResultBox"></div>
+                </div>
+
+                <!-- Workspace Tabs -->
+                <div class="dsr-workspace-tabs" role="tablist">
+                    <button type="button" class="dsr-tab-btn active" id="dsrTabRules" data-i18n="dsr_routing.tab_rules">Active Rules</button>
+                    <button type="button" class="dsr-tab-btn" id="dsrTabScanner" data-i18n="dsr_routing.tab_scanner">Broken Scanner</button>
+                    <button type="button" class="dsr-tab-btn" id="dsrTabNodes" data-i18n="dsr_routing.tab_nodes">Nodes &amp; Interfaces</button>
+                </div>
+
+                <!-- Pane 1: Active Rules -->
+                <div id="dsrPaneRules" class="dsr-panel-card">
+                    <div class="dsr-toolbar">
+                        <div class="dsr-toolbar-group">
+                            <input type="text" class="dsr-search-input" id="dsrRulesSearch" data-i18n-placeholder="dsr_routing.search_placeholder" placeholder="Search CIDR, node, or interface..." autocomplete="off">
+                            <select class="dsr-select" id="dsrRulesFilter">
+                                <option value="all" data-i18n="dsr_routing.filter_all">All Exits</option>
+                                <option value="hub" data-i18n="dsr_routing.filter_hub">Exit Hub Only</option>
+                                <option value="peer" data-i18n="dsr_routing.filter_peer">Peer Detour Only</option>
+                                <option value="loop" data-i18n="dsr_routing.filter_loop">Loops Only</option>
+                            </select>
+                        </div>
+                        <div class="dsr-toolbar-group">
+                            <select class="dsr-select" id="dsrRulesViewMode">
+                                <option value="prefix" data-i18n="dsr_routing.view_by_prefix">By Prefix</option>
+                                <option value="node" data-i18n="dsr_routing.view_by_node">By Node</option>
+                            </select>
+                            <button type="button" class="btn btn-secondary btn-sm" id="btnDsrRollbackAll" data-i18n="dsr_routing.btn_rollback_all">Rollback All</button>
+                        </div>
+                    </div>
+                    <div id="dsrRulesContent"></div>
+                </div>
+
+                <!-- Pane 2: Broken Ranges Scanner -->
+                <div id="dsrPaneScanner" class="dsr-panel-card" style="display:none;">
+                    <div class="dsr-toolbar">
+                        <div class="dsr-toolbar-group">
+                            <label class="dsr-chip"><span data-i18n="dsr_routing.scan_min_ret">Min Retrans %</span> <input type="number" class="dsr-num-input" id="dsrScanMinRet" value="5" min="0" max="100" step="0.5"></label>
+                            <label class="dsr-chip"><span data-i18n="dsr_routing.scan_min_sock">Min Sockets</span> <input type="number" class="dsr-num-input" id="dsrScanMinSock" value="5" min="1" max="1000"></label>
+                            <label class="dsr-chip"><input type="checkbox" id="dsrScanCheckHops" checked> <span data-i18n="dsr_routing.scan_check_hops">Verify DE-CIX hops</span></label>
+                        </div>
+                        <button type="button" class="btn btn-primary btn-sm" id="btnDsrRunScan" data-i18n="dsr_routing.btn_run_scan">Scan Broken Ranges</button>
+                    </div>
+                    <div id="dsrScannerContent"></div>
+                </div>
+
+                <!-- Pane 3: Nodes & Interfaces -->
+                <div id="dsrPaneNodes" style="display:none;">
+                    <div id="dsrNodesContent"></div>
+                </div>
+            </section>
+
             <!-- SECTION 3: Relay Services -->
             <section class="dashboard-section" id="sectionServices" style="display:none;">
                 <div class="page-header">
@@ -2162,7 +2332,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.31.4</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.32.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -4477,10 +4647,41 @@
         </div>
     </div>
 
+    <!-- DSR Return Routing Add/Edit Prefix Modal -->
+    <div class="modal-backdrop" id="dsrRouteModal">
+        <div class="modal-card" style="max-width: 600px;">
+            <div class="modal-header">
+                <div>
+                    <h3 data-i18n="dsr_routing.modal_title">Add / Edit Prefix Route</h3>
+                    <p class="modal-subtitle" data-i18n="dsr_routing.modal_sub">RAM-only proto 53 route with automatic Zero-Loop preflight check.</p>
+                </div>
+                <button type="button" class="modal-close" id="btnCloseDsrRouteModal">&times;</button>
+            </div>
+            <div class="form-group">
+                <label for="dsrModalCidr" data-i18n="dsr_routing.modal_cidr_label">IPv4 IP or CIDR Prefix</label>
+                <input type="text" id="dsrModalCidr" class="form-control ltr-mono" placeholder="e.g. 198.51.100.0/24" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="form-group">
+                <label data-i18n="dsr_routing.modal_assign_label">Per-Node Egress Interface</label>
+                <div class="dsr-modal-preset-row">
+                    <button type="button" class="btn btn-secondary btn-sm" id="btnDsrPresetHub" data-i18n="dsr_routing.btn_preset_hub">Select Exit Hub on All</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btnDsrPresetClear" data-i18n="dsr_routing.btn_preset_clear">Clear All</button>
+                </div>
+                <div class="dsr-assign-grid" id="dsrModalAssignGrid"></div>
+            </div>
+            <div class="dsr-preflight-box" id="dsrModalPreflightBox" data-i18n="dsr_routing.preflight_hint">Select interfaces above, then run Check Zero-Loop before applying.</div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" id="btnCancelDsrRouteModal" data-i18n="modal.cancel">Cancel</button>
+                <button type="button" class="btn btn-secondary" id="btnDsrModalPreflight" data-i18n="dsr_routing.btn_preflight">Check Zero-Loop</button>
+                <button type="button" class="btn btn-primary" id="btnDsrModalApply" data-i18n="dsr_routing.btn_apply">Apply</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Notification Toast Container -->
     <div class="toast-container" id="toastContainer"></div>
 
-    <script type="module" src="app.js?v=3.2.53"></script>
+    <script type="module" src="app.js?v=3.2.54"></script>
 </body>
 
 </html>

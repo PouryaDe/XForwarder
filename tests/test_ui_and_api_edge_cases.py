@@ -2289,10 +2289,10 @@ stream {
             sh_code = f.read()
 
         # 1. Version alignment across stack
-        self.assertIn('APP_VERSION = "1.31.4"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.31.4"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.31.4</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.31.4</span>', html)
+        self.assertIn('APP_VERSION = "1.32.0"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.32.0"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.32.0</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.32.0</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
         self.assertIn("#confirmModal {\n    z-index: 1200;\n}", style_css)
@@ -3210,8 +3210,8 @@ stream {
         self.assertLess(upd_start, html.index('id="cardSystemUpdate"'))
         self.assertNotIn('id="cardSystemUpdate"', html[sec_start:upd_start])
 
-        # 3. Clean page-header with h1.page-title on all 8 sections (without subtitle clutter)
-        self.assertEqual(html.count('<h1 class="page-title"'), 8)
+        # 3. Clean page-header with h1.page-title on all 9 sections (without subtitle clutter)
+        self.assertEqual(html.count('<h1 class="page-title"'), 9)
         self.assertNotIn('<p class="page-subtitle"', html)
         self.assertIn('.page-title {', layout_css)
         self.assertIn('--font-display', layout_css)

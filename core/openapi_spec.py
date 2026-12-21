@@ -45,6 +45,7 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
             {"name": "Services & System", "description": "Relay service controls, network interfaces & OTA updates"},
             {"name": "Nodes", "description": "Primary and remote SSH server node orchestration & hardware profiling"},
             {"name": "Tunnels", "description": "Automated ESP-Direct, GRE-FOU, IPIP-FOU, TCP-TUN, UDP-ROTATE, BPF-TUN, Backhaul & XHTTP-Split orchestration, discovery & testing"},
+            {"name": "DSR Routing", "description": "Manage RAM-only proto 53 DSR return-path detour routes, zero-loop preflight, IP/CIDR hop testing, broken prefix scanning & snapshots"},
         ],
         "components": {
             "securitySchemes": {
@@ -688,6 +689,27 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
             },
             "/api/tunnels/xhttp-link": {
                 "post": {"tags": ["Tunnels"], "summary": "Build VLESS/XHTTP split-upload URI and Xray JSON client profile (read scope)", "responses": {"200": {"description": "Generated client URI and JSON profile"}}},
+            },
+            "/api/dsr-routing/fleet": {
+                "get": {"tags": ["DSR Routing"], "summary": "Discover detour* interfaces, proto 53 routes, nft spoof counters, and routing loops across SSH nodes (read scope)", "responses": {"200": {"description": "DSR detour fleet snapshot"}}},
+            },
+            "/api/dsr-routing/test": {
+                "post": {"tags": ["DSR Routing"], "summary": "Test an IPv4 IP or CIDR (e.g., 198.51.100.1) across ready nodes for egress interface, transit hops, DE-CIX/Delta detection, and ss health (read scope)", "responses": {"200": {"description": "Multi-node target diagnostic report"}}},
+            },
+            "/api/dsr-routing/scan": {
+                "post": {"tags": ["DSR Routing"], "summary": "Scan active ss sockets across ready nodes to rank problematic /16 prefixes (read scope)", "responses": {"200": {"description": "Ranked problematic /16 prefixes"}}},
+            },
+            "/api/dsr-routing/routes": {
+                "post": {"tags": ["DSR Routing"], "summary": "Apply a proto 53 IPv4 detour route (e.g., 198.51.100.0/24) after Zero-Loop preflight check (write scope; 409 on loop conflict)", "responses": {"200": {"description": "Routes applied"}, "409": {"description": "Routing loop detected"}}},
+            },
+            "/api/dsr-routing/routes/delete": {
+                "post": {"tags": ["DSR Routing"], "summary": "Delete a proto 53 IPv4 detour route across selected or all online nodes (write scope)", "responses": {"200": {"description": "Routes removed"}}},
+            },
+            "/api/dsr-routing/rollback": {
+                "post": {"tags": ["DSR Routing"], "summary": "Flush proto 53 detour routes on selected or all detour-ready nodes (admin scope)", "responses": {"200": {"description": "Rollback completed"}}},
+            },
+            "/api/dsr-routing/snapshot": {
+                "post": {"tags": ["DSR Routing"], "summary": "Save or re-apply persisted proto 53 detour snapshot across ready nodes (write scope)", "responses": {"200": {"description": "Snapshot saved or applied"}}},
             },
         },
     }

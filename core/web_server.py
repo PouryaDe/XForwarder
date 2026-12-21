@@ -194,6 +194,16 @@ try:
     )
     from core.tunnel_speedtest import start_tunnel_speedtest_job
     from core.ookla_speedtest import start_ookla_speedtest_job
+    from core.dsr_routing import (
+        discover_dsr_fleet,
+        test_dsr_target,
+        scan_broken_dsr_prefixes,
+        apply_detour_routes,
+        delete_detour_routes,
+        rollback_node_detours,
+        save_detour_snapshot,
+        apply_detour_snapshot,
+    )
 except ImportError:
     from ssh_nodes import (
         list_all_nodes,
@@ -222,6 +232,16 @@ except ImportError:
     )
     from tunnel_speedtest import start_tunnel_speedtest_job
     from ookla_speedtest import start_ookla_speedtest_job
+    from dsr_routing import (
+        discover_dsr_fleet,
+        test_dsr_target,
+        scan_broken_dsr_prefixes,
+        apply_detour_routes,
+        delete_detour_routes,
+        rollback_node_detours,
+        save_detour_snapshot,
+        apply_detour_snapshot,
+    )
 
 WEB_DIR = os.path.join(BASE_DIR, "web")
 _STATIC_CACHE: Dict[str, dict] = {}
@@ -740,7 +760,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
         candidate_file = os.path.normpath(os.path.join(WEB_DIR, static_rel))
         if not os.path.isfile(candidate_file) and "/" in static_rel and not subpath.startswith("/api/"):
             first_seg, rest_rel = static_rel.split("/", 1)
-            if first_seg.lower() in ("rules", "overview", "traffic", "tunnels", "services", "updates", "security", "logs") and rest_rel:
+            if first_seg.lower() in ("rules", "overview", "traffic", "tunnels", "routing", "services", "updates", "security", "logs") and rest_rel:
                 candidate_file = os.path.normpath(os.path.join(WEB_DIR, rest_rel))
         if os.path.isfile(candidate_file) and not subpath.startswith("/api/"):
             try:
@@ -1052,6 +1072,18 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                     self.send_json({"ok": False, "error": "Tunnel job not found"}, 404)
                 else:
                     self.send_json({"ok": True, "job": job})
+                return
+            elif subpath == "/api/dsr-routing/fleet":
+                parsed_url = urlparse(self.path)
+                params = parse_qs(parsed_url.query)
+                force_refresh = params.get("refresh", ["0"])[0] in ("1", "true", "yes")
+                raw_nids = params.get("node_ids", [""])[0]
+                node_ids = [
+                    nid.strip() for nid in raw_nids.split(",")
+                    if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", nid.strip())
+                ][:24] if raw_nids else None
+                data = discover_dsr_fleet(force_refresh=force_refresh, node_ids=node_ids)
+                self.send_json(data)
                 return
             elif subpath == "/api/import/discover":
                 cfg = load_config()
@@ -1840,7 +1872,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                     self.send_json({"ok": False, "error": "Panel path must contain only letters, numbers, '-', '_', or '/' (max 64 chars)"}, 400)
                     return
                 first_seg = new_secret.split("/", 1)[0].lower()
-                if first_seg in ("api", "css", "js", "rules", "overview", "traffic", "services", "updates", "security", "logs", "favicon.ico"):
+                if first_seg in ("api", "css", "js", "rules", "overview", "traffic", "tunnels", "routing", "services", "updates", "security", "logs", "favicon.ico"):
                     self.send_json({"ok": False, "error": f"Panel path '/{new_secret}' conflicts with reserved dashboard routes"}, 400)
                     return
 
@@ -2768,6 +2800,91 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True, **prof_res})
             else:
                 self.send_json({"ok": False, "error": err_prof}, 400)
+            return
+
+        elif subpath == "/api/dsr-routing/test":
+            if not _require_scope(self, "read"):
+                return
+            target = str((body or {}).get("target", "")).strip()
+            raw_nids = (body or {}).get("node_ids")
+            node_ids = [str(x).strip() for x in raw_nids if isinstance(x, str) and x.strip()] if isinstance(raw_nids, list) else None
+            ok_t, err_t, res_t = test_dsr_target(target, node_ids=node_ids)
+            if ok_t:
+                self.send_json({"ok": True, **res_t})
+            else:
+                self.send_json({"ok": False, "error": err_t, **res_t}, 400)
+            return
+
+        elif subpath == "/api/dsr-routing/scan":
+            if not _require_scope(self, "read"):
+                return
+            payload = body if isinstance(body, dict) else {}
+            raw_nids = payload.get("node_ids")
+            node_ids = [str(x).strip() for x in raw_nids if isinstance(x, str) and x.strip()] if isinstance(raw_nids, list) else None
+            ok_s, err_s, res_s = scan_broken_dsr_prefixes(
+                min_retrans_pct=payload.get("min_retrans_pct", 5.0),
+                min_sockets=payload.get("min_sockets", 5),
+                check_hops=bool(payload.get("check_hops", True)),
+                node_ids=node_ids,
+            )
+            if ok_s:
+                self.send_json({"ok": True, **res_s})
+            else:
+                self.send_json({"ok": False, "error": err_s, **res_s}, 400)
+            return
+
+        elif subpath == "/api/dsr-routing/routes":
+            if not _require_scope(self, "write"):
+                return
+            payload = body if isinstance(body, dict) else {}
+            ok_a, err_a, res_a = apply_detour_routes(
+                str(payload.get("cidr", "")).strip(),
+                payload.get("assignments"),
+                replace_conflicts=bool(payload.get("replace_conflicts", True)),
+                dry_run=bool(payload.get("dry_run", False)),
+            )
+            if ok_a:
+                self.send_json({"ok": True, **res_a})
+            else:
+                code = 409 if res_a.get("code") == "loop_detected" else 400
+                self.send_json({"ok": False, "error": err_a, **res_a}, code)
+            return
+
+        elif subpath == "/api/dsr-routing/routes/delete":
+            if not _require_scope(self, "write"):
+                return
+            payload = body if isinstance(body, dict) else {}
+            raw_nids = payload.get("node_ids")
+            node_ids = [str(x).strip() for x in raw_nids if isinstance(x, str) and x.strip()] if isinstance(raw_nids, list) else None
+            ok_d, err_d, res_d = delete_detour_routes(str(payload.get("cidr", "")).strip(), node_ids=node_ids)
+            self.send_json({"ok": ok_d, **({"error": err_d} if err_d else {}), **res_d}, 200 if ok_d else 400)
+            return
+
+        elif subpath == "/api/dsr-routing/rollback":
+            if not _require_scope(self, "admin"):
+                return
+            payload = body if isinstance(body, dict) else {}
+            raw_nids = payload.get("node_ids")
+            node_ids = [str(x).strip() for x in raw_nids if isinstance(x, str) and x.strip()] if isinstance(raw_nids, list) else None
+            ok_r, err_r, res_r = rollback_node_detours(node_ids=node_ids)
+            self.send_json({"ok": ok_r, **({"error": err_r} if err_r else {}), **res_r}, 200 if ok_r else 400)
+            return
+
+        elif subpath == "/api/dsr-routing/snapshot":
+            if not _require_scope(self, "write"):
+                return
+            payload = body if isinstance(body, dict) else {}
+            action = str(payload.get("action", "save") or "save").strip().lower()
+            if action == "save":
+                ok_sn, err_sn, res_sn = save_detour_snapshot()
+            elif action == "apply":
+                raw_nids = payload.get("node_ids")
+                node_ids = [str(x).strip() for x in raw_nids if isinstance(x, str) and x.strip()] if isinstance(raw_nids, list) else None
+                ok_sn, err_sn, res_sn = apply_detour_snapshot(node_ids=node_ids)
+            else:
+                self.send_json({"ok": False, "error": "action must be 'save' or 'apply'"}, 400)
+                return
+            self.send_json({"ok": ok_sn, **({"error": err_sn} if err_sn else {}), **res_sn}, 200 if ok_sn else 400)
             return
 
         else:

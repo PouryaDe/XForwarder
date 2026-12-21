@@ -6,7 +6,7 @@ import { t } from "./i18n.js";
 import { BASE_PATH } from "./api.js";
 import { updateNavIndicator } from "./effects.js";
 
-export const SECTIONS = ["overview", "rules", "traffic", "tunnels", "services", "security", "updates", "logs"];
+export const SECTIONS = ["overview", "rules", "traffic", "tunnels", "routing", "services", "security", "updates", "logs"];
 
 export function getSectionFromLocation() {
     const pathParts = String(window.location.pathname || "")
@@ -132,6 +132,9 @@ export function switchSection(sectionId, options = {}) {
     }
     if (sec === "tunnels" && typeof window.loadTunnelsWorkspace === "function") {
         window.loadTunnelsWorkspace(false);
+    }
+    if (sec === "routing" && typeof window.loadDsrRoutingWorkspace === "function") {
+        window.loadDsrRoutingWorkspace(false);
     }
 }
 
