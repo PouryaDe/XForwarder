@@ -200,12 +200,23 @@ def populate_bpftun_rebuild_cfg(
 
 def build_bpftun_diag_command(ifname: str, wan_iface: str, tid: int, carrier: str, port: int) -> str:
     """Builds endpoint shell check verifying attached tc eBPF filters and optional FakeTCP socket."""
-    pref = 100 + int(tid)
+    tid_i = int(tid)
+    pref = 100 + tid_i
     peer_if = f"{ifname}p"
-    wan = shlex.quote(wan_iface or "eth0")
+    clean_wan = str(wan_iface or "").strip()
+    if clean_wan:
+        wan_resolve = f"_BPFTUN_WAN={shlex.quote(clean_wan)}"
+    else:
+        conf_q = shlex.quote(f"/etc/bpftun/bpftun-{tid_i}.conf")
+        wan_resolve = (
+            f"_BPFTUN_WAN=$(awk -F= '/^IF_WAN=/ {{gsub(/[\\042\\047\\r ]/, \"\", $2); print $2; exit}}' {conf_q} 2>/dev/null)\n"
+            f'[ -n "$_BPFTUN_WAN" ] || _BPFTUN_WAN=$(ip -4 route show default 2>/dev/null | awk \'/default/ {{for(i=1;i<=NF;i++) if($i=="dev") {{print $(i+1); exit}}}}\')\n'
+            f'[ -n "$_BPFTUN_WAN" ] || _BPFTUN_WAN=eth0'
+        )
     cmd = (
+        f"{wan_resolve}\n"
         f"(tc filter show dev {shlex.quote(peer_if)} ingress 2>/dev/null | grep -q tc_encap "
-        f"&& tc filter show dev {wan} ingress 2>/dev/null | grep -q 'pref {pref} ') "
+        f"&& tc filter show dev \"$_BPFTUN_WAN\" ingress 2>/dev/null | grep -q 'pref {pref} ') "
         f"&& echo BPF_UP=1 || echo BPF_UP=0"
     )
     if carrier == "fake-tcp" and port > 0:

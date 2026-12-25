@@ -183,7 +183,14 @@ class TestBpfTunSuite(unittest.TestCase):
         cmd_ftcp = bpftun_support.build_bpftun_diag_command("bpftun2", "ens33", 2, "fake-tcp", 4433)
         self.assertIn("tc_encap", cmd_ftcp)
         self.assertIn("pref 102 ", cmd_ftcp)
+        self.assertIn("ens33", cmd_ftcp)
         self.assertIn("TCP_ESTAB=1", cmd_ftcp)
+
+        cmd_auto_wan = bpftun_support.build_bpftun_diag_command("bpftun10", "", 10, "esp-slim", 0)
+        self.assertIn("/etc/bpftun/bpftun-10.conf", cmd_auto_wan)
+        self.assertIn("ip -4 route show default", cmd_auto_wan)
+        self.assertIn('dev "$_BPFTUN_WAN" ingress', cmd_auto_wan)
+        self.assertNotIn("TCP_ESTAB=1", cmd_auto_wan)
 
         diag_bad = []
         ok_bad = bpftun_support.evaluate_bpftun_diag(

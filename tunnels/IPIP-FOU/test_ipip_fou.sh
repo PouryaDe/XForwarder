@@ -254,6 +254,7 @@ assert_ok "up_in_only omits pointless postrouting 300" bash -c '! grep -q "hook 
 
 assert_ok "up_out_only omits ip saddr set in prerouting" bash -c '! grep -q "ip saddr set 1.1.1.1 notrack"' <<< "$NFT_OUT_ONLY"
 assert_ok "up_out_only rewrites outbound saddr in postrouting" grep -q "ip saddr set 194.225.152.6" <<< "$NFT_OUT_ONLY"
+assert_ok "up_spoof disables tunnel tx checksum offload when DO_OUT_SPOOF=1" grep -q 'ethtool -K "\${TUN_IF}" tx off' "${TMP_ROOT}/up_spoof.sh"
 
 assert_ok "up_vlan converts VLAN dot to slash for sysctl" grep -q 'SYSCTL_WAN="\${IF_WAN//./\\/}"' "${TMP_ROOT}/up_vlan.sh"
 assert_ok "up_vlan safely counts missing RX_QUEUES under pipefail" grep -q 'RX_QUEUES=\$({ find' "${TMP_ROOT}/up_vlan.sh"

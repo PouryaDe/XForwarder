@@ -1566,6 +1566,9 @@ def deploy_tunnel_pair_sync(
                     "node_id": iran_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}",
                     "remote_tun": f"{deploy_cfg['subnet_prefix']}.2", "mtu": deploy_cfg["mtu"],
                     "port": deploy_cfg.get("port", meta["default_port"]),
+                    "carrier": deploy_cfg.get("carrier", ""),
+                    "encap": deploy_cfg.get("encap", ""),
+                    "if_wan": deploy_cfg.get("wan_iface", ""),
                     "public_port": deploy_cfg.get("public_port", 443),
                     "download_port": deploy_cfg.get("download_port", 8445),
                     "remote_real": deploy_cfg.get("kharej_public_ip", ""),
@@ -1574,6 +1577,9 @@ def deploy_tunnel_pair_sync(
                     "node_id": kharej_id, "id": tid, "ifname": f"{meta['if_prefix']}{tid}",
                     "remote_tun": f"{deploy_cfg['subnet_prefix']}.1", "mtu": deploy_cfg["mtu"],
                     "port": deploy_cfg.get("port", meta["default_port"]),
+                    "carrier": deploy_cfg.get("carrier", ""),
+                    "encap": deploy_cfg.get("encap", ""),
+                    "if_wan": deploy_cfg.get("wan_iface", ""),
                     "public_port": deploy_cfg.get("public_port", 443),
                     "download_port": deploy_cfg.get("download_port", 8445),
                     "remote_real": deploy_cfg.get("iran_public_ip", ""),
@@ -3187,7 +3193,7 @@ def test_tunnel_end_to_end(
             extra_cmd = f"ss -Hunp 2>/dev/null | grep -q udptun && echo UDP_UP=1 || echo UDP_UP=0"
         elif proto == "bpf_tun":
             eff_carrier = str(ep.get("carrier") or "esp-slim").strip().lower()
-            extra_cmd = build_bpftun_diag_command(ifname, str(ep.get("if_wan") or "eth0"), tid, eff_carrier, port)
+            extra_cmd = build_bpftun_diag_command(ifname, str(ep.get("if_wan") or ""), tid, eff_carrier, port)
         elif proto == "backhaul":
             extra_cmd = "pgrep -x backhaul >/dev/null 2>&1 && echo BH_UP=1 || echo BH_UP=0"
         else:

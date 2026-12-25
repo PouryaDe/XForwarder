@@ -1214,6 +1214,12 @@ if [ "${EFF_CARRIER}" != "4in6" ]; then
     fi
 fi
 
+# Disable tunnel TX checksum offload when outbound IP spoofing is active so inner
+# CHECKSUM_PARTIAL packets finalize before FOU/postrouting saddr rewrite (prevents 2x delta csum bug).
+if [ "${DO_OUT_SPOOF}" -eq 1 ]; then
+    ethtool -K "${TUN_IF}" tx off 2>/dev/null || true
+fi
+
 # Apply atomic inet nftables ruleset (zero leak window + proper output/prerouting notrack + full MSS clamping)
 {
     echo "table inet ${NFT_TABLE}"
@@ -3145,7 +3151,7 @@ apply_live_gre_nftables() {
 }
 
 apply_live_nic_tuning() {
-    local if_wan="$1" tun_if="${2:-}"
+    local if_wan="$1" tun_if="${2:-}" out_spoof="${3:-0}"
 
     # 1. Non-disruptive WAN ring buffer upgrade
     local ring_info max_rx max_tx cur_rx cur_tx tgt_rx tgt_tx
@@ -3176,7 +3182,11 @@ apply_live_nic_tuning() {
     ip link set dev "${if_wan}" txqueuelen 10000 2>/dev/null || true
     if [ -n "${tun_if}" ] && ip link show "${tun_if}" &>/dev/null; then
         ip link set dev "${tun_if}" txqueuelen 10000 2>/dev/null || true
-        ethtool -K "${tun_if}" tso off gso off gro off 2>/dev/null || true
+        if [ "${out_spoof}" -eq 1 ]; then
+            ethtool -K "${tun_if}" tso off gso off gro off tx off 2>/dev/null || true
+        else
+            ethtool -K "${tun_if}" tso off gso off gro off 2>/dev/null || true
+        fi
     fi
 
     # 3. WAN hardware offloads (disable GRO + UDP tunnel segmentation; preserve Half-Spoof `tx off`)
@@ -3386,7 +3396,11 @@ do_optimize_tunnels() {
         create_watchdog_timer "$tid" "$wd_script" "no"
 
         # Apply live zero-downtime optimizations on active interfaces, route, and firewall
-        apply_live_nic_tuning "${u_ifw}" "${tun_if}"
+        local u_out_spoof=0
+        if [ "$u_cm" != "4in6" ] && [ -n "$u_ls" ] && [ "$u_ls" != "$u_lr" ]; then
+            u_out_spoof=1
+        fi
+        apply_live_nic_tuning "${u_ifw}" "${tun_if}" "${u_out_spoof}"
         if [ "$u_cm" = "6to4" ] && [ -n "$u_sit" ] && ip link show "${u_sit}" &>/dev/null; then
             ip link set dev "${u_sit}" txqueuelen 10000 2>/dev/null || true
             ethtool -K "${u_sit}" tso off gso off gro off 2>/dev/null || true
