@@ -2,7 +2,7 @@
 // Add new verified ASNs, prefixes, or tested IPs here to extend the local tool.
 
 window.DSR_DATA = {
-  updatedAt: "2026-12-15",
+  updatedAt: "2026-12-26",
 
   // Prefix-level overrides (used when an ASN has mixed per-prefix behavior, e.g. AS213953)
   knownPrefixes: {
@@ -260,6 +260,21 @@ window.DSR_DATA = {
       asn: "213727",
       status: "FAIL",
       note: "Prefix 37.152.174.0/24 (AS213727 RAHANET) dropped at border (0/2 on 37.152.174.10)."
+    },
+    "94.183.240.0/24": {
+      asn: "214192",
+      status: "FAIL",
+      note: "Prefix 94.183.240.0/24 (AS214192 EspyrCloudNetwork) dropped at border (0/3 on 94.183.240.65)."
+    },
+    "85.133.203.0/24": {
+      asn: "214192",
+      status: "FAIL",
+      note: "Prefix 85.133.203.0/24 (AS214192 EspyrCoudNetwork) dropped at border (0/3 on 85.133.203.10)."
+    },
+    "185.215.229.0/24": {
+      asn: "214192",
+      status: "FAIL",
+      note: "Prefix 185.215.229.0/24 (AS214192 IR-TRLCO-20170802) dropped at border (0/3 on 185.215.229.193)."
     }
   },
 
@@ -341,9 +356,9 @@ window.DSR_DATA = {
       name: "ESPYRCLOUD-AS",
       label: "EspyrCloudNetworks",
       status: "FAIL",
-      upstreams: "International Anti-Spoof active",
-      summary: "DSR with own source IP is dropped (0/3). Note: Half-Spoof GRE using src=194.225.152.x passes.",
-      ips: ["185.215.229.193"]
+      upstreams: "AS42337 (281), AS198154 (780) · International Anti-Spoof active",
+      summary: "Full 3/3 IPv4 prefix scan FAILED (0/3): 94.183.240.0/24, 85.133.203.0/24, and 185.215.229.0/24 all drop DSR at the border. Note: Half-Spoof GRE using src=194.225.152.x passes.",
+      ips: ["185.215.229.193", "94.183.240.65", "85.133.203.10"]
     },
     "213807": {
       name: "TEHRANSERVER-AS",
@@ -497,6 +512,8 @@ window.DSR_DATA = {
     { ip: "178.239.156.10", asn: "AS213727", holder: "Varesh Cloud (ParsanNet)", upstream: "178.239.156.0/24", result: "FAIL", note: "0/2 received (full ASN scan)" },
     { ip: "185.26.34.10", asn: "AS213727", holder: "Varesh Cloud (ParsanNet)", upstream: "185.26.34.0/24", result: "FAIL", note: "0/2 received (full ASN scan)" },
     { ip: "185.26.35.10", asn: "AS213727", holder: "Varesh Cloud (ParsanNet)", upstream: "185.26.35.0/24", result: "FAIL", note: "0/2 received (full ASN scan)" },
-    { ip: "37.152.174.10", asn: "AS213727", holder: "Varesh Cloud (RAHANET)", upstream: "37.152.174.0/24", result: "FAIL", note: "0/2 received (full ASN scan)" }
+    { ip: "37.152.174.10", asn: "AS213727", holder: "Varesh Cloud (RAHANET)", upstream: "37.152.174.0/24", result: "FAIL", note: "0/2 received (full ASN scan)" },
+    { ip: "94.183.240.65", asn: "AS214192", holder: "EspyrCloud (EspyrCloudNetwork)", upstream: "AS42337 -> AS205207 -> AS198154", result: "FAIL", note: "0/3 received · 90.80 ms avg ICMP (94.183.240.0/24)" },
+    { ip: "85.133.203.10", asn: "AS214192", holder: "EspyrCloud (EspyrCoudNetwork)", upstream: "AS49666 -> AS12880 -> AS42337", result: "FAIL", note: "0/3 received (85.133.203.0/24 full ASN scan)" }
   ]
 };
