@@ -660,6 +660,7 @@ def parse_probe_output(stdout: str) -> Dict[str, Any]:
             "udp_rotate": "ready" if (tun_ready and flag("HAS_GCC")) else ("needs_packages" if tun_ready else "unsupported"),
             "bpf_tun": "ready" if (bpftun_ready and flag("HAS_TC") and flag("HAS_GCC") and flag("HAS_CLANG")) else ("needs_packages" if bpftun_ready else "unsupported"),
             "backhaul": "ready" if tun_ready else "unsupported",
+            "none_tun": "ready" if tun_ready else "unsupported",
             "xhttp_split": "ready",
         },
         "probed_at": int(time.time()),
@@ -689,7 +690,7 @@ def _probe_local_windows_fallback() -> Dict[str, Any]:
         "ipv6_disabled_boot": False,
         "tools": {"nft": True, "swanctl": True, "gcc": True, "ethtool": True},
         "modules": {"xfrm_interface": True, "ip_gre": True, "ipip": True, "fou": True, "tun": True},
-        "capabilities": {"esp_direct": "ready", "gre_fou": "ready", "ipip_fou": "ready", "tcp_tun": "ready", "udp_rotate": "ready", "bpf_tun": "ready", "backhaul": "ready", "xhttp_split": "ready"},
+        "capabilities": {"esp_direct": "ready", "gre_fou": "ready", "ipip_fou": "ready", "tcp_tun": "ready", "udp_rotate": "ready", "bpf_tun": "ready", "backhaul": "ready", "none_tun": "ready", "xhttp_split": "ready"},
         "probed_at": int(time.time()),
     }
 

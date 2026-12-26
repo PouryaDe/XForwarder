@@ -325,7 +325,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.32.0</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.33.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2332,7 +2332,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.32.0</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.33.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3883,6 +3883,13 @@
                                 </div>
                                 <span data-i18n="tunnels.proto_backhaul_desc">Go TUN/IPX (UDP/TCP/ICMP/GRE/BIP + Spoof) or TUN/TCP</span>
                             </button>
+                            <button type="button" class="wiz-proto-card" data-proto="none_tun">
+                                <div class="wiz-proto-top">
+                                    <strong>NONE-TUN</strong>
+                                    <span class="wiz-proto-tag">Raw IPX · TPACKET</span>
+                                </div>
+                                <span data-i18n="tunnels.proto_nonetun_desc">Zero-overhead Go Raw IPX (TCP/UDP/ICMP + Symmetric Spoof)</span>
+                            </button>
                             <button type="button" class="wiz-proto-card" data-proto="xhttp_split">
                                 <div class="wiz-proto-top">
                                     <strong>XHTTP Split</strong>
@@ -4120,6 +4127,32 @@
                                         <option value="gre">GRE</option>
                                         <option value="bip">BIP</option>
                                     </select>
+                                </div>
+                            </div>
+                            <div class="form-row-3" id="wizNonetunGroup" style="display:none;">
+                                <div class="form-group">
+                                    <label for="wizNtProfile" data-i18n="tunnels.wiz_nt_profile">Raw IPX Profile</label>
+                                    <select id="wizNtProfile" class="form-control">
+                                        <option value="tcp">Raw TCP (443 · Default)</option>
+                                        <option value="udp">Raw UDP</option>
+                                        <option value="icmp">ICMP</option>
+                                        <option value="ipip">IPIP (Proto 4)</option>
+                                        <option value="gre">GRE (Proto 47)</option>
+                                        <option value="bip">BIP (Proto 58)</option>
+                                    </select>
+                                </div>
+                                <div class="form-group">
+                                    <label for="wizNtEncrypt" data-i18n="tunnels.wiz_nt_encrypt">Payload Encryption</label>
+                                    <select id="wizNtEncrypt" class="form-control">
+                                        <option value="0">Raw 0B Overhead (Plaintext)</option>
+                                        <option value="1">AES-256-GCM (PSK)</option>
+                                        <option value="aes-128-gcm">AES-128-GCM (PSK)</option>
+                                        <option value="chacha20-poly1305">ChaCha20-Poly1305 (PSK)</option>
+                                    </select>
+                                </div>
+                                <div class="form-group">
+                                    <label for="wizNtHealthPort" data-i18n="tunnels.wiz_nt_health_port">Health UDP Port</label>
+                                    <input type="number" id="wizNtHealthPort" class="form-control font-mono ltr-mono" min="0" max="65535" value="53">
                                 </div>
                             </div>
                             <div class="form-group" id="wizPskGroup" style="display:none;">
@@ -4417,7 +4450,7 @@
                     <div class="form-row-2">
                         <div class="form-group" id="rebMtuGroup">
                             <label for="rebMtu" data-i18n="tunnels.wiz_mtu">Tunnel MTU</label>
-                            <input type="number" id="rebMtu" class="form-control font-mono ltr-mono" min="1200" max="1472" value="1400">
+                            <input type="number" id="rebMtu" class="form-control font-mono ltr-mono" min="576" max="1500" value="1400">
                         </div>
                         <div class="form-group" id="rebPortGroup">
                             <label for="rebPort" data-i18n="tunnels.wiz_port">Transport Port</label>
@@ -4518,6 +4551,32 @@
                                 <option value="gre">GRE</option>
                                 <option value="bip">BIP</option>
                             </select>
+                        </div>
+                    </div>
+                    <div class="form-row-3" id="rebNonetunGroup" style="display:none;">
+                        <div class="form-group">
+                            <label for="rebNtProfile" data-i18n="tunnels.wiz_nt_profile">Raw IPX Profile</label>
+                            <select id="rebNtProfile" class="form-control">
+                                <option value="tcp">Raw TCP (443 · Default)</option>
+                                <option value="udp">Raw UDP</option>
+                                <option value="icmp">ICMP</option>
+                                <option value="ipip">IPIP (Proto 4)</option>
+                                <option value="gre">GRE (Proto 47)</option>
+                                <option value="bip">BIP (Proto 58)</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="rebNtEncrypt" data-i18n="tunnels.wiz_nt_encrypt">Payload Encryption</label>
+                            <select id="rebNtEncrypt" class="form-control">
+                                <option value="0">Raw 0B Overhead (Plaintext)</option>
+                                <option value="1">AES-256-GCM (PSK)</option>
+                                <option value="aes-128-gcm">AES-128-GCM (PSK)</option>
+                                <option value="chacha20-poly1305">ChaCha20-Poly1305 (PSK)</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="rebNtHealthPort" data-i18n="tunnels.wiz_nt_health_port">Health UDP Port</label>
+                            <input type="number" id="rebNtHealthPort" class="form-control font-mono ltr-mono" min="0" max="65535" value="53">
                         </div>
                     </div>
                     <div id="rebBpftunGroup" style="display:none;">

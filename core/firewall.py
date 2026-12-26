@@ -345,6 +345,7 @@ def _format_postrouting_masquerades(custom_oifs: Optional[Set[str]] = None) -> s
         '        oifname "xfrm*" masquerade',
         '        oifname "esp*" masquerade',
         '        oifname "backhaul*" masquerade',
+        '        oifname "nonet*" masquerade',
     ]
     for iface in sorted(custom_oifs or set()):
         clean_iface = str(iface or "").strip()

@@ -66,6 +66,14 @@ try:
         sync_compiled_bpftun_artifacts,
         validate_bpftun_fields,
     )
+    from core.nonetun_support import (
+        attach_nonetun_record_fields,
+        build_nonetun_diag_command,
+        build_nonetun_install_args,
+        evaluate_nonetun_diag,
+        populate_nonetun_rebuild_cfg,
+        validate_nonetun_fields,
+    )
 except ImportError:
     from ssh_nodes import (
         BASE_DIR,
@@ -105,6 +113,14 @@ except ImportError:
         populate_bpftun_rebuild_cfg,
         sync_compiled_bpftun_artifacts,
         validate_bpftun_fields,
+    )
+    from nonetun_support import (
+        attach_nonetun_record_fields,
+        build_nonetun_diag_command,
+        build_nonetun_install_args,
+        evaluate_nonetun_diag,
+        populate_nonetun_rebuild_cfg,
+        validate_nonetun_fields,
     )
 
 
@@ -193,6 +209,7 @@ def allocate_free_half_spoof_ip(
             "/etc/tcptun/tcptun-*.conf",
             "/etc/udptun/udptun-*.conf",
             "/etc/backhaul/bh-*.env",
+            "/etc/nonetun/nonetun-*.env",
             "/usr/local/bin/ipip*-up.sh",
             "/usr/local/bin/gre*-up.sh",
             "/usr/local/bin/esp*-up.sh",
@@ -362,6 +379,7 @@ _TUNNEL_PROTOCOL_FILES: Dict[str, Tuple[str, ...]] = {
     "udp_rotate": ("udptun.sh", "udptun.c"),
     "bpf_tun": ("bpftun.sh", "bpftun_common.h", "bpftun_kern.c", "bpftun_ctl.c"),
     "backhaul": ("backhaul.sh",),
+    "none_tun": ("nonetun.sh",),
     "xhttp_split": ("xhttp-split.sh",),
 }
 _RAW_TUNNELS_BASE_URL = "https://raw.githubusercontent.com/PouryaDe/XForwarder/main/tunnels"
@@ -776,6 +794,18 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
             return False, "Backhaul PSK must be 4-64 alphanumeric, '-' or '_' characters", {}
         clean["encapsulation"], clean["ipx_profile"], clean["psk"] = encap, ipx_prof, psk
 
+    if proto == "none_tun":
+        ok_nt, err_nt = validate_nonetun_fields(
+            raw,
+            clean,
+            tid,
+            is_valid_ipv4=_is_valid_ipv4,
+            psk_regex=_PSK_SAFE_REGEX,
+            half_spoof_allocator=lambda pref: allocate_free_half_spoof_ip(pref, exclude_record_id=exclude_rec_id),
+        )
+        if not ok_nt:
+            return False, err_nt or "Invalid NONE-TUN parameters", {}
+
     if proto == "xhttp_split":
         sec_mode = str(raw.get("security_mode", "tls") or "tls").strip().lower()
         if sec_mode not in ("tls", "reality"):
@@ -941,6 +971,8 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
         ls, rs = cfg.get("local_spoof", ""), cfg.get("remote_spoof", "")
         if ls and rs and (ls != cfg["iran_public_ip"] or rs != cfg["kharej_public_ip"]):
             args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
+    elif proto == "none_tun":
+        args.extend(build_nonetun_install_args(role, cfg))
     elif proto == "udp_rotate":
         args.extend([
             "--port", str(cfg["port"]),
@@ -1242,6 +1274,7 @@ def check_xhttp_local_port_conflicts(
 
 _GO_TUNNEL_BINARIES = {
     "backhaul": ("backhaul", ".backhaul.sha256"),
+    "none_tun": ("nonetunnel", ".nonetunnel.sha256"),
     "xhttp_split": ("xhttp-split", ".xhttp-split.sha256"),
 }
 
@@ -1440,7 +1473,7 @@ def deploy_tunnel_pair_sync(
         if not ok_certs:
             return False, f"Failed to provision mTLS backhaul certificates: {err_certs}", {}
 
-    install_timeout = 240.0 if proto in ("backhaul", "xhttp_split") else 120.0
+    install_timeout = 240.0 if proto in ("backhaul", "none_tun", "xhttp_split") else 120.0
     _log("deploy_kharej", f"Installing {meta['name']} (Kharej/Exit) on {kharej_id}...")
     kh_res = run_node_command(
         kharej_id, build_install_command(kh_script, "kharej", deploy_cfg), timeout=install_timeout,
@@ -1501,7 +1534,7 @@ def deploy_tunnel_pair_sync(
         "port": deploy_cfg.get("port", meta["default_port"]),
         "created_at": int(time.time()),
     }
-    if proto in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul", "xhttp_split"):
+    if proto in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul", "none_tun", "xhttp_split"):
         record["direction"] = deploy_cfg.get("direction", "direct")
     if proto == "esp_direct":
         record["encap"] = deploy_cfg["encap"]
@@ -1515,7 +1548,7 @@ def deploy_tunnel_pair_sync(
             record["iran_public_ipv6"] = deploy_cfg["iran_public_ipv6"]
         if deploy_cfg.get("kharej_public_ipv6"):
             record["kharej_public_ipv6"] = deploy_cfg["kharej_public_ipv6"]
-    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul"):
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul", "none_tun"):
         if deploy_cfg.get("local_spoof"):
             record["local_spoof"] = deploy_cfg["local_spoof"]
         if deploy_cfg.get("remote_spoof"):
@@ -1539,6 +1572,8 @@ def deploy_tunnel_pair_sync(
     elif proto == "backhaul":
         record["encapsulation"] = str(deploy_cfg.get("encapsulation", "ipx") or "ipx")
         record["ipx_profile"] = str(deploy_cfg.get("ipx_profile", "udp") or "udp")
+    elif proto == "none_tun":
+        attach_nonetun_record_fields(record, deploy_cfg)
     elif proto == "xhttp_split":
         for xk in (
             "security_mode", "public_port", "download_port", "upload_domain", "download_domain", "download_tls_name",
@@ -1946,6 +1981,13 @@ def _read_endpoint_rebuild_metadata(
         "'port':c.get('PORT',''),'psk':c.get('PSK',''),'encapsulation':c.get('ENCAPSULATION',''),"
         "'ipx_profile':c.get('IPX_PROFILE',''),'direction':c.get('DIRECTION',''),"
         "'local_spoof':c.get('LOCAL_SPOOF',''),'remote_spoof':c.get('REMOTE_SPOOF','')}\n"
+        "elif proto=='none_tun':\n"
+        " c=kv(f'/etc/nonetun/nonetun-{tid}.env')\n"
+        " d={'local_real':c.get('LOCAL_REAL',''),'remote_real':c.get('REMOTE_REAL',''),'wan_iface':c.get('IF_WAN',''),"
+        "'local_tun':c.get('LOCAL_TUN',''),'remote_tun':c.get('REMOTE_TUN',''),'mtu':c.get('MTU',''),"
+        "'port':c.get('PORT',''),'health_port':c.get('HEALTH_PORT','53'),'encrypt':c.get('ENCRYPT','0'),"
+        "'psk':c.get('PSK',''),'ipx_profile':c.get('IPX_PROFILE','tcp'),'direction':c.get('DIRECTION','direct'),"
+        "'local_spoof':c.get('LOCAL_SPOOF',''),'remote_spoof':c.get('REMOTE_SPOOF','')}\n"
         "elif proto=='xhttp_split':\n"
         " c=kv(f'/etc/xhttp-split/xhttp-{tid}.env')\n"
         " d={'local_real':c.get('LOCAL_REAL',''),'remote_real':c.get('REMOTE_REAL',''),'wan_iface':c.get('IF_WAN',''),"
@@ -2125,7 +2167,7 @@ def _collect_rebuild_cfg(
             raw_cfg["kharej_public_ipv6"] = str(_pick(kh_meta.get("local_v6"), kh_ep.get("local_v6"), ir_meta.get("remote_v6"), ir_ep.get("remote_v6"), (mrec or {}).get("kharej_public_ipv6"), "") or "")
     if proto == "gre_fou":
         raw_cfg["gre_key"] = _pick(ir_meta.get("gre_key"), kh_meta.get("gre_key"), ir_ep.get("gre_key"), (mrec or {}).get("gre_key"), iran_tid)
-    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul"):
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul", "none_tun"):
         # Honor explicit override keys (including "" to clear spoofing back to real IPs)
         if "half_spoof" in overrides:
             raw_cfg["half_spoof"] = bool(overrides["half_spoof"])
@@ -2137,7 +2179,7 @@ def _collect_rebuild_cfg(
             raw_cfg["remote_spoof"] = str(overrides["remote_spoof"] or "").strip()
         else:
             raw_cfg["remote_spoof"] = str(_pick(ir_meta.get("remote_spoof"), ir_ep.get("remote_spoof"), (mrec or {}).get("remote_spoof"), "") or "")
-    if proto in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul"):
+    if proto in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul", "none_tun"):
         raw_cfg["direction"] = str(overrides.get("direction") or (mrec or {}).get("direction") or ir_meta.get("direction") or kh_meta.get("direction") or ir_ep.get("direction") or "direct").lower()
     if proto == "esp_direct":
         old_encap = str(_pick(ir_meta.get("encap"), ir_ep.get("encap"), (mrec or {}).get("encap"), "no") or "no").lower()
@@ -2190,6 +2232,8 @@ def _collect_rebuild_cfg(
         raw_cfg["psk"] = str(_pick(ir_meta.get("psk"), kh_meta.get("psk"), f"xfwd-{secrets.token_hex(8)}"))
     elif proto == "bpf_tun":
         populate_bpftun_rebuild_cfg(raw_cfg, overrides, ir_meta, kh_meta, ir_ep, mrec, _pick)
+    elif proto == "none_tun":
+        populate_nonetun_rebuild_cfg(raw_cfg, overrides, ir_meta, kh_meta, ir_ep, mrec, _pick)
     elif proto == "xhttp_split":
         raw_cfg["public_port"] = _pick(overrides.get("public_port"), (mrec or {}).get("public_port"), ir_meta.get("public_port"), ir_ep.get("public_port"), 443)
         raw_cfg["download_port"] = _pick(overrides.get("download_port"), (mrec or {}).get("download_port"), kh_meta.get("download_port"), ir_meta.get("download_port"), kh_ep.get("download_port"), ir_ep.get("download_port"), 8445)
@@ -2353,7 +2397,7 @@ def _parse_tunnel_action_spec(payload: Any) -> Tuple[bool, str, Dict[str, Any]]:
             if isinstance(ip_bh, bool) or str(ip_bh).strip().lower() not in ("udp", "tcp", "icmp", "ipip", "gre", "bip"):
                 return False, "Rebuild ipx_profile override must be udp, tcp, icmp, ipip, gre, or bip", {}
             overrides["ipx_profile"] = str(ip_bh).strip().lower()
-        for ik in ("mtu", "port", "local_port", "remote_port", "port_span", "streams", "race", "race_small", "stream_ttl", "public_port", "download_port", "max_age", "max_streams"):
+        for ik in ("mtu", "port", "local_port", "remote_port", "port_span", "streams", "race", "race_small", "stream_ttl", "public_port", "download_port", "max_age", "max_streams", "health_port"):
             if payload.get(ik) not in (None, ""):
                 if isinstance(payload.get(ik), bool):
                     return False, f"Rebuild {ik} override must be an integer", {}
@@ -2361,6 +2405,8 @@ def _parse_tunnel_action_spec(payload: Any) -> Tuple[bool, str, Dict[str, Any]]:
                     overrides[ik] = int(payload[ik])
                 except (TypeError, ValueError):
                     return False, f"Rebuild {ik} override must be an integer", {}
+        if "encrypt" in payload and payload.get("encrypt") is not None:
+            overrides["encrypt"] = bool(payload["encrypt"]) if isinstance(payload["encrypt"], bool) else str(payload["encrypt"]).lower() in ("1", "true", "yes")
         if "prewarm" in payload and payload.get("prewarm") is not None:
             overrides["prewarm"] = bool(payload["prewarm"]) if isinstance(payload["prewarm"], bool) else str(payload["prewarm"]).lower() in ("1", "true", "yes")
         for xsk in ("security_mode", "upload_domain", "download_domain", "download_tls_name", "route_path", "inbound_target", "front_cidrs", "cert_file", "key_file"):
@@ -3196,6 +3242,8 @@ def test_tunnel_end_to_end(
             extra_cmd = build_bpftun_diag_command(ifname, str(ep.get("if_wan") or ""), tid, eff_carrier, port)
         elif proto == "backhaul":
             extra_cmd = "pgrep -x backhaul >/dev/null 2>&1 && echo BH_UP=1 || echo BH_UP=0"
+        elif proto == "none_tun":
+            extra_cmd = build_nonetun_diag_command()
         else:
             extra_cmd = f"ss -Htn state established '( sport = :{port} or dport = :{port} )' 2>/dev/null | grep -q . && echo TCP_ESTAB=1 || echo TCP_ESTAB=0"
 
@@ -3256,6 +3304,10 @@ def test_tunnel_end_to_end(
                 diagnosis.append(f"{side_label}: Backhaul core process is not running — check journalctl -u {svc_name}.")
             elif svc_ok and ping_stats["loss_pct"] == 100.0:
                 diagnosis.append(f"{side_label}: Backhaul process active but peer unreachable — verify PSK, IPX profile/port {port}, and peer firewall.")
+        elif proto == "none_tun":
+            proto_ok = kv.get("NONETUN_UP") == "1"
+            if svc_ok and (not proto_ok or ping_stats["loss_pct"] == 100.0):
+                evaluate_nonetun_diag(head, side_label, port, svc_name, diagnosis)
         elif proto == "bpf_tun":
             proto_ok = evaluate_bpftun_diag(kv, svc_ok, side_label, eff_carrier, port, ping_stats, diagnosis)
         else:

@@ -56,7 +56,8 @@ VIRTUAL_TUNNEL_PREFIXES = (
     "ip6tnl", "ip6gre", "gnv", "vxlan", "tun", "tap", "backhaul", "esp", "xfrm",
     "tcptun",
     "udptun",
-    "bpftun"
+    "bpftun",
+    "nonet",
 )
 
 
@@ -594,6 +595,22 @@ def _discover_bpftun_conf_map(bpftun_dir: str = "/etc/bpftun") -> Dict[str, Dict
     return out
 
 
+def _discover_nonetun_env_map(nonetun_dir: str = "/etc/nonetun") -> Dict[str, Dict[str, str]]:
+    """Parses /etc/nonetun/nonetun-*.env metadata keyed by interface name (e.g. nonet1)."""
+    out: Dict[str, Dict[str, str]] = {}
+    if not nonetun_dir or not os.path.isdir(nonetun_dir):
+        return out
+    for env_path in glob.glob(os.path.join(nonetun_dir, "nonetun-*.env")):
+        m_id = re.match(r"^nonetun-(\d+)\.env$", os.path.basename(env_path))
+        if not m_id:
+            continue
+        vals = _parse_xhttp_env_file(env_path)
+        ifname = (vals.get("IFNAME") or f"nonet{m_id.group(1)}").strip()
+        if ifname:
+            out[ifname] = vals
+    return out
+
+
 def _discover_tunnel_remote_endpoints(
     tunnel_names: List[str],
     local_wan_ips: Set[str],
@@ -668,6 +685,12 @@ def _discover_tunnel_remote_endpoints(
     for ifname, bh_vals in _discover_backhaul_env_map(backhaul_dir).items():
         if ifname in wanted and ifname not in remote_by_if:
             rem = (bh_vals.get("REMOTE_REAL") or "").strip()
+            if rem:
+                remote_by_if[ifname] = rem
+
+    for ifname, nt_vals in _discover_nonetun_env_map().items():
+        if ifname in wanted and ifname not in remote_by_if:
+            rem = (nt_vals.get("REMOTE_REAL") or "").strip()
             if rem:
                 remote_by_if[ifname] = rem
 
@@ -1035,6 +1058,7 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
     tunnel_interfaces: List[Dict[str, Any]] = []
     bh_env_map: Optional[Dict[str, Dict[str, str]]] = None
     bpftun_conf_map: Optional[Dict[str, Dict[str, str]]] = None
+    nonetun_env_map: Optional[Dict[str, Dict[str, str]]] = None
     primary_iface = "eth0"
 
     # 1. Detect primary WAN interface
@@ -1172,6 +1196,12 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
                     friendly_type = f"BPF-TUN / {bpf_carrier} Tunnel"
                 else:
                     friendly_type = "BPF-TUN Tunnel"
+            elif "nonet" in lower_name:
+                if nonetun_env_map is None:
+                    nonetun_env_map = _discover_nonetun_env_map()
+                nt_meta = nonetun_env_map.get(ifname) or {}
+                nt_prof = (nt_meta.get("IPX_PROFILE") or "").strip().upper()
+                friendly_type = f"NONE-TUN / IPX-{nt_prof}" if nt_prof else "NONE-TUN (Raw IPX)"
             elif "tun" in lower_name:
                 friendly_type = "L3 Tunnel"
             elif "tap" in lower_name:
