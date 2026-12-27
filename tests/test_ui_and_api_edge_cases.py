@@ -2417,6 +2417,10 @@ stream {
         self.assertIn('id="ovTrafficRangeBadge"', html)
         self.assertIn('id="btnOvTraffic24h"', html)
         self.assertIn('id="btnOvTraffic7d"', html)
+        self.assertIn('id="btnOvTraffic30d"', html)
+        self.assertIn('id="ovTrafficDailyBreakdownWrap"', html)
+        self.assertIn('id="btnToggleOvDailyTable"', html)
+        self.assertIn('id="ovTrafficDailyTableBody"', html)
         self.assertIn('id="btnRefreshOvTraffic"', html)
         self.assertIn('id="ovTrafficCardTotal"', html)
         self.assertIn('id="ovTrafficCardRx"', html)
@@ -2429,6 +2433,7 @@ stream {
         # 7. JS Module Functions, Bindings & Navigation Integration
         self.assertIn('export async function loadOverviewTrafficChart', traffic_js)
         self.assertIn('export function renderOverviewTrafficBars', traffic_js)
+        self.assertIn('export function renderOverviewDailyTable', traffic_js)
         self.assertIn('export function renderOverviewMethods', traffic_js)
         self.assertIn('window.loadOverviewTrafficChart = loadOverviewTrafficChart', app_js)
         self.assertIn('renderStats(currentRules, lastRuntime, data.traffic)', app_js)
@@ -2442,14 +2447,19 @@ stream {
 
         # 9. Idempotent Event Binding & Defensive Period Argument Sanitation
         self.assertIn('btnOv24h._xfwdBound = true', traffic_js)
+        self.assertIn('btnOv30d._xfwdBound = true', traffic_js)
+        self.assertIn('btnToggleDaily._xfwdBound = true', traffic_js)
         self.assertIn('btnRefreshOv._xfwdBound = true', traffic_js)
-        self.assertIn('if (typeof period !== "string" || (period !== "24h" && period !== "7d"))', traffic_js)
+        self.assertIn('if (typeof period !== "string" || (period !== "24h" && period !== "7d" && period !== "30d"))', traffic_js)
 
         # 10. Dual-Theme Light Mode Overrides & Clipping Prevention
         self.assertIn('[data-theme="light"] .radial-bg', css)
         self.assertIn('[data-theme="light"] .telemetry-badge', css)
         self.assertIn('[data-theme="light"] .ov-traffic-bars-container', css)
         self.assertIn('.ov-traffic-bars-container .traffic-tooltip', css)
+        self.assertIn('.ov-traffic-bars-container.is-30d', css)
+        self.assertIn('.ov-traffic-scroll-wrap', css)
+        self.assertIn('.ov-daily-breakdown-wrap', css)
 
         # 11. Backend Traffic Queries Edge Cases (Empty DB / Non-existent paths)
         from core.traffic import get_traffic_summary, get_traffic_timeseries, reset_traffic_counter

@@ -215,6 +215,61 @@ class TestTrafficSubsystem(unittest.TestCase):
         self.assertEqual(ts[0]["tx_bytes"], 200)
         self.assertEqual(ts[0]["total_bytes"], 300)
 
+    def test_get_traffic_timeseries_30d_fill_gaps(self):
+        """Verifies opt-in fill_gaps=True pads missing days to 30 calendar days without breaking sparse mode."""
+        from datetime import datetime, timedelta
+
+        today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        five_days_ago_ts = int((today_start - timedelta(days=5)).timestamp()) + 3600
+        today_ts = int(today_start.timestamp()) + 3600
+
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO traffic_hourly (entity_type, entity_id, period_start, rx_bytes, tx_bytes, total_bytes, overhead_bytes) VALUES ('port', '443', ?, 1200, 3400, 4600, 150);",
+            (five_days_ago_ts,),
+        )
+        cursor.execute(
+            "INSERT INTO traffic_hourly (entity_type, entity_id, period_start, rx_bytes, tx_bytes, total_bytes, overhead_bytes) VALUES ('port', '443', ?, 500, 500, 1000, 0);",
+            (today_ts,),
+        )
+        conn.commit()
+        conn.close()
+
+        # Default sparse mode preserves only recorded days
+        sparse = get_traffic_timeseries(period="30d", entity_type="port", entity_id="443", db_path=self.db_path)
+        self.assertEqual(len(sparse), 2)
+
+        # Opt-in fill_gaps=True returns exact 30 calendar days ending today
+        filled = get_traffic_timeseries(period="30d", entity_type="port", entity_id="443", db_path=self.db_path, fill_gaps=True)
+        self.assertEqual(len(filled), 30)
+        self.assertEqual(filled[-1]["total_bytes"], 1000)
+        self.assertEqual(filled[-6]["total_bytes"], 4600)
+        self.assertEqual(filled[-6]["overhead_bytes"], 150)
+        self.assertEqual(filled[0]["total_bytes"], 0)
+
+        # Non-existent DB with fill_gaps=True also returns 30 zero-filled calendar days
+        missing_db = self.db_path + ".missing"
+        filled_empty = get_traffic_timeseries(period="30d", db_path=missing_db, fill_gaps=True)
+        self.assertEqual(len(filled_empty), 30)
+        self.assertTrue(all(row["total_bytes"] == 0 for row in filled_empty))
+
+        # Calendar-aligned summary matches 30-day window sum (excludes day -30 before start_day midnight)
+        thirty_days_ago_midnight = int((today_start - timedelta(days=30)).timestamp())
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO traffic_hourly (entity_type, entity_id, period_start, rx_bytes, tx_bytes, total_bytes, overhead_bytes) VALUES ('port', '443', ?, 9000, 9000, 18000, 0);",
+            (thirty_days_ago_midnight + 3600 * 23,),
+        )
+        conn.commit()
+        conn.close()
+
+        aligned_sum = get_traffic_summary(period="30d", entity_type="port", entity_id="443", db_path=self.db_path, align_calendar=True)
+        ts_sum = sum(row["total_bytes"] for row in get_traffic_timeseries(period="30d", entity_type="port", entity_id="443", db_path=self.db_path, fill_gaps=True))
+        self.assertEqual(aligned_sum["total_bytes"], 5600)
+        self.assertEqual(aligned_sum["total_bytes"], ts_sum)
+
     def test_prune_old_traffic_records(self):
         """Verifies that prune_old_traffic_records removes rows older than retention days."""
         conn = sqlite3.connect(self.db_path)
@@ -246,12 +301,28 @@ class TestTrafficSubsystem(unittest.TestCase):
             XForwarderWebHandler.do_GET(handler)
             handler.send_json.assert_called_with({"ok": True, "data": {"total_bytes": 5000}})
 
+        # Test GET calendar-aligned 30d summary
+        handler.path = "/api/traffic/summary?period=30d&align_calendar=1"
+        handler.resolve_path.return_value = (True, "/api/traffic/summary", "")
+        with patch("core.web_server.get_traffic_summary", return_value={"total_bytes": 5600}) as mock_sum:
+            XForwarderWebHandler.do_GET(handler)
+            mock_sum.assert_called_once_with(period="30d", entity_type=None, entity_id=None, align_calendar=True)
+            handler.send_json.assert_called_with({"ok": True, "data": {"total_bytes": 5600}})
+
         # Test GET timeseries
         handler.path = "/api/traffic/timeseries?period=7d"
         handler.resolve_path.return_value = (True, "/api/traffic/timeseries", "")
         with patch("core.web_server.get_traffic_timeseries", return_value=[{"label": "2026-10-23", "total_bytes": 1000}]):
             XForwarderWebHandler.do_GET(handler)
             handler.send_json.assert_called_with({"ok": True, "data": [{"label": "2026-10-23", "total_bytes": 1000}]})
+
+        # Test GET 30d timeseries with fill_gaps=1
+        handler.path = "/api/traffic/timeseries?period=30d&fill_gaps=1"
+        handler.resolve_path.return_value = (True, "/api/traffic/timeseries", "")
+        with patch("core.web_server.get_traffic_timeseries", return_value=[{"label": "2026-10-23", "total_bytes": 0}]) as mock_ts:
+            XForwarderWebHandler.do_GET(handler)
+            mock_ts.assert_called_once_with(period="30d", entity_type=None, entity_id=None, fill_gaps=True)
+            handler.send_json.assert_called_with({"ok": True, "data": [{"label": "2026-10-23", "total_bytes": 0}]})
 
 
     def test_reset_all_entities_individual_offsets(self):

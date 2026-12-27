@@ -1164,3 +1164,21 @@
 [dir="rtl"] .ookla-options-hint {
     text-align: right !important;
 }
+
+/* 23. Overview Daily Breakdown RTL Alignment */
+[dir="rtl"] .ov-traffic-scroll-wrap,
+[dir="rtl"] .ov-traffic-bars-container {
+    direction: ltr !important;
+}
+
+[dir="rtl"] .ov-daily-toggle-btn {
+    font-family: var(--font-sans) !important;
+}
+
+[dir="rtl"] .ov-daily-share-pct {
+    text-align: left;
+}
+
+[dir="rtl"] .ov-traffic-bars-container .traffic-tooltip {
+    text-align: right;
+}

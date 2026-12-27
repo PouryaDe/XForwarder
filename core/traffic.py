@@ -21,6 +21,7 @@ import socket
 import sqlite3
 import threading
 import subprocess
+from datetime import datetime, timedelta
 from typing import Dict, List, Any, Optional, Tuple, Set
 
 DEFAULT_DB_DIR = "/etc/xforwarder"
@@ -967,11 +968,22 @@ def reset_traffic_counter(
         return {"success": False, "error": str(e)}
 
 
+def _get_calendar_daily_window(period: str) -> Optional[Tuple[datetime, int, int]]:
+    """Returns (start_day_midnight, days_count, cutoff_ts) for calendar-aligned 7d/30d queries."""
+    daily_days = 7 if period == "7d" else (30 if period == "30d" else 0)
+    if daily_days <= 0:
+        return None
+    today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    start_day = today_start - timedelta(days=daily_days - 1)
+    return start_day, daily_days, int(start_day.timestamp())
+
+
 def get_traffic_summary(
     period: str = "24h",
     entity_type: Optional[str] = None,
     entity_id: Optional[str] = None,
-    db_path: Optional[str] = None
+    db_path: Optional[str] = None,
+    align_calendar: bool = False,
 ) -> Dict[str, Any]:
     """
     Queries traffic summary and per-entity metrics across specified period:
@@ -994,7 +1006,8 @@ def get_traffic_summary(
         "12m": 365 * 86400
     }
     p_sec = period_seconds_map.get(period, 86400)
-    cutoff_ts = int(now - p_sec)
+    cal_win = _get_calendar_daily_window(period) if align_calendar else None
+    cutoff_ts = cal_win[2] if cal_win is not None else int(now - p_sec)
 
     resets = get_traffic_resets(path)
     global_reset = resets.get("all:all", {})
@@ -1307,16 +1320,45 @@ def get_traffic_summary(
     return summary
 
 
+def _fill_daily_timeseries_gaps(
+    rows: List[Dict[str, Any]],
+    start_day: datetime,
+    days: int,
+) -> List[Dict[str, Any]]:
+    """Pads missing calendar days in a 7d/30d daily timeseries with zero-byte buckets."""
+    by_label = {str(r.get("label") or ""): r for r in rows if r.get("label")}
+    filled: List[Dict[str, Any]] = []
+    for i in range(days):
+        day_dt = start_day + timedelta(days=i)
+        day_label = day_dt.strftime("%Y-%m-%d")
+        existing = by_label.get(day_label)
+        if existing is not None:
+            filled.append(existing)
+        else:
+            filled.append({
+                "label": day_label,
+                "period": day_label,
+                "timestamp": int(day_dt.timestamp()),
+                "rx_bytes": 0,
+                "tx_bytes": 0,
+                "total_bytes": 0,
+                "overhead_bytes": 0,
+                "wire_total_bytes": 0,
+            })
+    return filled
+
+
 def get_traffic_timeseries(
     period: str = "24h",
     entity_type: Optional[str] = None,
     entity_id: Optional[str] = None,
-    db_path: Optional[str] = None
+    db_path: Optional[str] = None,
+    fill_gaps: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Returns grouped time-series buckets for interactive charts:
     - '24h': 24 hourly buckets
-    - '7d' / '30d': Daily buckets (strftime %Y-%m-%d)
+    - '7d' / '30d': Daily buckets (strftime %Y-%m-%d), optionally zero-filled via fill_gaps=True
     - '12m': Monthly buckets (strftime %Y-%m)
     """
     path = db_path or get_traffic_db_path()
@@ -1329,10 +1371,20 @@ def get_traffic_timeseries(
         "12m": 365 * 86400
     }
     p_sec = period_seconds_map.get(period, 86400)
-    cutoff_ts = int(now - p_sec)
+
+    cal_win = _get_calendar_daily_window(period) if fill_gaps else None
+    fill_daily = cal_win is not None
+    start_day: Optional[datetime] = None
+    daily_days = 0
+    if cal_win is not None:
+        start_day, daily_days, cutoff_ts = cal_win
+    else:
+        cutoff_ts = int(now - p_sec)
 
     timeseries: List[Dict[str, Any]] = []
     if not os.path.exists(path):
+        if fill_daily and start_day is not None:
+            return _fill_daily_timeseries_gaps(timeseries, start_day, daily_days)
         return timeseries
 
     try:
@@ -1406,6 +1458,8 @@ def get_traffic_timeseries(
     except Exception as e:
         print(f"[WARN] Failed to query traffic timeseries: {e}", file=sys.stderr)
 
+    if fill_daily and start_day is not None:
+        return _fill_daily_timeseries_gaps(timeseries, start_day, daily_days)
     return timeseries
 
 

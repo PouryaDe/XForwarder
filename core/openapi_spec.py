@@ -553,6 +553,12 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
                 "get": {
                     "tags": ["Traffic"],
                     "summary": "Get bandwidth accounting summary (read scope)",
+                    "parameters": [
+                        {"name": "period", "in": "query", "schema": {"type": "string", "enum": ["24h", "7d", "30d", "12m"], "default": "24h"}},
+                        {"name": "entity_type", "in": "query", "schema": {"type": "string"}},
+                        {"name": "entity_id", "in": "query", "schema": {"type": "string"}},
+                        {"name": "align_calendar", "in": "query", "schema": {"type": "boolean", "default": False}},
+                    ],
                     "responses": {"200": {"description": "Traffic summary"}},
                 }
             },
@@ -560,6 +566,12 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
                 "get": {
                     "tags": ["Traffic"],
                     "summary": "Get hourly/daily/monthly bandwidth time-series (read scope)",
+                    "parameters": [
+                        {"name": "period", "in": "query", "schema": {"type": "string", "enum": ["24h", "7d", "30d", "12m"], "default": "24h"}},
+                        {"name": "entity_type", "in": "query", "schema": {"type": "string"}},
+                        {"name": "entity_id", "in": "query", "schema": {"type": "string"}},
+                        {"name": "fill_gaps", "in": "query", "schema": {"type": "boolean", "default": False}},
+                    ],
                     "responses": {"200": {"description": "Traffic timeseries"}},
                 }
             },

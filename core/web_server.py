@@ -1199,8 +1199,12 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 period = params.get("period", ["24h"])[0]
                 etype = params.get("entity_type", [None])[0]
                 eid = params.get("entity_id", [None])[0]
+                align_calendar = params.get("align_calendar", ["0"])[0].lower() in ("1", "true", "yes")
                 if get_traffic_summary:
-                    data = get_traffic_summary(period=period, entity_type=etype, entity_id=eid)
+                    kwargs: Dict[str, Any] = {"period": period, "entity_type": etype, "entity_id": eid}
+                    if align_calendar:
+                        kwargs["align_calendar"] = True
+                    data = get_traffic_summary(**kwargs)
                     self.send_json({"ok": True, "data": data})
                 else:
                     self.send_json({"ok": False, "error": "Traffic module unavailable"}, 500)
@@ -1211,8 +1215,12 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 period = params.get("period", ["24h"])[0]
                 etype = params.get("entity_type", [None])[0]
                 eid = params.get("entity_id", [None])[0]
+                fill_gaps = params.get("fill_gaps", ["0"])[0].lower() in ("1", "true", "yes")
                 if get_traffic_timeseries:
-                    data = get_traffic_timeseries(period=period, entity_type=etype, entity_id=eid)
+                    kwargs: Dict[str, Any] = {"period": period, "entity_type": etype, "entity_id": eid}
+                    if fill_gaps:
+                        kwargs["fill_gaps"] = True
+                    data = get_traffic_timeseries(**kwargs)
                     self.send_json({"ok": True, "data": data})
                 else:
                     self.send_json({"ok": False, "error": "Traffic module unavailable"}, 500)
