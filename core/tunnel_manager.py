@@ -1394,6 +1394,25 @@ def _sync_compiled_go_binary(
     return False
 
 
+def _sync_tunnel_stage_dir(
+    nid: str,
+    proto: str,
+    local_dir: str,
+    *,
+    nodes_path_override: Optional[str] = None,
+    ssh_dir_override: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Stages local tunnel scripts to a remote node with protocol-appropriate timeouts and exclusions."""
+    meta = TUNNEL_PROTOCOLS[proto]
+    stage_timeout = 90.0 if proto == "none_tun" else 30.0
+    stage_excl = ("NONE-ORIGINAL",) if proto == "none_tun" else ()
+    return sync_directory_to_node(
+        nid, local_dir, f"/opt/xforwarder-tunnels/{meta['dir']}",
+        timeout=stage_timeout, exclude_names=stage_excl,
+        nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+    )
+
+
 def deploy_tunnel_pair_sync(
     cfg: Dict[str, Any],
     *,
@@ -1454,9 +1473,9 @@ def deploy_tunnel_pair_sync(
     local_dir = local_dir_or_err
     for nid in (kharej_id, iran_id):
         if nid != PRIMARY_NODE_ID and runner is None:
-            st_res = sync_directory_to_node(
-                nid, local_dir, f"/opt/xforwarder-tunnels/{meta['dir']}",
-                timeout=30.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+            st_res = _sync_tunnel_stage_dir(
+                nid, proto, local_dir,
+                nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
             )
             if not st_res.get("ok"):
                 return False, f"Failed to stage tunnel scripts on node '{nid}': {st_res.get('error')}", {}
@@ -2481,9 +2500,9 @@ def _execute_single_tunnel_endpoint(
                     return chk
                 need_sync = True
         if need_sync:
-            sync_res = sync_directory_to_node(
-                nid, local_dir, f"/opt/xforwarder-tunnels/{meta['dir']}",
-                timeout=30.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
+            sync_res = _sync_tunnel_stage_dir(
+                nid, proto, local_dir,
+                nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override,
             )
             if not sync_res.get("ok"):
                 return sync_res

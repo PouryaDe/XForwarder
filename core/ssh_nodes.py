@@ -744,6 +744,7 @@ def sync_directory_to_node(
     remote_dir: str,
     *,
     timeout: float = 30.0,
+    exclude_names: Tuple[str, ...] = (),
     nodes_path_override: Optional[str] = None,
     ssh_dir_override: Optional[str] = None,
     runner: Optional[Callable] = None,
@@ -762,9 +763,12 @@ def sync_directory_to_node(
     if not ok_auth:
         return {"ok": False, "code": "secret_corrupt", "error": auth_err}
 
+    excl = set(exclude_names or ())
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         for entry in os.listdir(local_dir):
+            if entry in excl:
+                continue
             tf.add(os.path.join(local_dir, entry), arcname=entry)
 
     remote_q = remote_dir.replace("'", "'\"'\"'")

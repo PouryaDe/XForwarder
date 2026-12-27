@@ -221,7 +221,29 @@ compute_source_hash() {
         echo "none"
         return 0
     fi
-    (cd "$SCRIPT_DIR" && find cmd internal -type f -name '*.go' -o -name 'go.mod' | sort | xargs sha256sum 2>/dev/null | sha256sum | awk '{print $1}') || echo "none"
+    if [ ! -d "$SCRIPT_DIR/cmd" ] || [ ! -d "$SCRIPT_DIR/internal" ]; then
+        echo "none"
+        return 0
+    fi
+    (
+        cd "$SCRIPT_DIR" || exit 1
+        { find cmd internal -type f -name '*.go' 2>/dev/null; [ -f go.mod ] && echo "go.mod"; } \
+            | LC_ALL=C sort \
+            | xargs sha256sum 2>/dev/null \
+            | sha256sum \
+            | awk '{print $1}'
+    ) || echo "none"
+}
+
+detect_go_arch() {
+    case "$(uname -m)" in
+        x86_64|amd64) printf 'amd64' ;;
+        aarch64|arm64) printf 'arm64' ;;
+        *)
+            log_err "Unsupported CPU architecture '$(uname -m)'."
+            return 1
+            ;;
+    esac
 }
 
 parse_required_go_version() {
@@ -321,14 +343,7 @@ ensure_go_toolchain() {
 
 build_from_source() {
     local arch_go=""
-    case "$(uname -m)" in
-        x86_64|amd64) arch_go="amd64" ;;
-        aarch64|arm64) arch_go="arm64" ;;
-        *)
-            log_err "Unsupported CPU architecture '$(uname -m)'."
-            exit 1
-            ;;
-    esac
+    arch_go="$(detect_go_arch)" || exit 1
     if [ ! -f "$SCRIPT_DIR/go.mod" ] || [ ! -f "$SCRIPT_DIR/cmd/nonetunnel/main.go" ]; then
         log_err "NONE-TUN Go source files not found in $SCRIPT_DIR"
         exit 1
@@ -347,11 +362,50 @@ build_from_source() {
     log_ok "Built and installed nonetunnel ($arch_go)."
 }
 
+install_prebuilt_binary() {
+    local arch_go="$1" cur_hash="$2"
+    local cand="" prebuilt_hash=""
+    for p in "$SCRIPT_DIR/nonetunnel-linux-${arch_go}" "$SCRIPT_DIR/bin/nonetunnel-linux-${arch_go}"; do
+        if [ -s "$p" ]; then
+            cand="$p"
+            break
+        fi
+    done
+    [ -n "$cand" ] || return 1
+
+    if [ -f "$SCRIPT_DIR/.nonetunnel.src.sha256" ]; then
+        prebuilt_hash="$(tr -d ' \t\r\n' < "$SCRIPT_DIR/.nonetunnel.src.sha256" 2>/dev/null || true)"
+    fi
+    if [ -f "$SCRIPT_DIR/cmd/nonetunnel/main.go" ] && [ "$cur_hash" != "none" ]; then
+        if [ -z "$prebuilt_hash" ] || [ "$cur_hash" != "$prebuilt_hash" ]; then
+            return 1
+        fi
+    fi
+
+    install -m 755 "$cand" "$BIN_PATH.tmp.$$" 2>/dev/null || return 1
+    if ! "$BIN_PATH.tmp.$$" -v >/dev/null 2>&1; then
+        rm -f "$BIN_PATH.tmp.$$" 2>/dev/null || true
+        return 1
+    fi
+    mv -f "$BIN_PATH.tmp.$$" "$BIN_PATH"
+    if [ "$cur_hash" != "none" ]; then
+        printf '%s\n' "$cur_hash" > "$SRC_HASH_FILE" 2>/dev/null || true
+    elif [ -n "$prebuilt_hash" ]; then
+        printf '%s\n' "$prebuilt_hash" > "$SRC_HASH_FILE" 2>/dev/null || true
+    fi
+    log_ok "Installed prebuilt nonetunnel ($arch_go)."
+    return 0
+}
+
 ensure_binary() {
-    local cur_hash prev_hash=""
+    local arch_go="" cur_hash="" prev_hash=""
+    arch_go="$(detect_go_arch)" || exit 1
     cur_hash="$(compute_source_hash)"
-    [ -f "$SRC_HASH_FILE" ] && prev_hash="$(cat "$SRC_HASH_FILE" 2>/dev/null || true)"
+    [ -f "$SRC_HASH_FILE" ] && prev_hash="$(tr -d ' \t\r\n' < "$SRC_HASH_FILE" 2>/dev/null || true)"
     if [ "$BUILD_FROM_SOURCE" -eq 0 ] && [ -x "$BIN_PATH" ] && [ "$cur_hash" != "none" ] && [ "$cur_hash" = "$prev_hash" ]; then
+        return 0
+    fi
+    if [ "$BUILD_FROM_SOURCE" -eq 0 ] && install_prebuilt_binary "$arch_go" "$cur_hash"; then
         return 0
     fi
     build_from_source

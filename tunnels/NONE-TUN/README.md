@@ -14,11 +14,13 @@ Zero-dependency Go implementation of the **Raw IPX + Symmetric IP Spoofing + Mul
 - **Symmetric IP Spoofing & Kernel RST Guard**: Isolated `table ip xfwd_nonet_<id>` nftables rules (`notrack`, `input drop` on carrier flow, and `output tcp flags & rst == rst drop` to `spoof_dst_ip`) prevent kernel RST backscatter and conntrack pollution.
 - **In-Tunnel UDP Health Monitor**: Periodic UDP heartbeat over the TUN interface (`health_port`, default `53`).
 
-## Standalone Build & CLI Usage
+## Prebuilt Binaries & Standalone Build
+Prebuilt static (`CGO_ENABLED=0`) Linux binaries for `amd64` (`nonetunnel-linux-amd64`) and `arm64` (`nonetunnel-linux-arm64`) are included in this directory alongside `.nonetunnel.src.sha256`, so `nonetun.sh` installs offline without requiring Go to be installed on the server (pass `--build-from-source` to force recompilation from source).
+
 ```bash
-# Build static Linux binary manually (optional; nonetun.sh compiles automatically)
+# Build static Linux binary manually (optional; nonetun.sh installs prebuilt or compiles automatically)
 cd tunnels/NONE-TUN
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /usr/local/bin/nonetunnel ./cmd/nonetunnel
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o /usr/local/bin/nonetunnel ./cmd/nonetunnel
 
 # Interactive CLI manager
 sudo bash tunnels/NONE-TUN/nonetun.sh

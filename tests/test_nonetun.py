@@ -16,7 +16,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from core import nonetun_support, system_info, traffic, tunnel_discovery, tunnel_manager  # noqa: E402
+from core import nonetun_support, ssh_nodes, system_info, traffic, tunnel_discovery, tunnel_manager  # noqa: E402
 
 
 class TestNoneTunSuite(unittest.TestCase):
@@ -214,6 +214,7 @@ class TestNoneTunSuite(unittest.TestCase):
             "go.mod",
             "nonetun.sh",
             "README.md",
+            ".nonetunnel.src.sha256",
             "cmd/nonetunnel/main.go",
             "internal/config/config.go",
             "internal/config/config_test.go",
@@ -251,6 +252,123 @@ class TestNoneTunSuite(unittest.TestCase):
             i18n_js = f.read()
         for key in ("tunnels.proto_nonetun_name", "tunnels.proto_nonetun_desc", "tunnels.wiz_nt_profile", "tunnels.wiz_nt_encrypt", "tunnels.wiz_nt_health_port"):
             self.assertEqual(i18n_js.count(f'"{key}"'), 2, f"Expected EN+FA key for {key}")
+
+    def test_prebuilt_binaries_and_source_hash_sync(self):
+        import hashlib
+        import struct
+
+        nt_dir = os.path.join(REPO_ROOT, "tunnels", "NONE-TUN")
+        expected_machines = {
+            "nonetunnel-linux-amd64": 0x3E,  # EM_X86_64
+            "nonetunnel-linux-arm64": 0xB7,  # EM_AARCH64
+        }
+        for fname, em_expected in expected_machines.items():
+            fpath = os.path.join(nt_dir, fname)
+            self.assertTrue(os.path.isfile(fpath), f"Missing prebuilt binary {fpath}")
+            self.assertGreater(os.path.getsize(fpath), 1_000_000, f"Unexpectedly small binary {fpath}")
+            with open(fpath, "rb") as f:
+                hdr = f.read(20)
+            self.assertEqual(hdr[:4], b"\x7fELF", f"{fname} is not an ELF executable")
+            self.assertEqual(hdr[4], 2, f"{fname} is not ELF64")
+            e_machine = struct.unpack("<H", hdr[18:20])[0]
+            self.assertEqual(e_machine, em_expected, f"{fname} unexpected e_machine={hex(e_machine)}")
+
+        src_files = []
+        for sub in ("cmd", "internal"):
+            for root, _, files in os.walk(os.path.join(nt_dir, sub)):
+                for fn in files:
+                    if fn.endswith(".go"):
+                        rel = os.path.relpath(os.path.join(root, fn), nt_dir).replace("\\", "/")
+                        src_files.append(rel)
+        if os.path.isfile(os.path.join(nt_dir, "go.mod")):
+            src_files.append("go.mod")
+
+        manifest_lines = []
+        for rel in sorted(src_files):
+            with open(os.path.join(nt_dir, rel), "rb") as f:
+                manifest_lines.append(f"{hashlib.sha256(f.read()).hexdigest()}  {rel}\n")
+        computed = hashlib.sha256("".join(manifest_lines).encode("utf-8")).hexdigest()
+
+        with open(os.path.join(nt_dir, ".nonetunnel.src.sha256"), "r", encoding="utf-8") as f:
+            recorded = f.read().strip()
+        self.assertEqual(recorded, computed, "Prebuilt .nonetunnel.src.sha256 is stale relative to Go source")
+
+        with open(os.path.join(nt_dir, "nonetun.sh"), "r", encoding="utf-8") as f:
+            sh_txt = f.read()
+        self.assertIn("install_prebuilt_binary", sh_txt)
+
+    def test_none_original_bundle_hygiene_and_staging_exclusions(self):
+        import io
+        import struct
+        import tarfile
+
+        orig_dir = os.path.join(REPO_ROOT, "tunnels", "NONE-TUN", "NONE-ORIGINAL")
+        orig_bin = os.path.join(orig_dir, "nonetunnel-linux-amd64")
+        self.assertTrue(os.path.isfile(orig_bin), f"Missing {orig_bin}")
+        self.assertGreater(os.path.getsize(orig_bin), 10_000_000)
+        with open(orig_bin, "rb") as f:
+            hdr = f.read(20)
+        self.assertEqual(hdr[:4], b"\x7fELF")
+        self.assertEqual(hdr[4], 2)
+        self.assertEqual(struct.unpack("<H", hdr[18:20])[0], 0x3E)
+
+        for fn in ("nonet.sh", "README.md"):
+            fpath = os.path.join(orig_dir, fn)
+            self.assertTrue(os.path.isfile(fpath), f"Missing {fpath}")
+            with open(fpath, "rb") as f:
+                raw = f.read()
+            self.assertNotIn(b"\r\n", raw, f"CRLF detected in NONE-ORIGINAL/{fn}")
+
+        sh_txt = open(os.path.join(orig_dir, "nonet.sh"), "r", encoding="utf-8").read()
+        self.assertIn("set -Eeuo pipefail", sh_txt)
+        self.assertIn("tunnels/NONE-TUN/NONE-ORIGINAL/nonetunnel-linux-amd64", sh_txt)
+        self.assertIn('[[ "$bname" == none-tun-* ]] && continue', sh_txt)
+
+        # Verify sync_directory_to_node omits NONE-ORIGINAL when exclude_names is set
+        captured = {}
+
+        def fake_run_ssh(host, port, user, remote_cmd, **kwargs):
+            captured["stdin_data"] = kwargs.get("stdin_data", b"")
+            return {"ok": True, "stdout": "", "stderr": ""}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_path = os.path.join(tmpdir, "nodes.json")
+            stage_src = os.path.join(tmpdir, "stage")
+            os.makedirs(os.path.join(stage_src, "NONE-ORIGINAL"), exist_ok=True)
+            with open(os.path.join(stage_src, "nonetun.sh"), "w", encoding="utf-8") as f:
+                f.write("#!/usr/bin/env bash\n")
+            with open(os.path.join(stage_src, "NONE-ORIGINAL", "nonetunnel-linux-amd64"), "wb") as f:
+                f.write(b"LARGE_ORIG_BIN")
+            with open(nodes_path, "w", encoding="utf-8") as f:
+                import json
+                json.dump([{"id": "n2", "host": "198.51.100.20", "port": 22, "username": "root"}], f)
+
+            with patch.object(ssh_nodes, "_resolve_node_auth", return_value=(True, "", "/tmp/k", None)), \
+                 patch.object(ssh_nodes, "_run_ssh_command", side_effect=fake_run_ssh):
+                res = ssh_nodes.sync_directory_to_node(
+                    "n2", stage_src, "/opt/xforwarder-tunnels/NONE-TUN",
+                    exclude_names=("NONE-ORIGINAL",), nodes_path_override=nodes_path,
+                )
+            self.assertTrue(res.get("ok"))
+            with tarfile.open(fileobj=io.BytesIO(captured["stdin_data"]), mode="r:gz") as tf:
+                names = tf.getnames()
+            self.assertIn("nonetun.sh", names)
+            self.assertFalse(any("NONE-ORIGINAL" in n for n in names))
+
+        # Verify _sync_tunnel_stage_dir applies NONE-ORIGINAL exclusion and 90s timeout only for none_tun
+        calls = []
+
+        def fake_sync(nid, local_dir, remote_dir, **kwargs):
+            calls.append((nid, local_dir, remote_dir, kwargs))
+            return {"ok": True}
+
+        with patch.object(tunnel_manager, "sync_directory_to_node", side_effect=fake_sync):
+            tunnel_manager._sync_tunnel_stage_dir("n2", "none_tun", "/tmp/nt")
+            tunnel_manager._sync_tunnel_stage_dir("n2", "backhaul", "/tmp/bh")
+        self.assertEqual(calls[0][3]["timeout"], 90.0)
+        self.assertEqual(calls[0][3]["exclude_names"], ("NONE-ORIGINAL",))
+        self.assertEqual(calls[1][3]["timeout"], 30.0)
+        self.assertEqual(calls[1][3]["exclude_names"], ())
 
 
 if __name__ == "__main__":
