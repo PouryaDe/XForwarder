@@ -44,3 +44,4 @@ Records of architectural decisions, critical invariants, and lessons learned dur
 | `038` | [Go Toolchain Auto-Upgrade and Backhaul Topology Metadata](038-go-toolchain-auto-upgrade-and-backhaul-topology-metadata.md) | `Networking & Tunnel Automation` | 2026-12-07 |
 | `039` | [XHTTP-SPLIT Kharej Download TLS Certificate & REALITY Split Port Resolution](039-xhttp-split-kharej-download-tls-certificate-reality-split-port-resolution.md) | `Networking` | 2026-12-13 |
 | `040` | [DSR PMTUD Blackhole, Mobile MTU Probing MSS Collapse, and Update Self-Healing](040-dsr-pmtud-blackhole-mobile-mtu-probing-mss-collapse-and-update-self-healing.md) | `Networking` | 2026-12-16 |
+| `041` | [DSR Exit Kernel TC eBPF Data Plane and Host Endian Flags](041-dsr-exit-kernel-tc-ebpf-data-plane-and-host-endian-flags.md) | `Networking & Kernel` | 2026-12-28 |

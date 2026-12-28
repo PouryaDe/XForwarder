@@ -82,6 +82,9 @@ export function getSanitizedRuleForExport(rule) {
                 if (exitPort > 0 && exitPort <= 65535) {
                     cd.exit_port = exitPort;
                 }
+                if (d.dsr_exit_engine && ["inherit", "haproxy", "kernel_tc"].includes(String(d.dsr_exit_engine).toLowerCase())) {
+                    cd.dsr_exit_engine = String(d.dsr_exit_engine).toLowerCase();
+                }
             }
             if (d.lb_enabled && Array.isArray(d.lb_targets) && d.lb_targets.length > 0) {
                 cd.lb_enabled = true;

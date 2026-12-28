@@ -811,6 +811,7 @@ def _ensure_proc_sysctl_flag(proc_net_conf_dir: str, iface: str, param: str, des
 
 DSR_SYSCTL_CONF_PATH = "/etc/sysctl.d/99-xforwarder-dsr.conf"
 _DSR_SYSCTL_APPLIED = False
+_DSR_SYSCTL_KTC_APPLIED = False
 _NFT_MAPS_SUPPORTED: Optional[bool] = None
 
 _IIF_NEQ_PREFIX_RE = re.compile(r'^\s*iifname\s+!=\s+"([^"]+)"\s+')
@@ -880,7 +881,8 @@ def _detect_xfrm_ifaces(
 def ensure_dsr_sysctl(
     ifaces: Optional[Set[str]] = None,
     sysctl_conf_path: str = DSR_SYSCTL_CONF_PATH,
-    proc_net_conf_dir: str = "/proc/sys/net/ipv4/conf"
+    proc_net_conf_dir: str = "/proc/sys/net/ipv4/conf",
+    enable_kernel_tc: bool = False
 ) -> None:
     """
     Ensures Linux kernel IP forwarding, rp_filter=0, and XFRM tunnel disable_policy=1
@@ -918,6 +920,14 @@ def ensure_dsr_sysctl(
         "net.ipv4.route.min_pmtu=1280",
         "net.ipv4.route.mtu_expires=60",
     ]
+    if enable_kernel_tc:
+        settings.extend([
+            "net.netfilter.nf_conntrack_tcp_be_liberal=1",
+            "net.netfilter.nf_conntrack_tcp_timeout_established=3600",
+            "net.netfilter.nf_conntrack_tcp_timeout_time_wait=30",
+            "net.netfilter.nf_conntrack_tcp_timeout_fin_wait=60",
+            "net.netfilter.nf_conntrack_tcp_timeout_close_wait=60",
+        ])
     for clean_if in sorted(target_ifaces):
         settings.append(f"net.ipv4.conf.{clean_if}.rp_filter=0")
     for clean_if in sorted(xfrm_ifaces):
@@ -1251,12 +1261,14 @@ def _build_family_table(
     raw_output_rules: Optional[List[str]] = None,
     route_output_rules: Optional[List[str]] = None,
     raw_postrouting_rules: Optional[List[str]] = None,
-    extra_forward_rules: Optional[List[str]] = None
+    extra_forward_rules: Optional[List[str]] = None,
+    mangle_prerouting_rules: Optional[List[str]] = None
 ) -> str:
     """Renders an isolated table ip/ip6 xfwd_orchestrator block."""
     if family == "ip6" and not (
         dnat_rules or raw_rules or snat_rules or mss_rules or extra_chains
-        or input_rules or raw_output_rules or route_output_rules or raw_postrouting_rules or extra_forward_rules
+        or input_rules or raw_output_rules or route_output_rules or raw_postrouting_rules
+        or extra_forward_rules or mangle_prerouting_rules
     ):
         # Emit counter declarations only (zero active Netfilter hooks when IPv6 is unused)
         body = counter_defs_str.rstrip()
@@ -1310,6 +1322,14 @@ def _build_family_table(
             "    chain raw_prerouting {\n"
             "        type filter hook prerouting priority raw; policy accept;\n"
             + "\n".join(opt_raw_rules)
+            + "\n    }"
+        )
+
+    if mangle_prerouting_rules:
+        decl_blocks.append(
+            "    chain dsr_ktc_prerouting {\n"
+            "        type filter hook prerouting priority mangle; policy accept;\n"
+            + "\n".join(mangle_prerouting_rules)
             + "\n    }"
         )
 
@@ -1411,9 +1431,10 @@ def generate_nftables_ruleset(
     raw_output_rules: Optional[List[str]] = None,
     route_output_rules: Optional[List[str]] = None,
     raw_postrouting_rules: Optional[List[str]] = None,
-    extra_forward_rules: Optional[List[str]] = None
+    extra_forward_rules: Optional[List[str]] = None,
+    mangle_prerouting_rules: Optional[List[str]] = None
 ) -> str:
-    """Generates a complete, isolated NFTables ruleset string (O(1) maps/vmaps, syn_mss, DSR stateless/relay/synack/direct, single ports & ranges)."""
+    """Generates a complete, isolated NFTables ruleset string (O(1) maps/vmaps, syn_mss, DSR stateless/relay/synack/direct/kernel_tc, single ports & ranges)."""
     if enable_ipv6 is None:
         enable_ipv6 = is_ipv6_supported()
 
@@ -1426,6 +1447,7 @@ def generate_nftables_ruleset(
     ipv4_route_output_rules, ipv6_route_output_rules = _split_rules_by_family(route_output_rules, "ip6 ")
     ipv4_raw_postrouting_rules, ipv6_raw_postrouting_rules = _split_rules_by_family(raw_postrouting_rules, "ip6 ")
     ipv4_extra_forward_rules, ipv6_extra_forward_rules = _split_rules_by_family(extra_forward_rules, "ip6 ")
+    ipv4_mangle_prerouting_rules, ipv6_mangle_prerouting_rules = _split_rules_by_family(mangle_prerouting_rules, "ip6 ")
 
     all_ports = set(rule_ports or [])
     all_ranges = set(rule_ranges or [])
@@ -1492,6 +1514,7 @@ def generate_nftables_ruleset(
             route_output_rules=ipv4_route_output_rules,
             raw_postrouting_rules=ipv4_raw_postrouting_rules,
             extra_forward_rules=ipv4_extra_forward_rules,
+            mangle_prerouting_rules=ipv4_mangle_prerouting_rules,
         )
     ]
 
@@ -1516,6 +1539,7 @@ def generate_nftables_ruleset(
                 route_output_rules=ipv6_route_output_rules,
                 raw_postrouting_rules=ipv6_raw_postrouting_rules,
                 extra_forward_rules=ipv6_extra_forward_rules,
+                mangle_prerouting_rules=ipv6_mangle_prerouting_rules,
             )
         )
 
@@ -1539,16 +1563,18 @@ def apply_nftables(
     route_output_rules: Optional[List[str]] = None,
     raw_postrouting_rules: Optional[List[str]] = None,
     extra_forward_rules: Optional[List[str]] = None,
-    dsr_direct_routes: Optional[List[Dict[str, Any]]] = None
+    dsr_direct_routes: Optional[List[Dict[str, Any]]] = None,
+    mangle_prerouting_rules: Optional[List[str]] = None
 ) -> Tuple[bool, Optional[str], Optional[str]]:
     """
     Validates and atomically applies NFTables ruleset.
     Falls back automatically to linear ruleset generation if `nft -c -f` fails on legacy kernels.
     Returns (success: bool, error_msg: Optional[str], new_content: Optional[str]).
     """
-    global _DSR_SYSCTL_APPLIED, _DSR_DIRECT_POLICY_APPLIED, _NFT_MAPS_SUPPORTED
+    global _DSR_SYSCTL_APPLIED, _DSR_SYSCTL_KTC_APPLIED, _DSR_DIRECT_POLICY_APPLIED, _NFT_MAPS_SUPPORTED
     use_opt = (_NFT_MAPS_SUPPORTED is not False)
-    has_any_dsr = bool(raw_rules or raw_output_rules or route_output_rules or raw_postrouting_rules)
+    has_ktc = bool(mangle_prerouting_rules)
+    has_any_dsr = bool(raw_rules or raw_output_rules or route_output_rules or raw_postrouting_rules or mangle_prerouting_rules)
     gen_kwargs: Dict[str, Any] = {
         "rule_ports": rule_ports,
         "rule_ranges": rule_ranges,
@@ -1563,6 +1589,7 @@ def apply_nftables(
         "route_output_rules": route_output_rules,
         "raw_postrouting_rules": raw_postrouting_rules,
         "extra_forward_rules": extra_forward_rules,
+        "mangle_prerouting_rules": mangle_prerouting_rules,
     }
     nft_content = generate_nftables_ruleset(dnat_rules, optimize_maps=use_opt, **gen_kwargs)
 
@@ -1570,9 +1597,11 @@ def apply_nftables(
         return True, None, nft_content
 
     if last_content and last_content == nft_content:
-        if has_any_dsr and not _DSR_SYSCTL_APPLIED:
-            ensure_dsr_sysctl(dsr_ifaces)
+        if has_any_dsr and (not _DSR_SYSCTL_APPLIED or (has_ktc and not _DSR_SYSCTL_KTC_APPLIED)):
+            ensure_dsr_sysctl(dsr_ifaces, enable_kernel_tc=has_ktc)
             _DSR_SYSCTL_APPLIED = True
+            if has_ktc:
+                _DSR_SYSCTL_KTC_APPLIED = True
         if dsr_direct_routes and (not _DSR_DIRECT_POLICY_APPLIED or not os.path.isfile(DSR_DIRECT_STATE_PATH)):
             ok_pr, err_pr = ensure_dsr_direct_policy_routing(dsr_direct_routes)
             if not ok_pr:
@@ -1603,11 +1632,13 @@ def apply_nftables(
                     err = lin_err
         if proc.returncode == 0:
             if has_any_dsr:
-                ensure_dsr_sysctl(dsr_ifaces)
+                ensure_dsr_sysctl(dsr_ifaces, enable_kernel_tc=has_ktc)
                 _DSR_SYSCTL_APPLIED = True
+                _DSR_SYSCTL_KTC_APPLIED = has_ktc
             elif _DSR_SYSCTL_APPLIED or os.path.isfile(DSR_SYSCTL_CONF_PATH):
                 cleanup_dsr_sysctl()
                 _DSR_SYSCTL_APPLIED = False
+                _DSR_SYSCTL_KTC_APPLIED = False
             if dsr_direct_routes:
                 ok_pr, err_pr = ensure_dsr_direct_policy_routing(dsr_direct_routes)
                 if not ok_pr:

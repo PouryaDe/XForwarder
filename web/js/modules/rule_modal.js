@@ -810,6 +810,7 @@ function cloneRuleDestinationsForModal(rule) {
             snat_ip: d.snat_ip || "",
             exit_target: d.exit_target || "",
             exit_port: (d.exit_port !== undefined && d.exit_port !== null) ? d.exit_port : "",
+            dsr_exit_engine: d.dsr_exit_engine || "inherit",
             comment: d.comment || "",
             proxy_protocol: Boolean(d.proxy_protocol),
             is_relay: Boolean(d.is_relay),
@@ -2204,6 +2205,19 @@ export function renderDestinationRow(dest, index, totalCount) {
                     <label>${escapeHtml(t("modal.exit_port", {}, "Exit Port"))}</label>
                     <input type="text" inputmode="numeric" class="form-control font-mono dest-exit-port" placeholder="${escapeHtml(exitPortPlaceholder)}" value="${escapeHtml(exitPortVal)}" data-auto-synced="${exitPortAutoSynced ? "true" : "false"}">
                 </div>
+                <div class="form-group dest-dsr-exit-engine-group">
+                    <label class="label-with-tip">
+                        <span>${escapeHtml(t("modal.dsr_exit_engine", {}, "3rd-Hop Engine"))}</span>
+                        <span class="xfwd-info-tip" tabindex="0" data-tip="${escapeHtml(t("modal.tip_dsr_exit_engine", {}, "Kernel TC (eBPF) eliminates HAProxy CPU overhead on 3-hop IPv4 Exit nodes without PROXY Protocol v2. Auto-falls back to HAProxy when unavailable."))}" aria-label="Info">
+                            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+                        </span>
+                    </label>
+                    <select class="form-control dest-dsr-exit-engine">
+                        <option value="inherit" ${(!dest.dsr_exit_engine || dest.dsr_exit_engine === "inherit") ? "selected" : ""}>${escapeHtml(t("modal.dsr_eng_inherit", {}, "Inherit (Global)"))}</option>
+                        <option value="haproxy" ${dest.dsr_exit_engine === "haproxy" ? "selected" : ""}>${escapeHtml(t("modal.dsr_eng_haproxy", {}, "HAProxy (Default)"))}</option>
+                        <option value="kernel_tc" ${dest.dsr_exit_engine === "kernel_tc" ? "selected" : ""}>${escapeHtml(t("modal.dsr_eng_kernel_tc", {}, "Kernel TC · eBPF (Zero-Copy)"))}</option>
+                    </select>
+                </div>
             </div>
         </div>
         <div class="dest-dsr-flow-guide" style="display:none;"></div>
@@ -2542,6 +2556,10 @@ export function syncDestinationsFromDom() {
                 } else {
                     destObj._invalidExitPortInput = rawExitPort;
                 }
+            }
+            const dsrEngEl = box.querySelector(".dest-dsr-exit-engine");
+            if (dsrEngEl && dsrEngEl.value) {
+                destObj.dsr_exit_engine = dsrEngEl.value;
             }
         }
         if (parsedDPort && parsedDPort.rangeStr) {

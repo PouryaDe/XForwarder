@@ -40,7 +40,7 @@ const DSR_FIELD_MAP = {
     nftables_dsr: ["spoof_ip"],
     nftables_dsr_synack: ["spoof_ip"],
     nftables_dsr_relay: ["snat_ip", "ingress_iface"],
-    nftables_dsr_direct: ["spoof_ip", "exit_target", "ingress_iface"]
+    nftables_dsr_direct: ["spoof_ip", "exit_target", "dsr_exit_engine", "ingress_iface"]
 };
 
 function cleanIp(val) {
@@ -447,7 +447,7 @@ function resetBulkModalForm(preselectedIp = "") {
     // Reset quick fields (no checkboxes needed)
     const targetInp = document.getElementById("bulkFieldTarget");
     if (targetInp) targetInp.value = "";
-    ["bulkFieldType", "bulkFieldTunnelIface", "bulkFieldIngressIface", "bulkFieldEnabled", "bulkFieldPortMode", "bulkFieldProxyProto", "bulkFieldIsRelay", "bulkRuleProto", "bulkRuleOverride"].forEach(id => {
+    ["bulkFieldType", "bulkFieldTunnelIface", "bulkFieldIngressIface", "bulkFieldDsrExitEngine", "bulkFieldEnabled", "bulkFieldPortMode", "bulkFieldProxyProto", "bulkFieldIsRelay", "bulkRuleProto", "bulkRuleOverride"].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.value = "__keep__";
     });
@@ -598,7 +598,7 @@ function syncBulkActionScopeVisibility() {
 function updateAdvancedActiveBadge() {
     let advCnt = 0;
     const action = document.getElementById("bulkDestAction")?.value || "update";
-    ["bulkFieldPortMode", "bulkFieldIngressIface", "bulkFieldProxyProto", "bulkFieldIsRelay"].forEach(id => {
+    ["bulkFieldPortMode", "bulkFieldIngressIface", "bulkFieldDsrExitEngine", "bulkFieldProxyProto", "bulkFieldIsRelay"].forEach(id => {
         const val = document.getElementById(id)?.value;
         if (val && val !== "__keep__") advCnt += 1;
     });
@@ -692,6 +692,10 @@ function buildBulkPayloadFromModal() {
             destPatch.exit_target = (document.getElementById("bulkFieldExitTarget")?.value || "").trim();
             const ep = (document.getElementById("bulkFieldExitPort")?.value || "").trim();
             if (ep) destPatch.exit_port = ep;
+        }
+        const dsrEngVal = document.getElementById("bulkFieldDsrExitEngine")?.value || "__keep__";
+        if (dsrEngVal !== "__keep__") {
+            destPatch.dsr_exit_engine = dsrEngVal;
         }
         const enabledVal = document.getElementById("bulkFieldEnabled")?.value || "__keep__";
         if (enabledVal !== "__keep__") {

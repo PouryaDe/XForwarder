@@ -88,6 +88,24 @@ try:
     from core.dsr_ct_sync import DSR_CT_SYNC_MARK, ensure_dsr_ct_sync
 except ImportError:
     from dsr_ct_sync import DSR_CT_SYNC_MARK, ensure_dsr_ct_sync
+try:
+    from core.dsr_exit_tc import (
+        DSR_TC_STATE_PATH,
+        are_dsr_exit_tc_prereqs_present,
+        ensure_dsr_exit_tc,
+        prune_dsr_exit_tc_map,
+        reconcile_dsr_exit_tc,
+        cleanup_dsr_exit_tc,
+    )
+except ImportError:
+    from dsr_exit_tc import (
+        DSR_TC_STATE_PATH,
+        are_dsr_exit_tc_prereqs_present,
+        ensure_dsr_exit_tc,
+        prune_dsr_exit_tc_map,
+        reconcile_dsr_exit_tc,
+        cleanup_dsr_exit_tc,
+    )
 
 try:
     from core.metrics import parse_ping_output, sanitize_target_host, LossMonitorScheduler
@@ -130,11 +148,16 @@ class XForwarderEngine:
                 "haproxy": False,
                 "nginx": False,
                 "udp_stream": False,
-                "nftables": False
+                "nftables": False,
+                "dsr_exit_tc": False
             },
             "rules_state": {},
             "recent_switches": []
         }
+        self._last_dsr_ktc_ports: Set[int] = set()
+        self._last_dsr_ktc_pairs: Set[Tuple[int, int]] = set()
+        self._dsr_ktc_fallback_pending: bool = False
+        self._dsr_ktc_fallback_ts: float = 0.0
         self._load_initial_runtime_state()
         self._last_applied_rules: Optional[str] = None
         self._last_sync_error_fp: Optional[str] = None
@@ -181,9 +204,46 @@ class XForwarderEngine:
                                 self.runtime_state["rules_state"] = rt["rules_state"]
                             if isinstance(rt, dict) and "uptime_started" in rt:
                                 self.runtime_state["uptime_started"] = rt["uptime_started"]
+                            if isinstance(rt, dict) and isinstance(rt.get("dsr_exit_tc"), dict):
+                                ktc_rt = rt["dsr_exit_tc"]
+                                self.runtime_state["dsr_exit_tc"] = dict(ktc_rt)
+                                seeded_pairs: Set[Tuple[int, int]] = set()
+                                for pair in (ktc_rt.get("port_pairs") or []):
+                                    if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                                        try:
+                                            seeded_pairs.add((int(pair[0]), int(pair[1])))
+                                        except (ValueError, TypeError):
+                                            pass
+                                if seeded_pairs:
+                                    self._last_dsr_ktc_pairs = seeded_pairs
+                                    self._last_dsr_ktc_ports = {cp for (cp, _) in seeded_pairs}
+                                else:
+                                    seeded_ports = {
+                                        int(p) for p in (ktc_rt.get("ports") or [])
+                                        if str(p).isdigit()
+                                    }
+                                    if seeded_ports:
+                                        self._last_dsr_ktc_ports = seeded_ports
+                                        self._last_dsr_ktc_pairs = {(p, p) for p in seeded_ports}
                             break
                 except Exception:
                     pass
+        if not self._last_dsr_ktc_pairs and os.path.isfile(DSR_TC_STATE_PATH):
+            try:
+                with open(DSR_TC_STATE_PATH, "r", encoding="utf-8") as tf:
+                    tc_state = json.load(tf)
+                seeded_pairs = set()
+                for entry in (tc_state.get("entries") or []):
+                    if isinstance(entry, dict):
+                        bp = int(entry.get("backend_port") or 0)
+                        cp = int(entry.get("client_port") or bp)
+                        if 1 <= cp <= 65535 and 1 <= bp <= 65535:
+                            seeded_pairs.add((cp, bp))
+                if seeded_pairs:
+                    self._last_dsr_ktc_pairs = seeded_pairs
+                    self._last_dsr_ktc_ports = {cp for (cp, _) in seeded_pairs}
+            except Exception:
+                pass
 
     def _resolve_config_path(self, override_path: Optional[str]) -> str:
         return get_config_path(override_path)
@@ -1715,6 +1775,7 @@ class XForwarderEngine:
             "wan_interface": str(self.config.get("wan_interface") or "auto"),
             "dsr_ct_sync_enabled": bool(self.config.get("dsr_ct_sync_enabled", False)),
             "dsr_ct_sync_idle_seconds": fp_idle,
+            "default_dsr_exit_engine": str(self.config.get("default_dsr_exit_engine") or "haproxy").strip().lower(),
             "rules": rule_entries
         }, sort_keys=True)
 
@@ -1837,10 +1898,16 @@ class XForwarderEngine:
         nft_route_output_rules = []
         nft_raw_postrouting_rules = []
         nft_extra_forward_rules = []
+        nft_mangle_prerouting_rules = []
+        dsr_direct_items: List[Dict[str, Any]] = []
         dsr_direct_iface_peers: Dict[str, Set[str]] = {}
         seen_snat: Set[Tuple[str, str, str]] = set()
         seen_dsr_mss: Set[Tuple[str, str]] = set()
         seen_dsr_input_mss: Set[Tuple[str, str, int]] = set()
+        seen_ktc_mss: Set[Tuple[str, int]] = set()
+        global_dsr_engine = str(self.config.get("default_dsr_exit_engine") or "haproxy").strip().lower()
+        if global_dsr_engine not in ("haproxy", "kernel_tc"):
+            global_dsr_engine = "haproxy"
         wan_ip_cache: Dict[Tuple[str, int], Optional[str]] = {}
         has_untracked = False
         dsr_ifaces: Set[str] = set()
@@ -2117,102 +2184,46 @@ class XForwarderEngine:
                         continue
                     _, _, fwmark = dsr_direct_slot_map[ingress_iface]
                     dsr_direct_iface_peers.setdefault(ingress_iface, set()).add(spoof_ip)
-                    has_untracked = True
                     dsr_ifaces.add(wan_iface)
                     dsr_ifaces.add(ingress_iface)
                     dsr_mss = self._detect_dsr_mss(wan_iface, ingress_iface, "ip")
-                    in_mss_key = (ingress_iface, clean_target, int(dsr_mss))
-                    if in_mss_key not in seen_dsr_input_mss:
-                        seen_dsr_input_mss.add(in_mss_key)
-                        nft_input_rules.append(
-                            f'        iifname "{ingress_iface}" ip daddr {clean_target} tcp flags & (syn | rst) == syn tcp option maxseg size > {dsr_mss} tcp option maxseg size set {dsr_mss}'
-                        )
-                    sport_set_clause = f" tcp sport set {client_p}" if backend_p != client_p else ""
-                    nft_raw_rules.append(
-                        f'        iifname "{ingress_iface}" ip daddr {clean_target} tcp dport {backend_p} notrack'
-                    )
-                    nft_input_rules.append(
-                        f'        ip daddr {clean_target} tcp dport {backend_p} iifname != "{ingress_iface}" drop'
-                    )
-                    nft_input_rules.append(
-                        f'        iifname "{ingress_iface}" ip daddr {clean_target} tcp dport {backend_p} counter name cnt_in_{client_p}'
-                    )
-                    nft_raw_output_rules.append(
-                        f'        ip saddr {clean_target} tcp sport {backend_p} notrack'
-                    )
-                    nft_route_output_rules.append(
-                        f'        ip saddr {clean_target} tcp sport {backend_p} tcp flags & (syn | rst) == syn tcp option maxseg size > {dsr_mss} tcp option maxseg size set {dsr_mss}'
-                    )
-                    nft_route_output_rules.append(
-                        f'        ip saddr {clean_target} tcp sport {backend_p} tcp flags & (syn | ack) == (syn | ack) meta mark set {fwmark}'
-                    )
-                    nft_raw_postrouting_rules.append(
-                        f'        oifname "{wan_iface}" ip saddr {clean_target} tcp sport {backend_p} tcp flags & (syn | ack) != (syn | ack) counter name cnt_out_{client_p} ip saddr set {spoof_ip}{sport_set_clause}'
-                    )
-                    # Optional 3rd-hop HAProxy listener splicing decrypted local tunnel packets onward to a remote exit server
                     raw_exit = str(dest.get("exit_target") or "").strip().strip("[]")
+                    exit_ip_obj = None
+                    exit_p = client_p
+                    exit_valid = False
                     if raw_exit:
                         try:
-                            exit_ip_obj = ipaddress.ip_address(raw_exit)
-                            exit_p = int(dest.get("exit_port") or client_p)
-                            is_self_loop = (raw_exit == clean_target and exit_p == backend_p)
-                            bind_conflict = (
-                                (clean_target, backend_p) in seen_haproxy_binds
-                                or ("*", backend_p) in seen_haproxy_binds
-                                or backend_p == web_port
-                            )
-                            if 1 <= exit_p <= 65535 and not is_self_loop and not bind_conflict:
-                                send_proxy = bool(dest.get("proxy_protocol", False) or dest.get("send_proxy", False))
-                                if proto == "both":
-                                    if exit_ip_obj.version == 4:
-                                        nft_dnat_rules.append(
-                                            f'        iifname "{ingress_iface}" ip daddr {clean_target} udp dport {backend_p} dnat to {raw_exit}:{exit_p}'
-                                        )
-                                        # Only add explicit forward counters when exit_p differs from client_p;
-                                        # matching ports are already counted once by _build_forward_counter_vmaps.
-                                        if exit_p != client_p:
-                                            nft_extra_forward_rules.append(
-                                                f'        iifname "{ingress_iface}" ip daddr {raw_exit} udp dport {exit_p} counter name cnt_in_{client_p}'
-                                            )
-                                            nft_extra_forward_rules.append(
-                                                f'        oifname "{ingress_iface}" ip saddr {raw_exit} udp sport {exit_p} counter name cnt_out_{client_p}'
-                                            )
-                                    elif _is_ip_locally_bindable(clean_target):
-                                        pp_ngx = " proxy_protocol on;" if send_proxy else ""
-                                        nginx_entries.append(
-                                            f"    # [UDP for DSR Direct 3rd-hop {comment_clean}]\n"
-                                            f"    server {{ listen {clean_target}:{backend_p} udp reuseport; proxy_pass [{raw_exit}]:{exit_p};{pp_ngx} proxy_timeout 60s; }}"
-                                        )
-                                if use_transparent_bind is None:
-                                    use_transparent_bind = _supports_ip_transparent()
-                                if not use_transparent_bind and not _is_ip_locally_bindable(clean_target):
-                                    # Unprivileged container without IP_TRANSPARENT: skip missing tunnel IP to avoid crashing HAProxy
-                                    continue
-                                seen_haproxy_binds.add((clean_target, backend_p))
-                                exit_str = f"[{raw_exit}]:{exit_p}" if exit_ip_obj.version == 6 else f"{raw_exit}:{exit_p}"
-                                proxy_flag = " send-proxy-v2" if send_proxy else ""
-                                transparent_flag = " transparent" if use_transparent_bind else ""
-                                dsr_exit_pending.append((
-                                    client_p,
-                                    backend_p,
-                                    str(target_ip_obj),
-                                    clean_target,
-                                    exit_str,
-                                    proxy_flag,
-                                    transparent_flag,
-                                ))
+                            cand_ip = ipaddress.ip_address(raw_exit)
+                            cand_p = int(dest.get("exit_port") or client_p)
+                            is_self_loop = (raw_exit == clean_target and cand_p == backend_p)
+                            if 1 <= cand_p <= 65535 and not is_self_loop:
+                                exit_ip_obj = cand_ip
+                                exit_p = cand_p
+                                exit_valid = True
                         except (ValueError, TypeError):
                             pass
-                    elif proto == "both":
-                        nft_input_rules.append(
-                            f'        ip daddr {clean_target} udp dport {backend_p} iifname != "{ingress_iface}" drop'
-                        )
-                        nft_input_rules.append(
-                            f'        iifname "{ingress_iface}" ip daddr {clean_target} udp dport {backend_p} counter name cnt_in_{client_p}'
-                        )
-                        nft_raw_postrouting_rules.append(
-                            f'        oifname "{ingress_iface}" ip saddr {clean_target} udp sport {backend_p} counter name cnt_out_{client_p}'
-                        )
+                    send_proxy = bool(dest.get("proxy_protocol", False) or dest.get("send_proxy", False))
+                    raw_dest_eng = str(dest.get("dsr_exit_engine") or "inherit").strip().lower()
+                    eff_engine = global_dsr_engine if raw_dest_eng not in ("haproxy", "kernel_tc") else raw_dest_eng
+                    if not exit_valid or send_proxy or exit_ip_obj is None or exit_ip_obj.version != 4:
+                        eff_engine = "haproxy"
+                    dsr_direct_items.append({
+                        "client_p": client_p,
+                        "backend_p": backend_p,
+                        "proto": proto,
+                        "clean_target": clean_target,
+                        "canonical_target": str(target_ip_obj),
+                        "spoof_ip": spoof_ip,
+                        "ingress_iface": ingress_iface,
+                        "fwmark": fwmark,
+                        "dsr_mss": int(dsr_mss),
+                        "raw_exit": raw_exit if exit_valid else "",
+                        "exit_ip_obj": exit_ip_obj if exit_valid else None,
+                        "exit_p": exit_p,
+                        "send_proxy": send_proxy,
+                        "comment_clean": comment_clean,
+                        "eff_engine": eff_engine,
+                    })
                 elif dest_type == "nftables_dsr_relay":
                     spoof_ip = str(dest.get("spoof_ip") or "").strip().strip("[]")
                     try:
@@ -2330,6 +2341,217 @@ class XForwarderEngine:
                                 f'        {iif_prefix}udp dport {listen_spec} dnat to {dnat_target}'
                             )
 
+        # Two-pass emission for `nftables_dsr_direct`: initialize `kernel_tc` eBPF BEFORE
+        # switching rules away from HAProxy so compile/attach errors auto-fall back safely.
+        # Pass `prune_stale=False` so existing spoof-map entries stay live until nft/haproxy commit.
+        active_ktc_entries: List[Dict[str, Any]] = []
+        active_ktc_ports: Set[int] = set()
+        active_ktc_pairs: Set[Tuple[int, int]] = set()
+        ktc_mark_ports: Dict[Tuple[str, str, str], Set[int]] = {}
+        ktc_active_marks: Set[str] = set()
+        had_ktc_state_before = os.path.isfile(DSR_TC_STATE_PATH)
+        ktc_candidates = [it for it in dsr_direct_items if it["eff_engine"] == "kernel_tc"]
+        if ktc_candidates:
+            ktc_map_entries = [
+                {
+                    "tunnel_ip": it["clean_target"],
+                    "backend_port": it["backend_p"],
+                    "spoof_ip": it["spoof_ip"],
+                    "client_port": it["client_p"],
+                }
+                for it in ktc_candidates
+            ]
+            ok_ktc, err_ktc = ensure_dsr_exit_tc(wan_iface, ktc_map_entries, prune_stale=False)
+            if not ok_ktc:
+                print(f"[WARN] DSR kernel_tc unavailable ({err_ktc}); falling back to HAProxy.", file=sys.stderr)
+                self.runtime_state["dsr_exit_tc_warning"] = str(err_ktc or "kernel_tc initialization failed")
+                self._dsr_ktc_fallback_pending = True
+                self._dsr_ktc_fallback_ts = time.time()
+                for it in ktc_candidates:
+                    it["eff_engine"] = "haproxy"
+            else:
+                self.runtime_state.pop("dsr_exit_tc_warning", None)
+                self._dsr_ktc_fallback_pending = False
+                self._dsr_ktc_fallback_ts = 0.0
+        else:
+            self.runtime_state.pop("dsr_exit_tc_warning", None)
+            self._dsr_ktc_fallback_pending = False
+            self._dsr_ktc_fallback_ts = 0.0
+
+        for it in dsr_direct_items:
+            client_p = it["client_p"]
+            backend_p = it["backend_p"]
+            proto = it["proto"]
+            clean_target = it["clean_target"]
+            canonical_target = it["canonical_target"]
+            spoof_ip = it["spoof_ip"]
+            ingress_iface = it["ingress_iface"]
+            fwmark = it["fwmark"]
+            dsr_mss = it["dsr_mss"]
+            raw_exit = it["raw_exit"]
+            exit_ip_obj = it["exit_ip_obj"]
+            exit_p = it["exit_p"]
+            send_proxy = it["send_proxy"]
+            comment_clean = it["comment_clean"]
+
+            if it["eff_engine"] == "kernel_tc":
+                active_ktc_entries.append({
+                    "tunnel_ip": clean_target,
+                    "backend_port": backend_p,
+                    "spoof_ip": spoof_ip,
+                    "client_port": client_p,
+                })
+                active_ktc_ports.add(client_p)
+                active_ktc_pairs.add((client_p, backend_p))
+                ktc_mark_ports.setdefault((ingress_iface, clean_target, fwmark), set()).add(backend_p)
+                ktc_active_marks.add(fwmark)
+                nft_dnat_rules.append(
+                    f'        iifname "{ingress_iface}" ip daddr {clean_target} tcp dport {backend_p} dnat to {raw_exit}:{exit_p}'
+                )
+                nft_input_rules.append(
+                    f'        ip daddr {clean_target} tcp dport {backend_p} iifname != "{ingress_iface}" drop'
+                )
+                ktc_mss_key = (ingress_iface, dsr_mss)
+                if ktc_mss_key not in seen_ktc_mss:
+                    seen_ktc_mss.add(ktc_mss_key)
+                    nft_dsr_mss_rules.append(
+                        f'        tcp flags syn iifname "{ingress_iface}" tcp option maxseg size > {dsr_mss} tcp option maxseg size set {dsr_mss}'
+                    )
+                    nft_dsr_mss_rules.append(
+                        f'        tcp flags syn iifname "{ingress_iface}" return'
+                    )
+                    nft_dsr_mss_rules.append(
+                        f'        tcp flags syn oifname "{ingress_iface}" tcp option maxseg size > {dsr_mss} tcp option maxseg size set {dsr_mss}'
+                    )
+                    nft_dsr_mss_rules.append(
+                        f'        tcp flags syn oifname "{ingress_iface}" return'
+                    )
+                snat_key = (wan_iface, "ip", raw_exit)
+                if snat_key not in seen_snat:
+                    seen_snat.add(snat_key)
+                    cache_key = (wan_iface, 4)
+                    if cache_key not in wan_ip_cache:
+                        wan_ip_cache[cache_key] = self._detect_wan_ip(wan_iface, family=4)
+                    snat_ip = wan_ip_cache[cache_key]
+                    if snat_ip:
+                        nft_snat_rules.append(
+                            f'        oifname "{wan_iface}" ip daddr {raw_exit} ct status dnat snat to {snat_ip}'
+                        )
+                if exit_p != client_p:
+                    nft_extra_forward_rules.append(
+                        f'        iifname "{ingress_iface}" ip daddr {raw_exit} tcp dport {exit_p} ct mark {fwmark} counter name cnt_in_{client_p}'
+                    )
+                    nft_extra_forward_rules.append(
+                        f'        ct direction reply ip saddr {raw_exit} tcp sport {exit_p} ct mark {fwmark} counter name cnt_out_{client_p}'
+                    )
+                if proto == "both":
+                    nft_dnat_rules.append(
+                        f'        iifname "{ingress_iface}" ip daddr {clean_target} udp dport {backend_p} dnat to {raw_exit}:{exit_p}'
+                    )
+                    if exit_p != client_p:
+                        nft_extra_forward_rules.append(
+                            f'        iifname "{ingress_iface}" ip daddr {raw_exit} udp dport {exit_p} counter name cnt_in_{client_p}'
+                        )
+                        nft_extra_forward_rules.append(
+                            f'        oifname "{ingress_iface}" ip saddr {raw_exit} udp sport {exit_p} counter name cnt_out_{client_p}'
+                        )
+                continue
+
+            has_untracked = True
+            in_mss_key = (ingress_iface, clean_target, dsr_mss)
+            if in_mss_key not in seen_dsr_input_mss:
+                seen_dsr_input_mss.add(in_mss_key)
+                nft_input_rules.append(
+                    f'        iifname "{ingress_iface}" ip daddr {clean_target} tcp flags & (syn | rst) == syn tcp option maxseg size > {dsr_mss} tcp option maxseg size set {dsr_mss}'
+                )
+            sport_set_clause = f" tcp sport set {client_p}" if backend_p != client_p else ""
+            nft_raw_rules.append(
+                f'        iifname "{ingress_iface}" ip daddr {clean_target} tcp dport {backend_p} notrack'
+            )
+            nft_input_rules.append(
+                f'        ip daddr {clean_target} tcp dport {backend_p} iifname != "{ingress_iface}" drop'
+            )
+            nft_input_rules.append(
+                f'        iifname "{ingress_iface}" ip daddr {clean_target} tcp dport {backend_p} counter name cnt_in_{client_p}'
+            )
+            nft_raw_output_rules.append(
+                f'        ip saddr {clean_target} tcp sport {backend_p} notrack'
+            )
+            nft_route_output_rules.append(
+                f'        ip saddr {clean_target} tcp sport {backend_p} tcp flags & (syn | rst) == syn tcp option maxseg size > {dsr_mss} tcp option maxseg size set {dsr_mss}'
+            )
+            nft_route_output_rules.append(
+                f'        ip saddr {clean_target} tcp sport {backend_p} tcp flags & (syn | ack) == (syn | ack) meta mark set {fwmark}'
+            )
+            nft_raw_postrouting_rules.append(
+                f'        oifname "{wan_iface}" ip saddr {clean_target} tcp sport {backend_p} tcp flags & (syn | ack) != (syn | ack) counter name cnt_out_{client_p} ip saddr set {spoof_ip}{sport_set_clause}'
+            )
+            if raw_exit and exit_ip_obj is not None:
+                bind_conflict = (
+                    (clean_target, backend_p) in seen_haproxy_binds
+                    or ("*", backend_p) in seen_haproxy_binds
+                    or backend_p == web_port
+                )
+                if not bind_conflict:
+                    if proto == "both":
+                        if exit_ip_obj.version == 4:
+                            nft_dnat_rules.append(
+                                f'        iifname "{ingress_iface}" ip daddr {clean_target} udp dport {backend_p} dnat to {raw_exit}:{exit_p}'
+                            )
+                            if exit_p != client_p:
+                                nft_extra_forward_rules.append(
+                                    f'        iifname "{ingress_iface}" ip daddr {raw_exit} udp dport {exit_p} counter name cnt_in_{client_p}'
+                                )
+                                nft_extra_forward_rules.append(
+                                    f'        oifname "{ingress_iface}" ip saddr {raw_exit} udp sport {exit_p} counter name cnt_out_{client_p}'
+                                )
+                        elif _is_ip_locally_bindable(clean_target):
+                            pp_ngx = " proxy_protocol on;" if send_proxy else ""
+                            nginx_entries.append(
+                                f"    # [UDP for DSR Direct 3rd-hop {comment_clean}]\n"
+                                f"    server {{ listen {clean_target}:{backend_p} udp reuseport; proxy_pass [{raw_exit}]:{exit_p};{pp_ngx} proxy_timeout 60s; }}"
+                            )
+                    if use_transparent_bind is None:
+                        use_transparent_bind = _supports_ip_transparent()
+                    if not use_transparent_bind and not _is_ip_locally_bindable(clean_target):
+                        continue
+                    seen_haproxy_binds.add((clean_target, backend_p))
+                    exit_str = f"[{raw_exit}]:{exit_p}" if exit_ip_obj.version == 6 else f"{raw_exit}:{exit_p}"
+                    proxy_flag = " send-proxy-v2" if send_proxy else ""
+                    transparent_flag = " transparent" if use_transparent_bind else ""
+                    dsr_exit_pending.append((
+                        client_p,
+                        backend_p,
+                        canonical_target,
+                        clean_target,
+                        exit_str,
+                        proxy_flag,
+                        transparent_flag,
+                    ))
+            elif proto == "both":
+                nft_input_rules.append(
+                    f'        ip daddr {clean_target} udp dport {backend_p} iifname != "{ingress_iface}" drop'
+                )
+                nft_input_rules.append(
+                    f'        iifname "{ingress_iface}" ip daddr {clean_target} udp dport {backend_p} counter name cnt_in_{client_p}'
+                )
+                nft_raw_postrouting_rules.append(
+                    f'        oifname "{ingress_iface}" ip saddr {clean_target} udp sport {backend_p} counter name cnt_out_{client_p}'
+                )
+
+        for (in_if, tun_ip, fwmark), ports_set in sorted(ktc_mark_ports.items()):
+            p_sorted = sorted(ports_set)
+            dport_expr = str(p_sorted[0]) if len(p_sorted) == 1 else "{ " + ", ".join(str(p) for p in p_sorted) + " }"
+            nft_mangle_prerouting_rules.append(
+                f'        ct state new iifname "{in_if}" ip daddr {tun_ip} tcp dport {dport_expr} ct mark set {fwmark}'
+            )
+        if ktc_active_marks:
+            m_sorted = sorted(ktc_active_marks)
+            mark_expr = m_sorted[0] if len(m_sorted) == 1 else "{ " + ", ".join(m_sorted) + " }"
+            nft_mangle_prerouting_rules.append(
+                f'        ct direction reply tcp flags & (syn | ack) == (syn | ack) ct mark {mark_expr} meta mark set ct mark'
+            )
+
         errors: List[str] = []
         dsr_direct_routes: List[Dict[str, Any]] = []
         for in_if, peers in sorted(dsr_direct_iface_peers.items()):
@@ -2371,6 +2593,8 @@ class XForwarderEngine:
             nft_kwargs["raw_postrouting_rules"] = nft_raw_postrouting_rules
         if nft_extra_forward_rules:
             nft_kwargs["extra_forward_rules"] = nft_extra_forward_rules
+        if nft_mangle_prerouting_rules:
+            nft_kwargs["mangle_prerouting_rules"] = nft_mangle_prerouting_rules
         if dsr_direct_routes:
             nft_kwargs["dsr_direct_routes"] = dsr_direct_routes
         if has_untracked:
@@ -2426,6 +2650,52 @@ class XForwarderEngine:
         if not ok_ngx and err_ngx:
             errors.append(err_ngx)
 
+        prev_ktc_pairs = set(getattr(self, "_last_dsr_ktc_pairs", set()))
+        prev_ktc_ports = set(getattr(self, "_last_dsr_ktc_ports", set()))
+        if not prev_ktc_pairs and prev_ktc_ports:
+            prev_ktc_pairs = {(p, p) for p in prev_ktc_ports}
+
+        if ok_nft and ok_ha:
+            if active_ktc_entries:
+                ok_prune, err_prune = prune_dsr_exit_tc_map(active_ktc_entries)
+                if not ok_prune and err_prune:
+                    print(f"[WARN] DSR kernel_tc map prune failed: {err_prune}", file=sys.stderr)
+            removed_pairs = prev_ktc_pairs - active_ktc_pairs
+            still_active_bps = {bp for (_, bp) in active_ktc_pairs}
+            still_active_cps = {cp for (cp, _) in active_ktc_pairs}
+            flush_ports: Set[int] = set()
+            for rb_cp, rb_bp in removed_pairs:
+                if rb_bp not in still_active_bps:
+                    flush_ports.add(rb_bp)
+                if rb_cp != rb_bp and rb_cp not in still_active_cps:
+                    flush_ports.add(rb_cp)
+            for rb_port in sorted(flush_ports):
+                flush_conntrack(rb_port, proto="tcp")
+            if not active_ktc_entries and (prev_ktc_pairs or os.path.isfile(DSR_TC_STATE_PATH)):
+                cleanup_dsr_exit_tc()
+            self._last_dsr_ktc_pairs = set(active_ktc_pairs)
+            self._last_dsr_ktc_ports = set(active_ktc_ports)
+            ktc_rt_active = bool(active_ktc_entries)
+            ktc_rt_entries_count = len(active_ktc_entries)
+            ktc_rt_ports = sorted(active_ktc_ports)
+            ktc_rt_pairs = [[cp, bp] for (cp, bp) in sorted(active_ktc_pairs)]
+        else:
+            if active_ktc_entries and not had_ktc_state_before:
+                cleanup_dsr_exit_tc()
+            ktc_rt_active = bool(prev_ktc_pairs)
+            ktc_rt_entries_count = len(prev_ktc_pairs)
+            ktc_rt_ports = sorted({cp for (cp, _) in prev_ktc_pairs})
+            ktc_rt_pairs = [[cp, bp] for (cp, bp) in sorted(prev_ktc_pairs)]
+
+        self.runtime_state["active_services"]["dsr_exit_tc"] = ktc_rt_active
+        self.runtime_state["dsr_exit_tc"] = {
+            "active": ktc_rt_active,
+            "entry_count": ktc_rt_entries_count,
+            "ports": ktc_rt_ports,
+            "port_pairs": ktc_rt_pairs,
+            "warning": str(self.runtime_state.get("dsr_exit_tc_warning") or ""),
+        }
+
         self._save_state_file()
         cur_fp = self._get_rules_fingerprint()
         if not errors:
@@ -2451,7 +2721,8 @@ class XForwarderEngine:
         route_output_rules: Optional[List[str]] = None,
         raw_postrouting_rules: Optional[List[str]] = None,
         extra_forward_rules: Optional[List[str]] = None,
-        dsr_direct_routes: Optional[List[Dict[str, Any]]] = None
+        dsr_direct_routes: Optional[List[Dict[str, Any]]] = None,
+        mangle_prerouting_rules: Optional[List[str]] = None
     ) -> Tuple[bool, Optional[str]]:
         rule_ports: Set[int] = set()
         rule_ranges: Set[str] = set()
@@ -2506,6 +2777,8 @@ class XForwarderEngine:
             apply_kwargs["raw_postrouting_rules"] = raw_postrouting_rules
         if extra_forward_rules:
             apply_kwargs["extra_forward_rules"] = extra_forward_rules
+        if mangle_prerouting_rules:
+            apply_kwargs["mangle_prerouting_rules"] = mangle_prerouting_rules
         if dsr_direct_routes:
             apply_kwargs["dsr_direct_routes"] = dsr_direct_routes
         if has_untracked:
@@ -2516,7 +2789,8 @@ class XForwarderEngine:
         if ok:
             self._last_nft_content = new_content
             self.runtime_state["active_services"]["nftables"] = bool(
-                dnat_rules or raw_rules or input_rules or raw_output_rules or route_output_rules or raw_postrouting_rules
+                dnat_rules or raw_rules or input_rules or raw_output_rules
+                or route_output_rules or raw_postrouting_rules or mangle_prerouting_rules
             )
         return ok, err
 
@@ -2794,6 +3068,18 @@ class XForwarderEngine:
                             ensure_dsr_direct_policy_routing(self._last_dsr_direct_routes)
                         else:
                             reconcile_dsr_direct_kernel_routes()
+                        if getattr(self, "_last_dsr_ktc_ports", None) or os.path.isfile(DSR_TC_STATE_PATH):
+                            reconcile_dsr_exit_tc()
+                        if (
+                            getattr(self, "_dsr_ktc_fallback_pending", False)
+                            and (now_ts - getattr(self, "_dsr_ktc_fallback_ts", 0.0)) >= 60.0
+                        ):
+                            self._dsr_ktc_fallback_ts = now_ts
+                            if are_dsr_exit_tc_prereqs_present():
+                                print("[INFO] DSR kernel_tc prerequisites detected; retrying kernel_tc activation...")
+                                self.sync_firewall_and_proxies()
+                                self._flush_pending_conntrack()
+                                self._save_state_file()
                         if not config_changed:
                             self._reconcile_proxy_services_health()
                         self._save_state_file()

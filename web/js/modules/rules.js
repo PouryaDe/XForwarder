@@ -6,7 +6,7 @@ import { API_BASE } from "./api.js";
 import { escapeHtml, safeInlineArg, encodeInlineParam, getRuleId, formatLatencyBadge, formatLoss50Badge, formatLoss50Inline, formatConciseReason, formatProtoBadge, formatBytes, showToast, askConfirm, compareNatural, compareCategoryKeys, formatPanelTime, formatPanelDateTime } from "./utils.js";
 import { currentRules, lastRuntime, lastTrafficData, lastLatestLoss, lastNetwork } from "./state.js";
 import { t } from "./i18n.js";
-import { formatRulePolicyBadgeHtml } from "./failover_policies.js";
+import { formatRulePolicyBadgeHtml, getGlobalFailoverConfigCache } from "./failover_policies.js";
 
 let currentViewMode = localStorage.getItem("xfwd_rules_view") || "cards";
 let currentSort = localStorage.getItem("xfwd_rules_sort") || "port_asc";
@@ -596,12 +596,16 @@ export function updateCategoryDatalist(rules) {
 }
 
 export function computeRulesFingerprint(filteredRules, rulesState) {
+    const ktcLive = lastRuntime?.dsr_exit_tc || {};
+    const ktcPortsSig = Array.isArray(ktcLive.ports) ? ktcLive.ports.join(',') : '';
+    const globalDsrEngSig = String(getGlobalFailoverConfigCache()?.default_dsr_exit_engine || 'haproxy');
     const parts = [
         `v:${currentViewMode}`,
         `s:${currentSort}`,
         `f:${activeFilter}`,
         `q:${searchQuery}`,
-        `len:${filteredRules.length}`
+        `len:${filteredRules.length}`,
+        `ktc:${globalDsrEngSig}:${ktcLive.active ? 1 : 0}:${ktcPortsSig}:${ktcLive.warning || ''}`
     ];
     filteredRules.forEach(r => {
         const id = getRuleId(r);
@@ -615,7 +619,7 @@ export function computeRulesFingerprint(filteredRules, rulesState) {
             const mStats = (st.dest_stats && st.dest_stats[`prio_${d.priority}`] && Array.isArray(st.dest_stats[`prio_${d.priority}`].lb_members))
                 ? st.dest_stats[`prio_${d.priority}`].lb_members.map(ms => `${ms.target}:${ms.active_in_pool}:${ms.status}:${ms.latency_ms}`).join(',')
                 : '';
-            return `${d.priority}:${d.type || ''}:${d.target}:${d.port}:${d.spoof_ip || ''}:${d.ingress_iface || ''}:${d.tunnel_iface || ''}:${d.snat_ip || ''}:${d.enabled !== false}:${Boolean(d.lb_enabled)}:${d.lb_mode || ''}:${lbList}:${mStats}`;
+            return `${d.priority}:${d.type || ''}:${d.target}:${d.port}:${d.spoof_ip || ''}:${d.ingress_iface || ''}:${d.tunnel_iface || ''}:${d.snat_ip || ''}:${d.exit_target || ''}:${d.exit_port || ''}:${d.dsr_exit_engine || 'inherit'}:${d.enabled !== false}:${Boolean(d.lb_enabled)}:${d.lb_mode || ''}:${lbList}:${mStats}`;
         }).join('|');
         const polSig = `${r.failover_policy || 'inherit'}:${JSON.stringify(r.failover_params || {})}:${r.max_primary_latency_ms || ''}:${st.effective_policy || ''}`;
         parts.push(`${id}:${r.port}:${activePrio}:${r.force_override || 0}:${r.category || ''}:${polSig}:${ds.status || ''}:${ds.latency_ms || ''}:${destSummary}`);
@@ -912,11 +916,25 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         const destPortText = escapeHtml(dest.port_range ? `${dest.port_range} (1:1)` : (dest.port || rule.port));
         const exitTargetDisplay = rawExitTarget ? (rawExitTarget.includes(':') ? `[${escapeHtml(rawExitTarget)}]` : escapeHtml(rawExitTarget)) : '';
         const exitPortText = rawExitTarget ? escapeHtml(dest.exit_port || rule.port) : '';
+        const globalDsrEng = String(getGlobalFailoverConfigCache()?.default_dsr_exit_engine || 'haproxy').toLowerCase();
+        const rawDestDsrEng = String(dest.dsr_exit_engine || 'inherit').toLowerCase();
+        const effDsrEng = rawDestDsrEng === 'inherit' ? globalDsrEng : rawDestDsrEng;
+        const isKtcBadge = Boolean(rawExitTarget && effDsrEng === 'kernel_tc' && !dest.proxy_protocol && !rawExitTarget.includes(':'));
+        const ktcLive = lastRuntime?.dsr_exit_tc;
+        const ktcLivePorts = Array.isArray(ktcLive?.ports) ? ktcLive.ports.map(Number) : null;
+        const ktcIsActive = Boolean(ktcLivePorts && ktcLivePorts.includes(Number(rule.port)));
+        const ktcIsFallback = Boolean(isKtcBadge && !ktcIsActive && ktcLive?.warning);
+        const ktcBadgeHtml = isKtcBadge
+            ? (ktcIsFallback
+                ? `<span class="path-kv-item" title="${escapeHtml(ktcLive.warning)}"><span class="path-kv-k">eng:</span> <span class="path-kv-v" style="color:var(--accent-amber);">TC→HAProxy</span></span>`
+                : `<span class="path-kv-item"><span class="path-kv-k">eng:</span> <span class="path-kv-v" style="color:var(--accent-emerald);">TC-eBPF</span></span>`)
+            : '';
         const metaKvItems = [
             dest.tunnel_iface ? `<span class="path-kv-item"><span class="path-kv-k">iface:</span> <span class="path-kv-v">${escapeHtml(dest.tunnel_iface)}</span></span>` : '',
             dest.ingress_iface ? `<span class="path-kv-item"><span class="path-kv-k">in:</span> <span class="path-kv-v">${escapeHtml(dest.ingress_iface)}</span></span>` : '',
             dest.spoof_ip ? `<span class="path-kv-item"><span class="path-kv-k">spoof:</span> <span class="path-kv-v">${escapeHtml(dest.spoof_ip)}</span></span>` : '',
-            dest.proxy_protocol ? `<span class="path-kv-item"><span class="path-kv-k">proto:</span> <span class="path-kv-v">proxy-v2</span></span>` : ''
+            dest.proxy_protocol ? `<span class="path-kv-item"><span class="path-kv-k">proto:</span> <span class="path-kv-v">proxy-v2</span></span>` : '',
+            ktcBadgeHtml
         ].filter(Boolean);
         const metaKvHtml = metaKvItems.length > 0
             ? `<div class="path-kv-list">${metaKvItems.join('<span class="path-kv-sep">·</span>')}</div>`

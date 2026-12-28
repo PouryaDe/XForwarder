@@ -44,6 +44,8 @@ HOSTNAME_REGEX = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-
 IFACE_NAME_REGEX = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,14}$")
 NFTABLES_TYPES = ("nftables", "nftables_dsr", "nftables_dsr_relay", "nftables_dsr_synack", "nftables_dsr_direct")
 VALID_DEST_TYPES = ("haproxy", "nftables", "nftables_dsr", "nftables_dsr_relay", "nftables_dsr_synack", "nftables_dsr_direct", "nginx")
+VALID_DSR_EXIT_ENGINES = ("haproxy", "kernel_tc")
+VALID_DSR_EXIT_ENGINE_OVERRIDES = ("inherit", "haproxy", "kernel_tc")
 LB_SUPPORTED_TYPES = ("nftables", "nginx")
 VALID_LB_MODES_NFT = ("ip_hash", "round_robin", "random")
 VALID_LB_MODES_NGINX = ("ip_hash", "least_conn", "round_robin", "random")
@@ -497,6 +499,7 @@ def migrate_and_normalize_config(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], b
         "max_primary_latency_ms": 150,
         "dsr_ct_sync_enabled": False,
         "dsr_ct_sync_idle_seconds": 180,
+        "default_dsr_exit_engine": "haproxy",
         "default_failover_policy": "balanced",
         "default_failover_params": dict(DEFAULT_FAILOVER_PARAMS)
     }
@@ -699,6 +702,13 @@ def migrate_and_normalize_config(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], b
             modified = True
     except (ValueError, TypeError):
         cfg["dsr_ct_sync_idle_seconds"] = 180
+        modified = True
+
+    raw_def_dsr_eng = str(cfg.get("default_dsr_exit_engine", "haproxy") or "haproxy").strip().lower()
+    if raw_def_dsr_eng not in VALID_DSR_EXIT_ENGINES:
+        raw_def_dsr_eng = "haproxy"
+    if cfg.get("default_dsr_exit_engine") != raw_def_dsr_eng:
+        cfg["default_dsr_exit_engine"] = raw_def_dsr_eng
         modified = True
 
     g_pol, g_params_norm = normalize_failover_policy_and_params(
@@ -1032,6 +1042,18 @@ def migrate_and_normalize_config(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], b
             if "exit_port" in d and (dtype != "nftables_dsr_direct" or not d.get("exit_target")):
                 d.pop("exit_port", None)
                 modified = True
+
+            if "dsr_exit_engine" in d:
+                if dtype != "nftables_dsr_direct" or not d.get("exit_target"):
+                    d.pop("dsr_exit_engine", None)
+                    modified = True
+                else:
+                    clean_eng = str(d.get("dsr_exit_engine") or "inherit").strip().lower()
+                    if clean_eng not in VALID_DSR_EXIT_ENGINE_OVERRIDES:
+                        clean_eng = "inherit"
+                    if d.get("dsr_exit_engine") != clean_eng:
+                        d["dsr_exit_engine"] = clean_eng
+                        modified = True
 
             if "ingress_iface" in d:
                 clean_in_if = str(d.get("ingress_iface") or "").strip()
@@ -1999,9 +2021,18 @@ def validate_rule(body: dict) -> Tuple[bool, str]:
             local_bind_p = int(d.get("port") or start_p)
             if raw_exit_target == clean_target and int(d["exit_port"]) == local_bind_p:
                 return False, "3rd-hop Exit Server cannot point to the same local tunnel IP and port (self-loop)"
+            raw_dsr_eng = d.get("dsr_exit_engine")
+            if raw_dsr_eng is not None and str(raw_dsr_eng).strip() != "":
+                clean_eng = str(raw_dsr_eng).strip().lower()
+                if clean_eng not in VALID_DSR_EXIT_ENGINE_OVERRIDES:
+                    return False, f"Invalid dsr_exit_engine '{raw_dsr_eng}'. Allowed: inherit, haproxy, kernel_tc"
+                d["dsr_exit_engine"] = clean_eng
+            else:
+                d.pop("dsr_exit_engine", None)
         else:
             d.pop("exit_target", None)
             d.pop("exit_port", None)
+            d.pop("dsr_exit_engine", None)
 
     return True, ""
 
@@ -2096,6 +2127,7 @@ def export_config_data(cfg: Optional[dict] = None) -> dict:
         "max_primary_latency_ms": cfg.get("max_primary_latency_ms", 150),
         "dsr_ct_sync_enabled": bool(cfg.get("dsr_ct_sync_enabled", False)),
         "dsr_ct_sync_idle_seconds": cfg.get("dsr_ct_sync_idle_seconds", 180),
+        "default_dsr_exit_engine": cfg.get("default_dsr_exit_engine", "haproxy"),
         "default_failover_policy": cfg.get("default_failover_policy", "balanced"),
         "default_failover_params": cfg.get("default_failover_params", dict(DEFAULT_FAILOVER_PARAMS)),
         "rules": cfg.get("rules", [])
@@ -2245,6 +2277,7 @@ def import_config_data(imported_raw: Any, mode: str = "merge") -> Tuple[bool, st
             "jitter_penalty_weight", "priority_bias_ms",
             "target_probe_interval_seconds", "fast_liveness_interval_seconds",
             "max_primary_latency_ms", "dsr_ct_sync_enabled", "dsr_ct_sync_idle_seconds",
+            "default_dsr_exit_engine",
             "default_failover_policy", "default_failover_params",
         ):
             if param in imported_cfg:
@@ -2366,6 +2399,7 @@ def _bulk_active_dest_sig(rule: dict) -> Tuple[Any, ...]:
         str(active_d.get("ingress_iface") or ""),
         str(active_d.get("exit_target") or ""),
         active_d.get("exit_port"),
+        str(active_d.get("dsr_exit_engine") or "inherit"),
         bool(active_d.get("proxy_protocol", False)),
         bool(active_d.get("enabled", True)),
         lb_sig,
@@ -2385,6 +2419,7 @@ def _bulk_strip_incompatible_fields(dest: dict, new_type: str) -> None:
     if new_type != "nftables_dsr_direct":
         dest.pop("exit_target", None)
         dest.pop("exit_port", None)
+        dest.pop("dsr_exit_engine", None)
 
 
 def _bulk_dest_matches(dest: dict, match_mode: str, match_ip: str, match_prio: Optional[int]) -> bool:
@@ -2541,6 +2576,7 @@ def _bulk_apply_dest_patch(
                 else:
                     dest.pop("exit_target", None)
                     dest.pop("exit_port", None)
+                    dest.pop("dsr_exit_engine", None)
             if "exit_port" in dest_patch and dest.get("exit_target"):
                 raw_ep = dest_patch.get("exit_port")
                 if raw_ep is None or str(raw_ep).strip() == "":
@@ -2549,6 +2585,15 @@ def _bulk_apply_dest_patch(
                     dest["exit_port"] = raw_ep
         elif not type_changed:
             notes.append(f"exit_target skipped (not used by {eff_type})")
+
+    if "dsr_exit_engine" in dest_patch and dest_patch["dsr_exit_engine"] is not None:
+        req_eng = str(dest_patch.get("dsr_exit_engine") or "").strip().lower()
+        if req_eng not in VALID_DSR_EXIT_ENGINE_OVERRIDES:
+            return False, f"Invalid dsr_exit_engine '{req_eng}'", notes
+        if eff_type == "nftables_dsr_direct" and dest.get("exit_target"):
+            dest["dsr_exit_engine"] = req_eng
+        elif not type_changed:
+            notes.append("dsr_exit_engine skipped (requires nftables_dsr_direct with exit_target)")
 
     if "enabled" in dest_patch and dest_patch["enabled"] is not None:
         dest["enabled"] = _coerce_bool(dest_patch["enabled"], True)

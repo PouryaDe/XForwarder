@@ -325,7 +325,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.33.0</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.34.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -2086,6 +2086,13 @@
                                             <label for="globalDsrCtSyncIdleSec" data-i18n="policy.dsr_ct_sync_idle_lbl">DSR Sync Idle Timeout (sec)</label>
                                             <input type="number" id="globalDsrCtSyncIdleSec" class="form-control font-mono ltr-mono" min="60" max="86400" value="180" disabled>
                                         </div>
+                                        <div class="form-group">
+                                            <label for="globalDsrExitEngine" data-i18n="policy.dsr_exit_engine_lbl">DSR Exit 3rd-Hop Engine</label>
+                                            <select id="globalDsrExitEngine" class="form-control">
+                                                <option value="haproxy" data-i18n="modal.dsr_eng_haproxy">HAProxy (Default)</option>
+                                                <option value="kernel_tc" data-i18n="modal.dsr_eng_kernel_tc">Kernel TC · eBPF (Zero-Copy)</option>
+                                            </select>
+                                        </div>
                                     </div>
                                 </div>
 
@@ -2370,7 +2377,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.33.0</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.34.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3650,6 +3657,17 @@
                                                 </div>
                                                 <input type="text" id="bulkFieldExitPort" class="form-control font-mono ltr-mono bulk-opt-input" placeholder="Port" style="max-width:95px;" disabled>
                                             </div>
+                                        </div>
+
+                                        <!-- 3rd-Hop Exit Engine (nftables_dsr_direct) -->
+                                        <div class="bulk-field-row" data-field="dsr_exit_engine">
+                                            <label for="bulkFieldDsrExitEngine" data-i18n="modal.dsr_exit_engine">3rd-Hop Engine</label>
+                                            <select id="bulkFieldDsrExitEngine" class="form-control">
+                                                <option value="__keep__" data-i18n="bulk.keep_current">— Keep Current —</option>
+                                                <option value="inherit" data-i18n="modal.dsr_eng_inherit">Inherit (Global)</option>
+                                                <option value="haproxy" data-i18n="modal.dsr_eng_haproxy">HAProxy (Default)</option>
+                                                <option value="kernel_tc" data-i18n="modal.dsr_eng_kernel_tc">Kernel TC · eBPF (Zero-Copy)</option>
+                                            </select>
                                         </div>
 
                                         <!-- Path Label / Comment (clearable) -->

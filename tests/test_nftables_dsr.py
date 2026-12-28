@@ -2731,5 +2731,318 @@ class TestDsrMultiPanelOverlapExemption(unittest.TestCase):
         self.assertFalse(rules_ports_overlap(r_valid, r_disabled_fallback))
 
 
+class TestDSRExitKernelTC(unittest.TestCase):
+    def _make_direct_rule(self, port, target_port=None, exit_target="198.51.100.50", exit_port=None,
+                          engine="kernel_tc", proxy_protocol=False, proto="tcp", ingress_iface="bpftun4",
+                          tunnel_ip="10.92.4.2", spoof_ip="109.122.251.102"):
+        dest = {
+            "priority": 1,
+            "type": "nftables_dsr_direct",
+            "target": tunnel_ip,
+            "port": target_port if target_port is not None else port,
+            "spoof_ip": spoof_ip,
+            "ingress_iface": ingress_iface,
+            "exit_target": exit_target,
+            "exit_port": exit_port if exit_port is not None else port,
+            "proxy_protocol": proxy_protocol,
+            "dsr_exit_engine": engine,
+        }
+        return {
+            "id": f"rule-{port}",
+            "port": port,
+            "protocol": proto,
+            "active_priority": 1,
+            "destinations": [dest],
+        }
+
+    def test_config_migration_validation_and_bulk_edit_dsr_exit_engine(self):
+        cfg = {
+            "schema_version": 3,
+            "rules": [
+                self._make_direct_rule(443, engine="kernel_tc"),
+                {
+                    "id": "rule-8443",
+                    "port": 8443,
+                    "protocol": "tcp",
+                    "destinations": [{"priority": 1, "type": "haproxy", "target": "2001:db8::1", "dsr_exit_engine": "kernel_tc"}],
+                },
+            ],
+        }
+        norm1, _ = migrate_and_normalize_config(cfg)
+        self.assertEqual(norm1["default_dsr_exit_engine"], "haproxy")
+        self.assertEqual(norm1["rules"][0]["destinations"][0]["dsr_exit_engine"], "kernel_tc")
+        self.assertNotIn("dsr_exit_engine", norm1["rules"][1]["destinations"][0])
+
+        _, modified2 = migrate_and_normalize_config(norm1)
+        self.assertFalse(modified2)
+
+        bad_rule = self._make_direct_rule(9443, engine="invalid_eng")
+        ok_bad, err_bad = validate_rule(bad_rule)
+        self.assertFalse(ok_bad)
+        self.assertIn("dsr_exit_engine", err_bad)
+
+        ok_b, st_b, _ = apply_bulk_rules_patch(norm1, {
+            "rule_ids": ["rule-443"],
+            "match": {"mode": "all_paths"},
+            "dest_patch": {"dsr_exit_engine": "haproxy"},
+        }, dry_run=False)
+        self.assertTrue(ok_b)
+        self.assertEqual(st_b, 200)
+        self.assertEqual(norm1["rules"][0]["destinations"][0]["dsr_exit_engine"], "haproxy")
+
+    def test_engine_generates_pure_kernel_tc_and_mixed_canary_rulesets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            state_path = os.path.join(tmp, "state.json")
+            cfg = {
+                "schema_version": 3,
+                "wan_interface": "eth0",
+                "default_dsr_exit_engine": "haproxy",
+                "rules": [
+                    self._make_direct_rule(443, engine="kernel_tc"),
+                    self._make_direct_rule(8443, exit_port=9443, engine="kernel_tc"),
+                ],
+            }
+            open(cfg_path, "w", encoding="utf-8").write(json.dumps(cfg))
+            captured = {}
+
+            def fake_apply_nft(dnat_rules, **kwargs):
+                captured["kwargs"] = kwargs
+                captured["dnat"] = dnat_rules
+                captured["ruleset"] = generate_nftables_ruleset(
+                    dnat_rules,
+                    rule_ports=kwargs.get("rule_ports"),
+                    enable_ipv6=False,
+                    rule_ranges=kwargs.get("rule_ranges"),
+                    custom_oifs=kwargs.get("custom_oifs"),
+                    raw_rules=kwargs.get("raw_rules"),
+                    snat_rules=kwargs.get("snat_rules"),
+                    dsr_mss_rules=kwargs.get("dsr_mss_rules"),
+                    has_untracked=kwargs.get("has_untracked", False),
+                    input_rules=kwargs.get("input_rules"),
+                    raw_output_rules=kwargs.get("raw_output_rules"),
+                    route_output_rules=kwargs.get("route_output_rules"),
+                    raw_postrouting_rules=kwargs.get("raw_postrouting_rules"),
+                    extra_forward_rules=kwargs.get("extra_forward_rules"),
+                    mangle_prerouting_rules=kwargs.get("mangle_prerouting_rules"),
+                )
+                return True, None, captured["ruleset"]
+
+            eng = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            with patch("core.engine.ensure_dsr_exit_tc", return_value=(True, None)) as mock_tc, \
+                 patch("core.engine.apply_nftables", side_effect=fake_apply_nft), \
+                 patch("core.engine.apply_haproxy", return_value=(True, None)) as mock_ha, \
+                 patch("core.engine.apply_nginx", return_value=(True, None)), \
+                 patch.object(eng, "_detect_wan_ip", return_value="143.246.202.211"):
+                ok, errs = eng.sync_firewall_and_proxies()
+
+            self.assertTrue(ok, errs)
+            mock_tc.assert_called_once()
+            self.assertEqual(mock_ha.call_args[0][0], [])  # No HAProxy listeners in 100% kernel_tc mode
+            rs = captured["ruleset"]
+            self.assertNotIn("notrack", rs)
+            self.assertNotIn("chain raw_output", rs)
+            self.assertNotIn("chain dsr_route_output", rs)
+            self.assertNotIn("chain dsr_postrouting", rs)
+            self.assertIn("chain dsr_ktc_prerouting", rs)
+            self.assertIn("ct state new iifname \"bpftun4\" ip daddr 10.92.4.2 tcp dport { 443, 8443 } ct mark set 0x42600001", rs)
+            self.assertIn("ct direction reply tcp flags & (syn | ack) == (syn | ack) ct mark 0x42600001 meta mark set ct mark", rs)
+            self.assertIn("dnat to 198.51.100.50:443", rs)
+            self.assertIn("dnat to 198.51.100.50:9443", rs)
+            self.assertIn('oifname "eth0" ip daddr 198.51.100.50 ct status dnat snat to 143.246.202.211', rs)
+            self.assertIn('iifname "bpftun4" tcp option maxseg size >', rs)
+            self.assertIn('oifname "bpftun4" tcp option maxseg size >', rs)
+            # Same-port 443 counted by vmap only (no duplicate extra_forward rule); translated 8443->9443 gets explicit rule
+            extra_fwd = "\n".join(captured["kwargs"].get("extra_forward_rules") or [])
+            self.assertNotIn("cnt_in_443", extra_fwd)
+            self.assertIn("cnt_in_8443", extra_fwd)
+            self.assertIn("cnt_out_8443", extra_fwd)
+
+            # Mixed Canary: 443 on kernel_tc, 8443 on haproxy sharing the SAME bpftun4 & 10.92.4.2
+            cfg["rules"][1]["destinations"][0]["dsr_exit_engine"] = "haproxy"
+            open(cfg_path, "w", encoding="utf-8").write(json.dumps(cfg))
+            eng.load_config()
+            with patch("core.engine.ensure_dsr_exit_tc", return_value=(True, None)), \
+                 patch("core.engine.apply_nftables", side_effect=fake_apply_nft), \
+                 patch("core.engine.apply_haproxy", return_value=(True, None)) as mock_ha2, \
+                 patch("core.engine.apply_nginx", return_value=(True, None)), \
+                 patch.object(eng, "_detect_wan_ip", return_value="143.246.202.211"):
+                ok2, errs2 = eng.sync_firewall_and_proxies()
+            self.assertTrue(ok2, errs2)
+            ha_entries = "\n".join(mock_ha2.call_args[0][0])
+            self.assertIn("listen dsr_exit_8443_8443", ha_entries)
+            self.assertNotIn("listen dsr_exit_443", ha_entries)
+            self.assertIn("chain dsr_ktc_prerouting", captured["ruleset"])
+            self.assertIn("chain raw_prerouting", captured["ruleset"])
+
+    def test_auto_fallback_and_rollback_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            state_path = os.path.join(tmp, "state.json")
+            cfg = {
+                "schema_version": 3,
+                "wan_interface": "eth0",
+                "rules": [
+                    self._make_direct_rule(443, engine="kernel_tc", proxy_protocol=True),
+                    self._make_direct_rule(8443, exit_target="2001:db8::50", engine="kernel_tc"),
+                ],
+            }
+            open(cfg_path, "w", encoding="utf-8").write(json.dumps(cfg))
+            eng = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            with patch("core.engine.ensure_dsr_exit_tc") as mock_tc, \
+                 patch("core.engine.apply_nftables", return_value=(True, None, "")), \
+                 patch("core.engine.apply_haproxy", return_value=(True, None)) as mock_ha, \
+                 patch("core.engine.apply_nginx", return_value=(True, None)):
+                ok, _ = eng.sync_firewall_and_proxies()
+            self.assertTrue(ok)
+            mock_tc.assert_not_called()
+            self.assertEqual(len(mock_ha.call_args[0][0]), 2)
+
+            # Fallback when ensure_dsr_exit_tc returns (False, "clang not found")
+            cfg["rules"] = [self._make_direct_rule(443, engine="kernel_tc")]
+            open(cfg_path, "w", encoding="utf-8").write(json.dumps(cfg))
+            eng.load_config()
+            with patch("core.engine.ensure_dsr_exit_tc", return_value=(False, "clang not found")), \
+                 patch("core.engine.apply_nftables", return_value=(True, None, "")), \
+                 patch("core.engine.apply_haproxy", return_value=(True, None)) as mock_ha2, \
+                 patch("core.engine.apply_nginx", return_value=(True, None)):
+                eng.sync_firewall_and_proxies()
+            self.assertIn("listen dsr_exit_443_443", "\n".join(mock_ha2.call_args[0][0]))
+            self.assertEqual(eng.runtime_state.get("dsr_exit_tc_warning"), "clang not found")
+
+            # Rollback from active kernel_tc -> haproxy flushes conntrack and cleans up TC filters
+            with patch("core.engine.ensure_dsr_exit_tc", return_value=(True, None)), \
+                 patch("core.engine.apply_nftables", return_value=(True, None, "")), \
+                 patch("core.engine.apply_haproxy", return_value=(True, None)), \
+                 patch("core.engine.apply_nginx", return_value=(True, None)):
+                eng.sync_firewall_and_proxies()
+            self.assertEqual(eng._last_dsr_ktc_ports, {443})
+
+            cfg["rules"][0]["destinations"][0]["dsr_exit_engine"] = "haproxy"
+            open(cfg_path, "w", encoding="utf-8").write(json.dumps(cfg))
+            eng.load_config()
+            with patch("core.engine.apply_nftables", return_value=(True, None, "")), \
+                 patch("core.engine.apply_haproxy", return_value=(True, None)), \
+                 patch("core.engine.apply_nginx", return_value=(True, None)), \
+                 patch("core.engine.flush_conntrack") as mock_flush, \
+                 patch("core.engine.cleanup_dsr_exit_tc") as mock_clean:
+                eng.sync_firewall_and_proxies()
+            mock_flush.assert_called_once_with(443, proto="tcp")
+            mock_clean.assert_called_once()
+            self.assertEqual(eng._last_dsr_ktc_ports, set())
+
+    def test_ensure_dsr_sysctl_kernel_tc_conntrack_keys(self):
+        from core.firewall import ensure_dsr_sysctl
+        with tempfile.TemporaryDirectory() as tmp:
+            conf_path = os.path.join(tmp, "99-xforwarder-dsr.conf")
+            with patch("core.firewall.sys.platform", "linux"), \
+                 patch("core.firewall._find_system_bin", return_value=None):
+                ensure_dsr_sysctl({"eth0"}, sysctl_conf_path=conf_path, proc_net_conf_dir=tmp, enable_kernel_tc=True)
+            txt = open(conf_path, "r", encoding="utf-8").read()
+            self.assertIn("net.netfilter.nf_conntrack_tcp_be_liberal=1", txt)
+            self.assertIn("net.netfilter.nf_conntrack_tcp_timeout_established=3600", txt)
+            self.assertIn("net.netfilter.nf_conntrack_tcp_timeout_time_wait=30", txt)
+
+    def test_kernel_tc_two_phase_failure_fresh_instance_rollback_and_bulk_export(self):
+        from core.config_manager import (
+            export_config_data,
+            import_config_data,
+            apply_bulk_rules_patch,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            state_path = os.path.join(tmp, "state.json")
+            missing_tc_state = os.path.join(tmp, "no_dsr_tc.json")
+            r_diff = self._make_direct_rule(443, engine="kernel_tc")
+            r_diff["destinations"][0]["port"] = 24443
+            cfg = {
+                "schema_version": 3,
+                "wan_interface": "eth0",
+                "default_dsr_exit_engine": "kernel_tc",
+                "rules": [r_diff],
+            }
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                f.write(json.dumps(cfg))
+
+            # 1) Fresh enable where apply_nftables fails must clean up TC and NOT report active=True
+            eng_fail = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            with patch("core.engine.DSR_TC_STATE_PATH", missing_tc_state), \
+                 patch("core.engine.ensure_dsr_exit_tc", return_value=(True, None)) as mock_tc, \
+                 patch("core.engine.apply_nftables", return_value=(False, "nft fail", "")), \
+                 patch("core.engine.apply_haproxy", return_value=(True, None)), \
+                 patch("core.engine.apply_nginx", return_value=(True, None)), \
+                 patch("core.engine.cleanup_dsr_exit_tc") as mock_clean:
+                ok_f, _ = eng_fail.sync_firewall_and_proxies()
+            self.assertFalse(ok_f)
+            self.assertFalse(mock_tc.call_args.kwargs.get("prune_stale", True))
+            mock_clean.assert_called_once()
+            self.assertFalse(eng_fail.runtime_state["active_services"]["dsr_exit_tc"])
+
+            # 2) Fallback sets _dsr_ktc_fallback_pending for automatic retry once clang appears
+            eng_fb = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            with patch("core.engine.ensure_dsr_exit_tc", return_value=(False, "clang not found")), \
+                 patch("core.engine.apply_nftables", return_value=(True, None, "")), \
+                 patch("core.engine.apply_haproxy", return_value=(True, None)), \
+                 patch("core.engine.apply_nginx", return_value=(True, None)):
+                eng_fb.sync_firewall_and_proxies()
+            self.assertTrue(eng_fb._dsr_ktc_fallback_pending)
+
+            # 3) Successful sync persists port_pairs [[443, 24443]] so a FRESH engine flushes BOTH on rollback
+            with patch("core.engine.ensure_dsr_exit_tc", return_value=(True, None)), \
+                 patch("core.engine.prune_dsr_exit_tc_map", return_value=(True, None)) as mock_prune, \
+                 patch("core.engine.apply_nftables", return_value=(True, None, "")), \
+                 patch("core.engine.apply_haproxy", return_value=(True, None)), \
+                 patch("core.engine.apply_nginx", return_value=(True, None)):
+                eng_fb.sync_firewall_and_proxies()
+            self.assertFalse(eng_fb._dsr_ktc_fallback_pending)
+            mock_prune.assert_called_once()
+            self.assertEqual(eng_fb.runtime_state["dsr_exit_tc"]["port_pairs"], [[443, 24443]])
+
+            cfg["rules"][0]["destinations"][0]["dsr_exit_engine"] = "haproxy"
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                f.write(json.dumps(cfg))
+            eng_fresh = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            self.assertEqual(eng_fresh._last_dsr_ktc_pairs, {(443, 24443)})
+            with patch("core.engine.apply_nftables", return_value=(True, None, "")), \
+                 patch("core.engine.apply_haproxy", return_value=(True, None)), \
+                 patch("core.engine.apply_nginx", return_value=(True, None)), \
+                 patch("core.engine.flush_conntrack") as mock_flush, \
+                 patch("core.engine.cleanup_dsr_exit_tc") as mock_clean2:
+                eng_fresh.sync_firewall_and_proxies()
+            flushed_ports = [c.args[0] for c in mock_flush.call_args_list]
+            self.assertEqual(flushed_ports, [443, 24443])
+            mock_clean2.assert_called_once()
+
+            # 4) bulk_edit switching dsr_exit_engine populates conntrack_flush_ports
+            bulk_cfg = {
+                "schema_version": 3,
+                "default_dsr_exit_engine": "haproxy",
+                "rules": [self._make_direct_rule(443, engine="kernel_tc")],
+            }
+            ok_b, code_b, res_b = apply_bulk_rules_patch(bulk_cfg, {
+                "rule_ids": ["rule-443"],
+                "match": {"mode": "by_priority", "priority": 1},
+                "dest_patch": {"dsr_exit_engine": "haproxy"},
+            }, dry_run=False)
+            self.assertTrue(ok_b, res_b)
+            self.assertEqual(code_b, 200)
+            self.assertIn(443, res_b.get("conntrack_flush_ports") or [])
+
+            # 5) export_config_data / import_config_data(mode="replace") preserves default_dsr_exit_engine
+            with patch("core.config_manager.load_config", return_value={"schema_version": 3, "default_dsr_exit_engine": "kernel_tc", "rules": []}):
+                exp = export_config_data()
+            self.assertEqual(exp.get("default_dsr_exit_engine"), "kernel_tc")
+            saved_box = {}
+            with patch("core.config_manager.load_config", return_value={"schema_version": 3, "default_dsr_exit_engine": "haproxy", "rules": []}), \
+                 patch("core.config_manager.save_config", side_effect=lambda c: saved_box.update(c) or True), \
+                 patch("core.config_manager.get_config_path", return_value=cfg_path):
+                ok_imp, msg_imp, _ = import_config_data(
+                    {"default_dsr_exit_engine": "kernel_tc", "rules": [self._make_direct_rule(443, engine="inherit")]},
+                    mode="replace",
+                )
+            self.assertTrue(ok_imp, msg_imp)
+            self.assertEqual(saved_box.get("default_dsr_exit_engine"), "kernel_tc")
+
+
 if __name__ == "__main__":
     unittest.main()

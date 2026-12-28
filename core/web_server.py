@@ -40,6 +40,7 @@ from core.config_manager import (
     is_port_in_use_by_external_service, migrate_and_normalize_config,
     validate_update_transport_config, validate_auto_update_config,
     normalize_update_transport_config, sanitize_config_for_api,
+    VALID_DSR_EXIT_ENGINES,
     CONFIG_PATH, LEGACY_CONFIG_PATH, LOCAL_CONFIG_PATH,
     STATE_FILE_PATH, LEGACY_STATE_FILE_PATH
 )
@@ -356,6 +357,7 @@ GLOBAL_SETTINGS_KEYS = (
     "max_primary_latency_ms",
     "dsr_ct_sync_enabled",
     "dsr_ct_sync_idle_seconds",
+    "default_dsr_exit_engine",
     "default_failover_policy",
     "default_failover_params",
 )
@@ -1028,6 +1030,7 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                     "network": get_network_interfaces_info(),
                     "traffic": traffic_data,
                     "tunnels_count": get_fast_tunnels_count(),
+                    "dsr_exit_tc": runtime.get("dsr_exit_tc", {"active": False, "entry_count": 0, "ports": [], "warning": ""}),
                     "server_time": time.time()
                 })
                 return
@@ -1567,6 +1570,12 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                     self.send_json({"ok": False, "error": "dsr_ct_sync_enabled must be a boolean"}, 400)
                     return
                 cfg[k] = v
+            elif k == "default_dsr_exit_engine":
+                eng_val = str(v or "").strip().lower()
+                if eng_val not in VALID_DSR_EXIT_ENGINES:
+                    self.send_json({"ok": False, "error": "default_dsr_exit_engine must be 'haproxy' or 'kernel_tc'"}, 400)
+                    return
+                cfg[k] = eng_val
             elif k == "default_failover_policy":
                 ok_fp, err_fp, clean_fp, _ = validate_failover_policy_config(v, None, allow_inherit=False)
                 if not ok_fp:

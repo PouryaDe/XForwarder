@@ -36,7 +36,8 @@ let _globalConfigCache = {
     switch_confirm_seconds: 120,
     hysteresis_percent: 20,
     dsr_ct_sync_enabled: false,
-    dsr_ct_sync_idle_seconds: 180
+    dsr_ct_sync_idle_seconds: 180,
+    default_dsr_exit_engine: "haproxy"
 };
 
 export function setGlobalFailoverConfigCache(cfg) {
@@ -53,7 +54,8 @@ export function setGlobalFailoverConfigCache(cfg) {
         switch_confirm_seconds: cfg.switch_confirm_seconds ?? 120,
         hysteresis_percent: cfg.hysteresis_percent ?? 20,
         dsr_ct_sync_enabled: Boolean(cfg.dsr_ct_sync_enabled === true),
-        dsr_ct_sync_idle_seconds: cfg.dsr_ct_sync_idle_seconds ?? 180
+        dsr_ct_sync_idle_seconds: cfg.dsr_ct_sync_idle_seconds ?? 180,
+        default_dsr_exit_engine: (String(cfg.default_dsr_exit_engine || "haproxy").toLowerCase() === "kernel_tc") ? "kernel_tc" : "haproxy"
     };
 }
 
@@ -448,6 +450,7 @@ export function syncGlobalFailoverSettings(cfg) {
     const hystEl = document.getElementById("globalHysteresisPct");
     const dsrSyncEl = document.getElementById("globalDsrCtSyncEnabled");
     const dsrIdleEl = document.getElementById("globalDsrCtSyncIdleSec");
+    const dsrExitEngEl = document.getElementById("globalDsrExitEngine");
     if (maxLatEl) maxLatEl.value = String(_globalConfigCache.max_primary_latency_ms);
     if (critLossEl) critLossEl.value = String(_globalConfigCache.critical_loss_percent);
     if (minHoldEl) minHoldEl.value = String(_globalConfigCache.min_hold_seconds);
@@ -458,6 +461,7 @@ export function syncGlobalFailoverSettings(cfg) {
         dsrIdleEl.value = String(_globalConfigCache.dsr_ct_sync_idle_seconds);
         dsrIdleEl.disabled = !Boolean(_globalConfigCache.dsr_ct_sync_enabled);
     }
+    if (dsrExitEngEl) dsrExitEngEl.value = _globalConfigCache.default_dsr_exit_engine || "haproxy";
 }
 
 export function initGlobalFailoverSettings(fetchStatusCb) {
@@ -508,7 +512,8 @@ export function initGlobalFailoverSettings(fetchStatusCb) {
                 switch_confirm_seconds: parseInt(document.getElementById("globalSwitchConfirmSec")?.value || "120", 10),
                 hysteresis_percent: parseFloat(document.getElementById("globalHysteresisPct")?.value || "20"),
                 dsr_ct_sync_enabled: dsrSyncChecked,
-                dsr_ct_sync_idle_seconds: safeIdleVal
+                dsr_ct_sync_idle_seconds: safeIdleVal,
+                default_dsr_exit_engine: (document.getElementById("globalDsrExitEngine")?.value || "haproxy")
             };
 
             const btn = document.getElementById("btnSaveGlobalFailover");

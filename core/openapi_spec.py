@@ -122,6 +122,12 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
                         "snat_ip": {"type": "string", "example": "198.51.100.20"},
                         "exit_target": {"type": "string", "example": "198.51.100.50"},
                         "exit_port": {"type": "integer", "minimum": 1, "maximum": 65535, "example": 1036},
+                        "dsr_exit_engine": {
+                            "type": "string",
+                            "enum": ["inherit", "haproxy", "kernel_tc"],
+                            "default": "inherit",
+                            "description": "3rd-hop forwarding engine on nftables_dsr_direct Exit nodes (auto-falls back to haproxy when proxy_protocol=true or exit_target is IPv6).",
+                        },
                         "proxy_protocol": {"type": "boolean", "default": False},
                         "is_relay": {"type": "boolean", "default": False},
                         "enabled": {"type": "boolean", "default": True},
@@ -218,6 +224,11 @@ def build_openapi_spec(version: str = "1.9.0", server_url: str = "/") -> Dict[st
                         "max_primary_latency_ms": {"type": "integer", "minimum": 50, "maximum": 1000},
                         "dsr_ct_sync_enabled": {"type": "boolean"},
                         "dsr_ct_sync_idle_seconds": {"type": "integer", "minimum": 60, "maximum": 86400},
+                        "default_dsr_exit_engine": {
+                            "type": "string",
+                            "enum": ["haproxy", "kernel_tc"],
+                            "default": "haproxy",
+                        },
                         "default_failover_policy": {
                             "type": "string",
                             "enum": ["balanced", "outage_only", "threshold", "sticky_primary", "best_quality", "zero_loss"],
