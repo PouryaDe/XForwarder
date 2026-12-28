@@ -1823,6 +1823,8 @@ class XForwarderEngine:
         wan_iface = self._detect_wan_interface()
         haproxy_entries = []
         seen_haproxy_binds: Set[Tuple[str, int]] = set()
+        seen_haproxy_names: Set[str] = set()
+        dsr_exit_pending: List[Tuple[int, int, str, str, str, str, str]] = []
         udp_entries = []
         nginx_entries = []
         nft_dnat_rules = []
@@ -2190,11 +2192,15 @@ class XForwarderEngine:
                                 exit_str = f"[{raw_exit}]:{exit_p}" if exit_ip_obj.version == 6 else f"{raw_exit}:{exit_p}"
                                 proxy_flag = " send-proxy-v2" if send_proxy else ""
                                 transparent_flag = " transparent" if use_transparent_bind else ""
-                                haproxy_entries.append(
-                                    f"listen dsr_exit_{client_p}_{backend_p}\n"
-                                    f"    bind {clean_target}:{backend_p}{transparent_flag}\n"
-                                    f"    server srv_exit_{client_p}_{backend_p} {exit_str}{proxy_flag} check inter 3s fall 2 rise 2\n"
-                                )
+                                dsr_exit_pending.append((
+                                    client_p,
+                                    backend_p,
+                                    str(target_ip_obj),
+                                    clean_target,
+                                    exit_str,
+                                    proxy_flag,
+                                    transparent_flag,
+                                ))
                         except (ValueError, TypeError):
                             pass
                     elif proto == "both":
@@ -2387,6 +2393,30 @@ class XForwarderEngine:
                 print(f"[WARN] DSR conntrack sync error: {sync_exc}", file=sys.stderr)
         elif err_nft:
             errors.append(err_nft)
+
+        if dsr_exit_pending:
+            dsr_exit_counts: Dict[Tuple[int, int], int] = {}
+            for client_p, backend_p, *_ in dsr_exit_pending:
+                pair_key = (client_p, backend_p)
+                dsr_exit_counts[pair_key] = dsr_exit_counts.get(pair_key, 0) + 1
+            for client_p, backend_p, canonical_target, clean_target, exit_str, proxy_flag, transparent_flag in sorted(dsr_exit_pending):
+                base_name = f"{client_p}_{backend_p}"
+                if dsr_exit_counts[(client_p, backend_p)] > 1:
+                    bind_slug = re.sub(r"[^a-zA-Z0-9]+", "_", canonical_target).strip("_")
+                    listen_suffix = f"{base_name}_{bind_slug}"
+                else:
+                    listen_suffix = base_name
+                if listen_suffix in seen_haproxy_names:
+                    idx_suffix = 2
+                    while f"{listen_suffix}_{idx_suffix}" in seen_haproxy_names:
+                        idx_suffix += 1
+                    listen_suffix = f"{listen_suffix}_{idx_suffix}"
+                seen_haproxy_names.add(listen_suffix)
+                haproxy_entries.append(
+                    f"listen dsr_exit_{listen_suffix}\n"
+                    f"    bind {clean_target}:{backend_p}{transparent_flag}\n"
+                    f"    server srv_exit_{listen_suffix} {exit_str}{proxy_flag} check inter 3s fall 2 rise 2\n"
+                )
 
         ok_ha, err_ha = self._apply_haproxy(haproxy_entries, udp_entries)
         if not ok_ha and err_ha:

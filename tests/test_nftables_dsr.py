@@ -1221,6 +1221,83 @@ class TestNFTablesDSRMethods(unittest.TestCase):
             self.assertIn("bind 10.250.51.2:24443 transparent", joined_ha)
             self.assertIn("server srv_exit_1036_24443 203.0.113.50:1036 check inter 3s fall 2 rise 2", joined_ha)
 
+    def test_dsr_direct_parallel_same_port_unique_haproxy_names(self):
+        def _sync_rules(rules):
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg_path = os.path.join(tmp, "config.json")
+                state_path = os.path.join(tmp, "state.json")
+                with open(cfg_path, "w", encoding="utf-8") as f:
+                    json.dump({
+                        "schema_version": 3,
+                        "wan_interface": "eth0",
+                        "rules": rules,
+                    }, f)
+
+                eng = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+                ha_captured = {}
+
+                def fake_ha(haproxy_entries, udp_entries):
+                    ha_captured["haproxy"] = list(haproxy_entries)
+                    return True, None
+
+                with patch.object(eng, "_detect_wan_interface", return_value="eth0"), \
+                     patch.object(eng, "_detect_dsr_mss", return_value=1340), \
+                     patch.object(eng, "_apply_nftables", return_value=(True, None)), \
+                     patch.object(eng, "_apply_haproxy", side_effect=fake_ha), \
+                     patch.object(eng, "_apply_nginx", return_value=(True, None)):
+                    ok_sync, errs = eng.sync_firewall_and_proxies()
+
+                self.assertTrue(ok_sync, f"Sync failed: {errs}")
+                return ha_captured.get("haproxy", [])
+
+        def _mk_rule(rule_id, target, ingress_iface, enabled=True):
+            return {
+                "id": rule_id,
+                "port": 9115,
+                "protocol": "tcp",
+                "active_priority": 1,
+                "destinations": [{
+                    "priority": 1,
+                    "type": "nftables_dsr_direct",
+                    "target": target,
+                    "port": 9115,
+                    "spoof_ip": "198.51.100.10",
+                    "ingress_iface": ingress_iface,
+                    "exit_target": "203.0.113.20",
+                    "exit_port": 9115,
+                    "enabled": enabled,
+                }],
+            }
+
+        rule_a = _mk_rule("rule-9115-a", "10.92.26.2", "tun26")
+        rule_b = _mk_rule("rule-9115-b", "10.92.96.2", "tun96")
+        rule_c = _mk_rule("rule-9115-c", "10.92.97.2", "tun97")
+
+        # Parallel same-port rules get deterministic target-slugged names independent of order.
+        entries_ab = _sync_rules([rule_a, rule_b])
+        entries_ba = _sync_rules([rule_b, rule_a])
+        self.assertEqual(entries_ab, entries_ba)
+        self.assertEqual(len(entries_ab), 2)
+        listen_names = [line for entry in entries_ab for line in entry.splitlines() if line.startswith("listen ")]
+        server_names = [line.split()[1] for entry in entries_ab for line in entry.splitlines() if line.strip().startswith("server ")]
+        self.assertEqual(listen_names, ["listen dsr_exit_9115_9115_10_92_26_2", "listen dsr_exit_9115_9115_10_92_96_2"])
+        self.assertEqual(server_names, ["srv_exit_9115_9115_10_92_26_2", "srv_exit_9115_9115_10_92_96_2"])
+        joined_ha = "\n".join(entries_ab)
+        self.assertIn("bind 10.92.26.2:9115 transparent", joined_ha)
+        self.assertIn("bind 10.92.96.2:9115 transparent", joined_ha)
+
+        # Removing one rule from a 3-rule group preserves the surviving listeners' names.
+        entries_abc = _sync_rules([rule_a, rule_b, rule_c])
+        entries_bc = _sync_rules([_mk_rule("rule-9115-a", "10.92.26.2", "tun26", enabled=False), rule_b, rule_c])
+        self.assertEqual(len(entries_abc), 3)
+        self.assertEqual(entries_bc, entries_abc[1:])
+
+        # Two rules sharing the same (client_p, backend_p, target) deduplicate without adding a slug.
+        dup_target_entries = _sync_rules([rule_a, _mk_rule("rule-9115-dup", "10.92.26.2", "tun96")])
+        self.assertEqual(len(dup_target_entries), 1)
+        self.assertIn("listen dsr_exit_9115_9115\n", dup_target_entries[0])
+        self.assertIn("server srv_exit_9115_9115 203.0.113.20:9115", dup_target_entries[0])
+
     def test_dsr_direct_third_hop_edge_cases_and_fib_error_guard(self):
         from core.config_manager import validate_rule
         from core.engine import XForwarderEngine
