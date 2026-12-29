@@ -2,7 +2,7 @@
 // Add new verified ASNs, prefixes, or tested IPs here to extend the local tool.
 
 window.DSR_DATA = {
-  updatedAt: "2026-12-26",
+  updatedAt: "2026-12-29",
 
   // Prefix-level overrides (used when an ASN has mixed per-prefix behavior, e.g. AS213953)
   knownPrefixes: {
@@ -275,6 +275,11 @@ window.DSR_DATA = {
       asn: "214192",
       status: "FAIL",
       note: "Prefix 185.215.229.0/24 (AS214192 IR-TRLCO-20170802) dropped at border (0/3 on 185.215.229.193)."
+    },
+    "87.107.92.0/24": {
+      asn: "198154",
+      status: "FAIL",
+      note: "Prefix 87.107.92.0/24 (AS198154 parsabr / ARAMNETWORK) dropped at border (0/3 on 87.107.92.42)."
     }
   },
 
@@ -423,6 +428,14 @@ window.DSR_DATA = {
       upstreams: "AS34918 (780), AS204650 (274), AS42337 (264)",
       summary: "Full /24 scan (2/7 passed): 91.102.127.0/24 (IR-VARESH-20260414) & 178.239.159.0/24 (ParsanNet) PASS (2/2); 185.26.34-35/24, 178.239.144/24, 178.239.156/24, 37.152.174/24 FAIL (0/2).",
       ips: ["91.102.127.10", "178.239.159.10", "178.239.144.10", "178.239.156.10", "185.26.34.10", "185.26.35.10", "37.152.174.10"]
+    },
+    "198154": {
+      name: "PARSABR-AS",
+      label: "Pars Abr Toseeh Ertebatat",
+      status: "FAIL",
+      upstreams: "AS42337 (Respina) · AS49666 (TIC)",
+      summary: "Tested prefix 87.107.92.0/24 (ARAMNETWORK) dropped at border (0/3 on 87.107.92.42). 25 other /24 prefixes in AS198154 untested.",
+      ips: ["87.107.92.42"]
     }
   },
 
@@ -514,6 +527,7 @@ window.DSR_DATA = {
     { ip: "185.26.35.10", asn: "AS213727", holder: "Varesh Cloud (ParsanNet)", upstream: "185.26.35.0/24", result: "FAIL", note: "0/2 received (full ASN scan)" },
     { ip: "37.152.174.10", asn: "AS213727", holder: "Varesh Cloud (RAHANET)", upstream: "37.152.174.0/24", result: "FAIL", note: "0/2 received (full ASN scan)" },
     { ip: "94.183.240.65", asn: "AS214192", holder: "EspyrCloud (EspyrCloudNetwork)", upstream: "AS42337 -> AS205207 -> AS198154", result: "FAIL", note: "0/3 received · 90.80 ms avg ICMP (94.183.240.0/24)" },
-    { ip: "85.133.203.10", asn: "AS214192", holder: "EspyrCloud (EspyrCoudNetwork)", upstream: "AS49666 -> AS12880 -> AS42337", result: "FAIL", note: "0/3 received (85.133.203.0/24 full ASN scan)" }
+    { ip: "85.133.203.10", asn: "AS214192", holder: "EspyrCloud (EspyrCoudNetwork)", upstream: "AS49666 -> AS12880 -> AS42337", result: "FAIL", note: "0/3 received (85.133.203.0/24 full ASN scan)" },
+    { ip: "87.107.92.42", asn: "AS198154", holder: "Pars Abr (ARAMNETWORK)", upstream: "AS49666 -> AS42337 -> AS198154", result: "FAIL", note: "0/3 received · 84.85 ms avg ICMP (87.107.92.0/24)" }
   ]
 };
