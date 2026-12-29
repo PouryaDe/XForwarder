@@ -174,6 +174,14 @@ struct {
     __type(value, struct bpftun_slot);
     __uint(pinning, 1); /* LIBBPF_PIN_BY_NAME */
 } bpftun_sl_00 SEC(".maps");
+
+struct {
+    __uint(type, 6); /* BPF_MAP_TYPE_PERCPU_ARRAY */
+    __uint(max_entries, 1);
+    __type(key, bpftun_u32);
+    __type(value, struct bpftun_percpu_stats);
+    __uint(pinning, 1); /* LIBBPF_PIN_BY_NAME */
+} bpftun_st_00 SEC(".maps");
 #else
 struct bpf_elf_map {
     bpftun_u32 type;
@@ -193,7 +201,34 @@ struct bpf_elf_map SEC("maps") bpftun_sl_00 = {
     .max_elems = 1,
     .pinning = 2, /* PIN_GLOBAL_NS */
 };
+struct bpf_elf_map SEC("maps") bpftun_st_00 = {
+    .type = 6, /* BPF_MAP_TYPE_PERCPU_ARRAY */
+    .size_key = sizeof(bpftun_u32),
+    .size_value = sizeof(struct bpftun_percpu_stats),
+    .max_elems = 1,
+    .pinning = 2, /* PIN_GLOBAL_NS */
+};
 #endif
+
+static __always_inline void bpftun_stat_tx_add(bpftun_u32 bytes)
+{
+    bpftun_u32 key = 0;
+    struct bpftun_percpu_stats *st = bpf_map_lookup_elem(&bpftun_st_00, &key);
+    if (st) {
+        st->tx_pkts += 1ULL;
+        st->tx_bytes += (bpftun_u64)bytes;
+    }
+}
+
+static __always_inline void bpftun_stat_rx_add(bpftun_u32 bytes)
+{
+    bpftun_u32 key = 0;
+    struct bpftun_percpu_stats *st = bpf_map_lookup_elem(&bpftun_st_00, &key);
+    if (st) {
+        st->rx_pkts += 1ULL;
+        st->rx_bytes += (bpftun_u64)bytes;
+    }
+}
 
 static __always_inline bpftun_u16 fold_csum(bpftun_u64 sum)
 {
@@ -404,8 +439,12 @@ int bpftun_tc_encap(struct __sk_buff *skb)
         sym_hash = compute_inner_sym_hash(skb, 14U, inner_len);
 
     bpftun_u32 seq_delta = (slot->carrier == BPFTUN_CARRIER_FAKE_TCP) ? (5U + inner_len) : 1U;
+#ifdef BPFTUN_USE_BPF_FETCH
+    bpftun_u32 seq_val = __sync_fetch_and_add(&slot->tx_seq, seq_delta);
+#else
     bpftun_u32 seq_val = *(volatile bpftun_u32 *)&slot->tx_seq;
     __sync_fetch_and_add(&slot->tx_seq, seq_delta);
+#endif
     if (slot->carrier != BPFTUN_CARRIER_FAKE_TCP)
         seq_val += 1U;
 
@@ -491,8 +530,7 @@ int bpftun_tc_encap(struct __sk_buff *skb)
             return TC_ACT_SHOT;
     }
 
-    __sync_fetch_and_add(&slot->tx_pkts, 1ULL);
-    __sync_fetch_and_add(&slot->tx_bytes, (bpftun_u64)inner_len);
+    bpftun_stat_tx_add(inner_len);
 
     struct bpf_fib_lookup fib;
     __builtin_memset(&fib, 0, sizeof(fib));
@@ -703,8 +741,7 @@ int bpftun_tc_decap(struct __sk_buff *skb)
     if (bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0) < 0)
         return TC_ACT_SHOT;
 
-    __sync_fetch_and_add(&slot->rx_pkts, 1ULL);
-    __sync_fetch_and_add(&slot->rx_bytes, (bpftun_u64)inner_len);
+    bpftun_stat_rx_add(inner_len);
 
     return bpf_redirect(slot->peer_veth_ifindex, 0);
 }

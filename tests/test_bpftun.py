@@ -207,19 +207,25 @@ class TestBpfTunSuite(unittest.TestCase):
         self.assertEqual(diag_ok, [])
 
     def test_artifact_sync_between_kharej_and_iran(self):
-        # Build a valid tar.gz payload mimicking compiled BPF bytecode + sha256
-        buf_lib = io.BytesIO()
-        with tarfile.open(fileobj=buf_lib, mode="w:gz") as tf:
+        # 1. Modern Iran kernel (>= 5.12) syncs both universal v2 and atomic _v2_f objects + bpftun-ctl
+        buf_lib_full = io.BytesIO()
+        with tarfile.open(fileobj=buf_lib_full, mode="w:gz") as tf:
             for name, content in (
-                ("bpftun_kern.o", b"\x7fELF-legacy"),
-                ("bpftun_kern.o.sha256", b"hash-123\n"),
-                ("bpftun_kern_btf.o", b"\x7fELF-btf"),
-                ("bpftun_kern_btf.o.sha256", b"hash-123\n"),
+                ("bpftun_kern_v2.o", b"\x7fELF-legacy-v2"),
+                ("bpftun_kern_v2.o.sha256", b"hash-v2\n"),
+                ("bpftun_kern_btf_v2.o", b"\x7fELF-btf-v2"),
+                ("bpftun_kern_btf_v2.o.sha256", b"hash-v2\n"),
+                ("bpftun_kern_v2_f.o", b"\x7fELF-legacy-v2-f"),
+                ("bpftun_kern_v2_f.o.sha256", b"hash-v2\n"),
+                ("bpftun_kern_btf_v2_f.o", b"\x7fELF-btf-v2-f"),
+                ("bpftun_kern_btf_v2_f.o.sha256", b"hash-v2\n"),
+                ("../evil.sh", b"bad"),
+                ("bpftun_kern.o", b"must-not-overwrite-v1"),
             ):
                 ti = tarfile.TarInfo(name=name)
                 ti.size = len(content)
                 tf.addfile(ti, io.BytesIO(content))
-        b64_lib = base64.b64encode(buf_lib.getvalue()).decode("ascii")
+        b64_lib_full = base64.b64encode(buf_lib_full.getvalue()).decode("ascii")
 
         buf_ctl = io.BytesIO()
         with tarfile.open(fileobj=buf_ctl, mode="w:gz") as tf:
@@ -230,14 +236,16 @@ class TestBpfTunSuite(unittest.TestCase):
         b64_ctl = base64.b64encode(buf_ctl.getvalue()).decode("ascii")
 
         synced_dirs = []
+        pull_cmds = []
 
-        def fake_run(nid, cmd, **_kw):
+        def fake_run_modern(nid, cmd, **_kw):
             if "HAS_OBJ=" in cmd:
                 if nid == "node-de":
-                    return {"ok": True, "stdout": "x86_64\nhash-123\nctl-456\nHAS_OBJ=1\n"}
-                return {"ok": True, "stdout": "x86_64\n\n\nHAS_OBJ=0\n"}
+                    return {"ok": True, "stdout": "x86_64\n6.8.0-45-generic\nhash-v2\nhash-v2\nhash-v2\nhash-v2\nctl-456\nHAS_OBJ=1\nHAS_FETCH=1\n"}
+                return {"ok": True, "stdout": "x86_64\n6.8.0-40-generic\n\n\n\n\n\nHAS_OBJ=0\nHAS_FETCH=0\n"}
             if "/usr/local/lib/bpftun" in cmd:
-                return {"ok": True, "stdout": b64_lib}
+                pull_cmds.append(cmd)
+                return {"ok": True, "stdout": b64_lib_full}
             if "/usr/local/bin" in cmd and "tar -czf" in cmd:
                 return {"ok": True, "stdout": b64_ctl}
             return {"ok": True, "stdout": ""}
@@ -246,15 +254,190 @@ class TestBpfTunSuite(unittest.TestCase):
             synced_dirs.append((nid, remote_dir, sorted(os.listdir(local_dir))))
             return {"ok": True}
 
-        with patch("core.bpftun_support.run_node_command", side_effect=fake_run), \
+        with patch("core.bpftun_support.run_node_command", side_effect=fake_run_modern), \
              patch("core.bpftun_support.sync_directory_to_node", side_effect=fake_sync):
             ok = bpftun_support.sync_compiled_bpftun_artifacts("node-de", "node-ir")
         self.assertTrue(ok)
         self.assertEqual(len(synced_dirs), 2)
         self.assertEqual(synced_dirs[0][1], "/usr/local/lib/bpftun")
-        self.assertIn("bpftun_kern.o", synced_dirs[0][2])
+        self.assertIn("bpftun_kern_v2.o", synced_dirs[0][2])
+        self.assertIn("bpftun_kern_btf_v2.o", synced_dirs[0][2])
+        self.assertIn("bpftun_kern_v2_f.o", synced_dirs[0][2])
+        self.assertIn("bpftun_kern_btf_v2_f.o", synced_dirs[0][2])
+        # Path traversal & legacy v1 object must be rejected
+        self.assertNotIn("evil.sh", synced_dirs[0][2])
+        self.assertNotIn("bpftun_kern.o", synced_dirs[0][2])
+        self.assertIn("bpftun_kern_v2_f.o", pull_cmds[0])
         self.assertEqual(synced_dirs[1][1], "/usr/local/bin")
         self.assertIn("bpftun-ctl", synced_dirs[1][2])
+
+        # 2. Older Iran kernel (< 5.12, e.g. Debian 11 5.10) must NOT request or sync _v2_f objects
+        synced_old = []
+        pull_old = []
+
+        def fake_run_old_kernel(nid, cmd, **_kw):
+            if "HAS_OBJ=" in cmd:
+                if nid == "node-de":
+                    return {"ok": True, "stdout": "x86_64\n6.8.0-45-generic\nhash-v2\nhash-v2\nhash-v2\nhash-v2\nctl-456\nHAS_OBJ=1\nHAS_FETCH=1\n"}
+                return {"ok": True, "stdout": "x86_64\n5.10.0-28-amd64\n\n\n\n\n\nHAS_OBJ=0\nHAS_FETCH=0\n"}
+            if "/usr/local/lib/bpftun" in cmd:
+                pull_old.append(cmd)
+                return {"ok": True, "stdout": b64_lib_full}
+            if "/usr/local/bin" in cmd and "tar -czf" in cmd:
+                return {"ok": True, "stdout": b64_ctl}
+            return {"ok": True, "stdout": ""}
+
+        with patch("core.bpftun_support.run_node_command", side_effect=fake_run_old_kernel), \
+             patch("core.bpftun_support.sync_directory_to_node", side_effect=lambda nid, ld, rd, **_kw: synced_old.append((rd, sorted(os.listdir(ld)))) or {"ok": True}):
+            ok_old = bpftun_support.sync_compiled_bpftun_artifacts("node-de", "node-ir")
+        self.assertTrue(ok_old)
+        self.assertNotIn("bpftun_kern_v2_f.o", pull_old[0])
+        self.assertNotIn("bpftun_kern_v2_f.o", synced_old[0][1])
+        self.assertIn("bpftun_kern_v2.o", synced_old[0][1])
+
+        # 3. Kharej built with older clang (no _v2_f objects) still syncs cleanly without tar error
+        synced_nofetch = []
+        pull_nofetch = []
+
+        def fake_run_no_fetch(nid, cmd, **_kw):
+            if "HAS_OBJ=" in cmd:
+                if nid == "node-de":
+                    return {"ok": True, "stdout": "x86_64\n5.15.0-91-generic\nhash-v2\nhash-v2\n\n\nctl-456\nHAS_OBJ=1\nHAS_FETCH=0\n"}
+                return {"ok": True, "stdout": "x86_64\n6.8.0-40-generic\n\n\n\n\n\nHAS_OBJ=0\nHAS_FETCH=0\n"}
+            if "/usr/local/lib/bpftun" in cmd:
+                pull_nofetch.append(cmd)
+                return {"ok": True, "stdout": b64_lib_full}
+            if "/usr/local/bin" in cmd and "tar -czf" in cmd:
+                return {"ok": True, "stdout": b64_ctl}
+            return {"ok": True, "stdout": ""}
+
+        with patch("core.bpftun_support.run_node_command", side_effect=fake_run_no_fetch), \
+             patch("core.bpftun_support.sync_directory_to_node", side_effect=lambda nid, ld, rd, **_kw: synced_nofetch.append((rd, sorted(os.listdir(ld)))) or {"ok": True}):
+            ok_nf = bpftun_support.sync_compiled_bpftun_artifacts("node-de", "node-ir")
+        self.assertTrue(ok_nf)
+        self.assertNotIn("bpftun_kern_v2_f.o", pull_nofetch[0])
+        self.assertIn("bpftun_kern_v2.o", synced_nofetch[0][1])
+
+        # 3b. ctl-only mismatch must NOT re-pull already current BPF bytecode
+        ctl_only_cmds = []
+
+        def fake_run_ctl_only(nid, cmd, **_kw):
+            if "HAS_OBJ=" in cmd:
+                if nid == "node-de":
+                    return {"ok": True, "stdout": "x86_64\n6.8.0-45-generic\nhash-v2\nhash-v2\nhash-v2\nhash-v2\nctl-new\nHAS_OBJ=1\nHAS_FETCH=1\n"}
+                return {"ok": True, "stdout": "x86_64\n6.8.0-40-generic\nhash-v2\nhash-v2\nhash-v2\nhash-v2\nctl-old\nHAS_OBJ=1\nHAS_FETCH=1\n"}
+            ctl_only_cmds.append(cmd)
+            if "/usr/local/bin" in cmd and "tar -czf" in cmd:
+                return {"ok": True, "stdout": b64_ctl}
+            return {"ok": True, "stdout": ""}
+
+        with patch("core.bpftun_support.run_node_command", side_effect=fake_run_ctl_only), \
+             patch("core.bpftun_support.sync_directory_to_node", return_value={"ok": True}):
+            ok_ctl_only = bpftun_support.sync_compiled_bpftun_artifacts("node-de", "node-ir")
+        self.assertTrue(ok_ctl_only)
+        self.assertFalse(any("/usr/local/lib/bpftun" in c for c in ctl_only_cmds))
+        self.assertTrue(any("/usr/local/bin" in c for c in ctl_only_cmds))
+
+        # 3c. Transfer failure returns False instead of silently reporting True
+        with patch("core.bpftun_support.run_node_command", side_effect=fake_run_modern), \
+             patch("core.bpftun_support.sync_directory_to_node", return_value={"ok": False}):
+            self.assertFalse(bpftun_support.sync_compiled_bpftun_artifacts("node-de", "node-ir"))
+
+        # 3d. Atomic local install writes cleanly with unique temp file and leaves no leftovers
+        with tempfile.TemporaryDirectory() as td:
+            src_f = os.path.join(td, "src.bin")
+            dst_f = os.path.join(td, "dst.bin")
+            with open(src_f, "wb") as f:
+                f.write(b"atomic-payload")
+            bpftun_support._atomic_install_file(src_f, dst_f, mode=0o755)
+            with open(dst_f, "rb") as f:
+                self.assertEqual(f.read(), b"atomic-payload")
+            self.assertEqual(sorted(os.listdir(td)), ["dst.bin", "src.bin"])
+
+        # 3e. Primary-node install uses _atomic_install_file and skips remote sync
+        installed_primary = []
+
+        def fake_run_primary(nid, cmd, **_kw):
+            if "HAS_OBJ=" in cmd:
+                if nid == "node-de":
+                    return {"ok": True, "stdout": "x86_64\n6.8.0-45-generic\nhash-v2\nhash-v2\nhash-v2\nhash-v2\nctl-456\nHAS_OBJ=1\nHAS_FETCH=1\n"}
+                return {"ok": True, "stdout": "x86_64\n6.8.0-40-generic\n\n\n\n\n\nHAS_OBJ=0\nHAS_FETCH=0\n"}
+            if "/usr/local/lib/bpftun" in cmd:
+                return {"ok": True, "stdout": b64_lib_full}
+            if "/usr/local/bin" in cmd and "tar -czf" in cmd:
+                return {"ok": True, "stdout": b64_ctl}
+            return {"ok": True, "stdout": ""}
+
+        with patch("core.bpftun_support.run_node_command", side_effect=fake_run_primary), \
+             patch("core.bpftun_support.sync_directory_to_node") as mock_sync, \
+             patch("core.bpftun_support._atomic_install_file", side_effect=lambda _s, d, mode=None: installed_primary.append(os.path.basename(d))):
+            self.assertTrue(bpftun_support.sync_compiled_bpftun_artifacts("node-de", bpftun_support.PRIMARY_NODE_ID))
+        mock_sync.assert_not_called()
+        self.assertIn("bpftun_kern_v2_f.o", installed_primary)
+        self.assertIn("bpftun-ctl", installed_primary)
+
+        # 4. Kernel release parser edge cases
+        self.assertTrue(bpftun_support._kernel_supports_bpf_fetch("5.12.0"))
+        self.assertTrue(bpftun_support._kernel_supports_bpf_fetch("5.15.0-105-generic"))
+        self.assertTrue(bpftun_support._kernel_supports_bpf_fetch("6.8.0-45-generic"))
+        self.assertFalse(bpftun_support._kernel_supports_bpf_fetch("5.11.22-pve"))
+        self.assertFalse(bpftun_support._kernel_supports_bpf_fetch("5.10.0-28-amd64"))
+        self.assertFalse(bpftun_support._kernel_supports_bpf_fetch("5.4.0-177-generic"))
+        self.assertFalse(bpftun_support._kernel_supports_bpf_fetch(""))
+        self.assertFalse(bpftun_support._kernel_supports_bpf_fetch("unknown"))
+
+    def test_v2_percpu_stats_and_bpf_fetch_gating(self):
+        bpf_dir = os.path.join(REPO_ROOT, "tunnels", "BPF-TUN")
+        with open(os.path.join(bpf_dir, "bpftun_common.h"), "r", encoding="utf-8") as f:
+            common_h = f.read()
+        self.assertIn("struct bpftun_percpu_stats", common_h)
+        self.assertIn("_Static_assert(sizeof(struct bpftun_percpu_stats) == 32", common_h)
+        for legacy_field in ("tx_pkts", "tx_bytes", "rx_pkts", "rx_bytes"):
+            self.assertIn(f"bpftun_u64 {legacy_field};", common_h)
+
+        with open(os.path.join(bpf_dir, "bpftun_kern.c"), "r", encoding="utf-8") as f:
+            kern_c = f.read()
+        self.assertEqual(len("bpftun_st_00"), 12)
+        self.assertEqual(len("bpftun_sl_00"), 12)
+        self.assertIn("} bpftun_st_00 SEC(\".maps\");", kern_c)
+        self.assertIn("struct bpf_elf_map SEC(\"maps\") bpftun_st_00", kern_c)
+        self.assertIn("type = 6", kern_c)
+        self.assertIn("bpftun_stat_tx_add(inner_len);", kern_c)
+        self.assertIn("bpftun_stat_rx_add(inner_len);", kern_c)
+        self.assertIn("#ifdef BPFTUN_USE_BPF_FETCH", kern_c)
+        self.assertNotIn("__sync_fetch_and_add(&slot->tx_pkts", kern_c)
+        self.assertNotIn("__sync_fetch_and_add(&slot->rx_pkts", kern_c)
+
+        with open(os.path.join(bpf_dir, "bpftun_ctl.c"), "r", encoding="utf-8") as f:
+            ctl_c = f.read()
+        self.assertIn("BPFTUN_MAX_POSSIBLE_CPUS", ctl_c)
+        self.assertIn("/sys/devices/system/cpu/possible", ctl_c)
+        self.assertIn("#ifdef _SC_NPROCESSORS_CONF", ctl_c)
+        self.assertIn("derive_stat_pin_path", ctl_c)
+        self.assertIn('"--stat-map"', ctl_c)
+        self.assertIn("if (!strchr(buf, '\\n') && !feof(fp))", ctl_c)
+        self.assertIn("if (dir_len >= out_sz)", ctl_c)
+        self.assertIn("uint64_t tx_pkts = slot.tx_pkts;", ctl_c)
+        self.assertIn("bpf_map_lookup(%s) failed", ctl_c)
+
+        with open(os.path.join(bpf_dir, "bpftun.sh"), "r", encoding="utf-8") as f:
+            sh_src = f.read()
+        self.assertEqual(sh_src.count("kernel_supports_bpf_fetch()"), 1)
+        for tok in (
+            "bpftun_kern_v2.o",
+            "bpftun_kern_btf_v2.o",
+            "bpftun_kern_v2_f.o",
+            "bpftun_kern_btf_v2_f.o",
+            "kernel_supports_bpf_fetch",
+            "patch_and_attach_bpf_obj",
+            "bpftun_st_00",
+            '<<\'PY\' || return 1',
+            'if [ -n "\\${FETCH_HASH}" ] && [ "\\${FETCH_HASH}" = "\\${BASE_HASH}" ]; then',
+            "falling back to universal v2 object",
+            "stat_pin_",
+            "bpftun_st_",
+        ):
+            self.assertIn(tok, sh_src, f"Missing {tok} in bpftun.sh")
 
     def test_bpftun_files_lf_hygiene_and_ui_wiring(self):
         bpf_dir = os.path.join(REPO_ROOT, "tunnels", "BPF-TUN")

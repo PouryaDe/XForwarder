@@ -38,6 +38,7 @@ struct bpftun_slot {
     bpftun_u64 magic;
     bpftun_u64 psk_k0;
     bpftun_u64 psk_k1;
+    /* Legacy v1 counters retained in-place for v1 fallback & struct ABI stability. */
     bpftun_u64 tx_pkts;
     bpftun_u64 tx_bytes;
     bpftun_u64 rx_pkts;
@@ -61,6 +62,15 @@ struct bpftun_slot {
     bpftun_u8 wan_mac[6];
     bpftun_u8 reserved[16];
 };
+
+struct bpftun_percpu_stats {
+    bpftun_u64 tx_pkts;
+    bpftun_u64 tx_bytes;
+    bpftun_u64 rx_pkts;
+    bpftun_u64 rx_bytes;
+};
+_Static_assert(sizeof(struct bpftun_percpu_stats) == 32,
+               "bpftun_percpu_stats must be 32 bytes (8-byte aligned)");
 
 static __inline__ bpftun_u64 bpftun_mix64(bpftun_u64 z)
 {

@@ -19,6 +19,7 @@
 #define XF_BPF_MAP_LOOKUP_ELEM 1
 #define XF_BPF_MAP_UPDATE_ELEM 2
 #define XF_BPF_OBJ_GET         7
+#define BPFTUN_MAX_POSSIBLE_CPUS 4096
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -186,6 +187,88 @@ static int cmd_init_map(int argc, char **argv)
     return 0;
 }
 
+static int get_possible_cpus(void)
+{
+    int n = 0;
+    FILE *fp = fopen("/sys/devices/system/cpu/possible", "r");
+    if (fp) {
+        char buf[512];
+        if (fgets(buf, sizeof(buf), fp)) {
+            if (!strchr(buf, '\n') && !feof(fp)) {
+                fclose(fp);
+                return -1;
+            }
+            int max_cpu = -1;
+            const char *p = buf;
+            while (*p) {
+                while (*p == ' ' || *p == '\t' || *p == ',' || *p == '\n' || *p == '\r')
+                    p++;
+                if (!*p)
+                    break;
+                char *end = NULL;
+                long a = strtol(p, &end, 10);
+                if (end == p || a < 0 || a > (long)BPFTUN_MAX_POSSIBLE_CPUS * 16L) {
+                    max_cpu = -1;
+                    break;
+                }
+                long b = a;
+                p = end;
+                if (*p == '-') {
+                    p++;
+                    b = strtol(p, &end, 10);
+                    if (end == p || b < a || b > (long)BPFTUN_MAX_POSSIBLE_CPUS * 16L) {
+                        max_cpu = -1;
+                        break;
+                    }
+                    p = end;
+                }
+                if (b >= BPFTUN_MAX_POSSIBLE_CPUS) {
+                    fclose(fp);
+                    return -1;
+                }
+                if ((int)b > max_cpu)
+                    max_cpu = (int)b;
+            }
+            if (max_cpu >= 0)
+                n = max_cpu + 1;
+        }
+        fclose(fp);
+    }
+    if (n <= 0) {
+#ifdef _SC_NPROCESSORS_CONF
+        long conf = sysconf(_SC_NPROCESSORS_CONF);
+        if (conf > 0 && conf <= BPFTUN_MAX_POSSIBLE_CPUS)
+            n = (int)conf;
+        else
+            return -1;
+#else
+        return -1;
+#endif
+    }
+    if (n < 1 || n > BPFTUN_MAX_POSSIBLE_CPUS)
+        return -1;
+    return n;
+}
+
+static int derive_stat_pin_path(const char *slot_pin, char *out, size_t out_sz)
+{
+    if (!slot_pin || !out || out_sz == 0)
+        return -1;
+    const char *slash = strrchr(slot_pin, '/');
+    const char *base = slash ? (slash + 1) : slot_pin;
+    static const char prefix[] = "bpftun_sl_";
+    size_t plen = sizeof(prefix) - 1;
+    if (strncmp(base, prefix, plen) != 0 || base[plen] == '\0')
+        return -1;
+    size_t dir_len = (size_t)(base - slot_pin);
+    if (dir_len >= out_sz)
+        return -1;
+    int written = snprintf(out, out_sz, "%.*sbpftun_st_%s", (int)dir_len, slot_pin, base + plen);
+    if (written <= 0 || (size_t)written >= out_sz)
+        return -1;
+    return 0;
+}
+
 static int cmd_stats(int argc, char **argv)
 {
     const char *pin = arg_val(argc, argv, "--stats", NULL);
@@ -202,15 +285,62 @@ static int cmd_stats(int argc, char **argv)
         return 1;
     }
     close(fd);
+
+    uint64_t tx_pkts = slot.tx_pkts;
+    uint64_t tx_bytes = slot.tx_bytes;
+    uint64_t rx_pkts = slot.rx_pkts;
+    uint64_t rx_bytes = slot.rx_bytes;
+
+    const char *stat_pin = arg_val(argc, argv, "--stat-map", NULL);
+    char derived_stat[512];
+    if (!stat_pin && derive_stat_pin_path(pin, derived_stat, sizeof(derived_stat)) == 0)
+        stat_pin = derived_stat;
+
+    if (stat_pin) {
+        int stat_fd = bpf_obj_get(stat_pin);
+        if (stat_fd >= 0) {
+            int ncpus = get_possible_cpus();
+            if (ncpus <= 0) {
+                fprintf(stderr, "Failed to determine valid possible CPU count for %s\n", stat_pin);
+                close(stat_fd);
+                return 1;
+            }
+            struct bpftun_percpu_stats *percpu = calloc((size_t)ncpus, sizeof(*percpu));
+            if (!percpu) {
+                fprintf(stderr, "Out of memory allocating per-CPU stats buffer for %d CPUs\n", ncpus);
+                close(stat_fd);
+                return 1;
+            }
+            if (bpf_map_lookup(stat_fd, &key, percpu) < 0) {
+                fprintf(stderr, "bpf_map_lookup(%s) failed: %s\n", stat_pin, strerror(errno));
+                free(percpu);
+                close(stat_fd);
+                return 1;
+            }
+            tx_pkts = 0;
+            tx_bytes = 0;
+            rx_pkts = 0;
+            rx_bytes = 0;
+            for (int i = 0; i < ncpus; i++) {
+                tx_pkts += percpu[i].tx_pkts;
+                tx_bytes += percpu[i].tx_bytes;
+                rx_pkts += percpu[i].rx_pkts;
+                rx_bytes += percpu[i].rx_bytes;
+            }
+            free(percpu);
+            close(stat_fd);
+        }
+    }
+
     printf(
         "{\"carrier\":%u,\"ready\":%u,\"tx_pkts\":%llu,\"tx_bytes\":%llu,"
         "\"rx_pkts\":%llu,\"rx_bytes\":%llu,\"tx_seq\":%u,\"peer_seq\":%u,\"client_port\":%u}\n",
         (unsigned)slot.carrier,
         (unsigned)slot.ready,
-        (unsigned long long)slot.tx_pkts,
-        (unsigned long long)slot.tx_bytes,
-        (unsigned long long)slot.rx_pkts,
-        (unsigned long long)slot.rx_bytes,
+        (unsigned long long)tx_pkts,
+        (unsigned long long)tx_bytes,
+        (unsigned long long)rx_pkts,
+        (unsigned long long)rx_bytes,
         (unsigned)slot.tx_seq,
         (unsigned)slot.peer_seq,
         (unsigned)slot.client_port

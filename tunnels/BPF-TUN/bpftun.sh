@@ -6,7 +6,7 @@
 # ==============================================================================
 
 set -u
-VERSION="1.0.0"
+VERSION="1.1.0"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BLUE='\033[0;34m'; CYAN='\033[0;36m'; NC='\033[0m'
@@ -17,8 +17,10 @@ CTL_SRC="${SCRIPT_DIR}/bpftun_ctl.c"
 COMMON_HDR="${SCRIPT_DIR}/bpftun_common.h"
 
 BPF_LIB_DIR="/usr/local/lib/bpftun"
-BPF_OBJ_LEGACY="${BPF_LIB_DIR}/bpftun_kern.o"
-BPF_OBJ_BTF="${BPF_LIB_DIR}/bpftun_kern_btf.o"
+BPF_OBJ_LEGACY="${BPF_LIB_DIR}/bpftun_kern_v2.o"
+BPF_OBJ_BTF="${BPF_LIB_DIR}/bpftun_kern_btf_v2.o"
+BPF_OBJ_LEGACY_FETCH="${BPF_LIB_DIR}/bpftun_kern_v2_f.o"
+BPF_OBJ_BTF_FETCH="${BPF_LIB_DIR}/bpftun_kern_btf_v2_f.o"
 CTL_BIN="/usr/local/bin/bpftun-ctl"
 CFG_DIR="/etc/bpftun"
 RUN_DIR="/run/bpftun"
@@ -79,6 +81,8 @@ ensure_bpftun_artifacts() {
         use_btf=1
     fi
 
+    # Only gate compilation on mandatory universal v2 objects so restricted Iran hosts
+    # without clang never attempt apt-get solely because optional _v2_f.o is absent.
     if [ "$use_btf" -eq 1 ]; then
         if [ ! -f "$BPF_OBJ_BTF" ] || [ "$(cat "${BPF_OBJ_BTF}.sha256" 2>/dev/null)" != "$bpf_hash" ]; then
             need_bpf=1
@@ -98,7 +102,7 @@ ensure_bpftun_artifacts() {
             msg_info "Installing clang & iproute2..."
             apt-get update -qq && apt-get install -y -qq clang llvm iproute2 >/dev/null 2>&1 || return 1
         fi
-        msg_info "Compiling eBPF kernel objects (legacy + BTF)..."
+        msg_info "Compiling eBPF v2 universal kernel objects (legacy + BTF)..."
         clang -O2 -g -Wall -Wextra -Werror -target bpf -c "$BPF_SRC" -o "${BPF_OBJ_LEGACY}.tmp" || return 1
         mv -f "${BPF_OBJ_LEGACY}.tmp" "$BPF_OBJ_LEGACY"
         printf '%s\n' "$bpf_hash" > "${BPF_OBJ_LEGACY}.sha256"
@@ -106,7 +110,20 @@ ensure_bpftun_artifacts() {
         clang -O2 -g -Wall -Wextra -Werror -DBPFTUN_LIBBPF -target bpf -c "$BPF_SRC" -o "${BPF_OBJ_BTF}.tmp" || return 1
         mv -f "${BPF_OBJ_BTF}.tmp" "$BPF_OBJ_BTF"
         printf '%s\n' "$bpf_hash" > "${BPF_OBJ_BTF}.sha256"
-        msg_ok "Compiled eBPF objects in ${BPF_LIB_DIR}"
+
+        if clang -O2 -g -Wall -Wextra -Werror -mcpu=v3 -DBPFTUN_USE_BPF_FETCH -target bpf -c "$BPF_SRC" -o "${BPF_OBJ_LEGACY_FETCH}.tmp" >/dev/null 2>&1 && \
+           clang -O2 -g -Wall -Wextra -Werror -mcpu=v3 -DBPFTUN_USE_BPF_FETCH -DBPFTUN_LIBBPF -target bpf -c "$BPF_SRC" -o "${BPF_OBJ_BTF_FETCH}.tmp" >/dev/null 2>&1; then
+            mv -f "${BPF_OBJ_LEGACY_FETCH}.tmp" "$BPF_OBJ_LEGACY_FETCH"
+            printf '%s\n' "$bpf_hash" > "${BPF_OBJ_LEGACY_FETCH}.sha256"
+            mv -f "${BPF_OBJ_BTF_FETCH}.tmp" "$BPF_OBJ_BTF_FETCH"
+            printf '%s\n' "$bpf_hash" > "${BPF_OBJ_BTF_FETCH}.sha256"
+            msg_ok "Compiled eBPF v2 + atomic BPF_FETCH objects in ${BPF_LIB_DIR}"
+        else
+            rm -f "${BPF_OBJ_LEGACY_FETCH}.tmp" "${BPF_OBJ_BTF_FETCH}.tmp" \
+                  "$BPF_OBJ_LEGACY_FETCH" "${BPF_OBJ_LEGACY_FETCH}.sha256" \
+                  "$BPF_OBJ_BTF_FETCH" "${BPF_OBJ_BTF_FETCH}.sha256"
+            msg_warn "clang does not support -mcpu=v3 BPF_FETCH; using universal v2 eBPF objects"
+        fi
     fi
 
     if [ "$need_ctl" -eq 1 ]; then
@@ -211,28 +228,35 @@ set -euo pipefail
 source "${CFG_PATH}"
 ID2="${ID2}"
 MAP_NAME="bpftun_sl_\${ID2}"
+STAT_NAME="bpftun_st_\${ID2}"
 PREF_WAN=\$(( 100 + TUN_ID ))
 OBJ_TMP="/run/bpftun/bpftun_\${TUN_ID}.o"
 mkdir -p /run/bpftun
+
+kernel_supports_bpf_fetch() {
+    local krel major minor
+    krel="\$(uname -r 2>/dev/null || true)"
+    major="\${krel%%.*}"
+    minor="\${krel#*.}"
+    minor="\${minor%%[^0-9]*}"
+    [[ "\$major" =~ ^[0-9]+\$ && "\$minor" =~ ^[0-9]+\$ ]] || return 1
+    (( 10#\$major > 5 || (10#\$major == 5 && 10#\$minor >= 12) ))
+}
 
 mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf || true
 mkdir -p /sys/fs/bpf/tc/globals
 
 tc filter del dev "\${IF_WAN}" ingress pref "\${PREF_WAN}" >/dev/null 2>&1 || true
 ip link del "\${IFNAME}" >/dev/null 2>&1 || true
-rm -f "/sys/fs/bpf/tc/globals/\${MAP_NAME}" "/sys/fs/bpf/\${MAP_NAME}"
+rm -f "/sys/fs/bpf/tc/globals/\${MAP_NAME}" "/sys/fs/bpf/\${MAP_NAME}" \
+      "/sys/fs/bpf/tc/globals/\${STAT_NAME}" "/sys/fs/bpf/\${STAT_NAME}"
 
-SRC_OBJ="${BPF_OBJ_LEGACY}"
+BASE_OBJ="${BPF_OBJ_LEGACY}"
+FETCH_OBJ="${BPF_OBJ_LEGACY_FETCH}"
 if ldd "\$(command -v tc)" 2>/dev/null | grep -q libbpf && [ -f "${BPF_OBJ_BTF}" ]; then
-    SRC_OBJ="${BPF_OBJ_BTF}"
+    BASE_OBJ="${BPF_OBJ_BTF}"
+    FETCH_OBJ="${BPF_OBJ_BTF_FETCH}"
 fi
-python3 - "\${SRC_OBJ}" "\${OBJ_TMP}" "\${MAP_NAME}" <<'PY'
-import sys
-src, dst, mname = sys.argv[1], sys.argv[2], sys.argv[3].encode()
-data = open(src, "rb").read()
-assert len(mname) == 12
-open(dst, "wb").write(data.replace(b"bpftun_sl_00", mname))
-PY
 
 HEX_ID=\$(printf '%02x' "\$(( TUN_ID & 255 ))")
 ip link add "\${IFNAME}" address "02:bf:70:00:01:\${HEX_ID}" type veth peer name "\${PEER_IF}" address "02:bf:70:00:02:\${HEX_ID}"
@@ -256,11 +280,44 @@ sysctl -w "net.ipv4.conf.\${IF_WAN}.rp_filter=0" >/dev/null 2>&1 || true
 sysctl -w "net.ipv4.conf.\${IFNAME}.rp_filter=0" >/dev/null 2>&1 || true
 sysctl -w "net.ipv4.conf.\${PEER_IF}.rp_filter=0" >/dev/null 2>&1 || true
 
-tc qdisc replace dev "\${PEER_IF}" clsact
-tc filter replace dev "\${PEER_IF}" ingress pref 10 bpf da obj "\${OBJ_TMP}" sec tc_encap
+patch_and_attach_bpf_obj() {
+    local src_obj="\$1"
+    tc filter del dev "\${PEER_IF}" ingress pref 10 >/dev/null 2>&1 || true
+    tc filter del dev "\${IF_WAN}" ingress pref "\${PREF_WAN}" >/dev/null 2>&1 || true
+    rm -f "\${OBJ_TMP}" "/sys/fs/bpf/tc/globals/\${MAP_NAME}" "/sys/fs/bpf/\${MAP_NAME}" \
+          "/sys/fs/bpf/tc/globals/\${STAT_NAME}" "/sys/fs/bpf/\${STAT_NAME}"
+    python3 - "\${src_obj}" "\${OBJ_TMP}" "\${MAP_NAME}" "\${STAT_NAME}" <<'PY' || return 1
+import sys
+src, dst, mname, sname = sys.argv[1], sys.argv[2], sys.argv[3].encode(), sys.argv[4].encode()
+data = open(src, "rb").read()
+assert len(mname) == 12 and len(sname) == 12
+assert b"bpftun_sl_00" in data and b"bpftun_st_00" in data
+data = data.replace(b"bpftun_sl_00", mname).replace(b"bpftun_st_00", sname)
+open(dst, "wb").write(data)
+PY
+    tc qdisc replace dev "\${PEER_IF}" clsact || return 1
+    tc filter replace dev "\${PEER_IF}" ingress pref 10 bpf da obj "\${OBJ_TMP}" sec tc_encap || return 1
+    tc qdisc replace dev "\${IF_WAN}" clsact || return 1
+    tc filter replace dev "\${IF_WAN}" ingress pref "\${PREF_WAN}" bpf da obj "\${OBJ_TMP}" sec tc_decap || return 1
+}
 
-tc qdisc replace dev "\${IF_WAN}" clsact
-tc filter replace dev "\${IF_WAN}" ingress pref "\${PREF_WAN}" bpf da obj "\${OBJ_TMP}" sec tc_decap
+USE_FETCH=0
+if kernel_supports_bpf_fetch && [ -f "\${FETCH_OBJ}" ] && [ -f "\${FETCH_OBJ}.sha256" ] && [ -f "\${BASE_OBJ}.sha256" ]; then
+    FETCH_HASH="\$(cat "\${FETCH_OBJ}.sha256" 2>/dev/null || true)"
+    BASE_HASH="\$(cat "\${BASE_OBJ}.sha256" 2>/dev/null || true)"
+    if [ -n "\${FETCH_HASH}" ] && [ "\${FETCH_HASH}" = "\${BASE_HASH}" ]; then
+        USE_FETCH=1
+    fi
+fi
+
+if [ "\${USE_FETCH}" -eq 1 ]; then
+    if ! patch_and_attach_bpf_obj "\${FETCH_OBJ}"; then
+        echo "[WARN] BPF_FETCH object rejected on \$(uname -r); falling back to universal v2 object" >&2
+        patch_and_attach_bpf_obj "\${BASE_OBJ}"
+    fi
+else
+    patch_and_attach_bpf_obj "\${BASE_OBJ}"
+fi
 
 PIN_PATH=""
 for cand in "/sys/fs/bpf/tc/globals/\${MAP_NAME}" "/sys/fs/bpf/\${MAP_NAME}"; do
@@ -271,6 +328,19 @@ for cand in "/sys/fs/bpf/tc/globals/\${MAP_NAME}" "/sys/fs/bpf/\${MAP_NAME}"; do
 done
 [ -n "\${PIN_PATH}" ] || { echo "Pinned BPF map not found for \${MAP_NAME}" >&2; exit 1; }
 printf '%s\n' "\${PIN_PATH}" > "/run/bpftun/pin_\${TUN_ID}"
+
+STAT_PIN_PATH=""
+for cand in "/sys/fs/bpf/tc/globals/\${STAT_NAME}" "/sys/fs/bpf/\${STAT_NAME}"; do
+    if [ -e "\${cand}" ]; then
+        STAT_PIN_PATH="\${cand}"
+        break
+    fi
+done
+if [ -n "\${STAT_PIN_PATH}" ]; then
+    printf '%s\n' "\${STAT_PIN_PATH}" > "/run/bpftun/stat_pin_\${TUN_ID}"
+else
+    rm -f "/run/bpftun/stat_pin_\${TUN_ID}"
+fi
 
 WAN_IDX=\$(cat "/sys/class/net/\${IF_WAN}/ifindex")
 PEER_IDX=\$(cat "/sys/class/net/\${PEER_IF}/ifindex")
@@ -336,7 +406,9 @@ PREF_WAN=\$(( 100 + TUN_ID ))
 [ -n "\${IF_WAN:-}" ] && tc filter del dev "\${IF_WAN}" ingress pref "\${PREF_WAN}" >/dev/null 2>&1 || true
 [ -n "\${IFNAME:-}" ] && ip link del "\${IFNAME}" >/dev/null 2>&1 || true
 nft delete table ip "xfwd_bpftun_${TUN_ID}" >/dev/null 2>&1 || true
-rm -f "/sys/fs/bpf/tc/globals/bpftun_sl_\${ID2}" "/sys/fs/bpf/bpftun_sl_\${ID2}" "/run/bpftun/bpftun_${TUN_ID}.o" "/run/bpftun/pin_${TUN_ID}"
+rm -f "/sys/fs/bpf/tc/globals/bpftun_sl_\${ID2}" "/sys/fs/bpf/bpftun_sl_\${ID2}" \
+      "/sys/fs/bpf/tc/globals/bpftun_st_\${ID2}" "/sys/fs/bpf/bpftun_st_\${ID2}" \
+      "/run/bpftun/bpftun_${TUN_ID}.o" "/run/bpftun/pin_${TUN_ID}" "/run/bpftun/stat_pin_${TUN_ID}"
 exit 0
 EOF
     chmod +x "$DOWN_SCRIPT"

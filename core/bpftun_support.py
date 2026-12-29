@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import tarfile
 import tempfile
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -38,6 +39,48 @@ BPFTUN_DEFAULT_PORT_BY_CARRIER: Dict[str, int] = {
 }
 
 _SNI_SAFE_REGEX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,126}[A-Za-z0-9]$")
+_KERNEL_REL_REGEX = re.compile(r"^(\d+)\.(\d+)")
+
+_BPFTUN_V2_BASE_FILES = (
+    "bpftun_kern_v2.o",
+    "bpftun_kern_v2.o.sha256",
+    "bpftun_kern_btf_v2.o",
+    "bpftun_kern_btf_v2.o.sha256",
+)
+_BPFTUN_V2_FETCH_FILES = (
+    "bpftun_kern_v2_f.o",
+    "bpftun_kern_v2_f.o.sha256",
+    "bpftun_kern_btf_v2_f.o",
+    "bpftun_kern_btf_v2_f.o.sha256",
+)
+_BPFTUN_MAX_ARTIFACT_BYTES = 8 * 1024 * 1024
+
+
+def _kernel_supports_bpf_fetch(kernel_release: str) -> bool:
+    """Returns True when Linux kernel release is >= 5.12 (supports BPF_ATOMIC | BPF_FETCH)."""
+    m = _KERNEL_REL_REGEX.match(str(kernel_release or "").strip())
+    if not m:
+        return False
+    major, minor = int(m.group(1)), int(m.group(2))
+    return (major, minor) >= (5, 12)
+
+
+def _atomic_install_file(src_path: str, dst_path: str, mode: Optional[int] = None) -> None:
+    """Stages into dst_path's directory before os.replace to avoid EXDEV across /tmp tmpfs."""
+    os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+    stage_path = f"{dst_path}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
+    try:
+        shutil.copy2(src_path, stage_path)
+        if mode is not None:
+            os.chmod(stage_path, mode)
+        os.replace(stage_path, dst_path)
+    except Exception:
+        try:
+            if os.path.exists(stage_path):
+                os.unlink(stage_path)
+        except OSError:
+            pass
+        raise
 
 
 def validate_bpftun_fields(
@@ -264,67 +307,120 @@ def sync_compiled_bpftun_artifacts(
     log_fn: Optional[Callable[[str, str], None]] = None,
 ) -> bool:
     """
-    Reuses compiled BPF bytecode (`bpftun_kern*.o`) across any Linux arch and `bpftun-ctl`
-    across matching-arch nodes so restricted Iran servers do not require `clang`.
+    Reuses compiled v2 BPF bytecode (`bpftun_kern_v2*.o`) across any Linux arch and
+    `bpftun-ctl` across matching-arch nodes so restricted Iran servers do not require
+    `clang`. Leaves legacy v1 `bpftun_kern*.o` files untouched on Iran.
     """
     if kharej_id == iran_id:
         return False
     try:
         probe_cmd = (
             "uname -m; "
-            "cat /usr/local/lib/bpftun/bpftun_kern.o.sha256 2>/dev/null || echo ''; "
+            "uname -r; "
+            "cat /usr/local/lib/bpftun/bpftun_kern_v2.o.sha256 2>/dev/null || echo ''; "
+            "cat /usr/local/lib/bpftun/bpftun_kern_btf_v2.o.sha256 2>/dev/null || echo ''; "
+            "cat /usr/local/lib/bpftun/bpftun_kern_v2_f.o.sha256 2>/dev/null || echo ''; "
+            "cat /usr/local/lib/bpftun/bpftun_kern_btf_v2_f.o.sha256 2>/dev/null || echo ''; "
             "cat /usr/local/bin/bpftun-ctl.sha256 2>/dev/null || echo ''; "
-            "test -f /usr/local/lib/bpftun/bpftun_kern.o && echo HAS_OBJ=1 || echo HAS_OBJ=0"
+            "(test -f /usr/local/lib/bpftun/bpftun_kern_v2.o && test -f /usr/local/lib/bpftun/bpftun_kern_btf_v2.o) "
+            "&& echo HAS_OBJ=1 || echo HAS_OBJ=0; "
+            "(test -f /usr/local/lib/bpftun/bpftun_kern_v2_f.o && test -f /usr/local/lib/bpftun/bpftun_kern_btf_v2_f.o) "
+            "&& echo HAS_FETCH=1 || echo HAS_FETCH=0"
         )
         kh_chk = run_node_command(kharej_id, probe_cmd, timeout=15.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override)
         ir_chk = run_node_command(iran_id, probe_cmd, timeout=15.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override)
         if not kh_chk.get("ok") or not ir_chk.get("ok"):
             return False
 
-        def _parse(txt: str) -> Tuple[str, str, str, bool]:
+        def _parse(txt: str) -> Tuple[str, str, str, str, str, str, str, bool, bool]:
             lns = [ln.strip() for ln in (txt or "").splitlines()]
+            tail = lns[7:]
             return (
                 lns[0] if len(lns) >= 1 else "",
                 lns[1] if len(lns) >= 2 else "",
                 lns[2] if len(lns) >= 3 else "",
-                any(ln == "HAS_OBJ=1" for ln in lns[3:]),
+                lns[3] if len(lns) >= 4 else "",
+                lns[4] if len(lns) >= 5 else "",
+                lns[5] if len(lns) >= 6 else "",
+                lns[6] if len(lns) >= 7 else "",
+                any(ln == "HAS_OBJ=1" for ln in tail),
+                any(ln == "HAS_FETCH=1" for ln in tail),
             )
 
-        kh_arch, kh_obj_h, kh_ctl_h, kh_has_obj = _parse(kh_chk.get("stdout", ""))
-        ir_arch, ir_obj_h, ir_ctl_h, ir_has_obj = _parse(ir_chk.get("stdout", ""))
-        if not kh_has_obj or not kh_obj_h:
+        kh_arch, _kh_krel, kh_v2_h, kh_btf_v2_h, kh_v2_f_h, kh_btf_v2_f_h, kh_ctl_h, kh_has_obj, kh_has_fetch = _parse(kh_chk.get("stdout", ""))
+        ir_arch, ir_krel, ir_v2_h, ir_btf_v2_h, ir_v2_f_h, ir_btf_v2_f_h, ir_ctl_h, ir_has_obj, ir_has_fetch = _parse(ir_chk.get("stdout", ""))
+        if not kh_has_obj or not kh_v2_h or not kh_btf_v2_h:
             return False
 
+        ir_wants_fetch = (
+            _kernel_supports_bpf_fetch(ir_krel)
+            and kh_has_fetch
+            and bool(kh_v2_f_h and kh_btf_v2_f_h and kh_v2_f_h == kh_v2_h and kh_btf_v2_f_h == kh_btf_v2_h)
+        )
         same_arch = bool(kh_arch and kh_arch == ir_arch and kh_ctl_h)
-        if ir_has_obj and ir_obj_h == kh_obj_h and (not same_arch or ir_ctl_h == kh_ctl_h):
+        lib_up_to_date = (
+            ir_has_obj
+            and ir_v2_h == kh_v2_h
+            and ir_btf_v2_h == kh_btf_v2_h
+            and (
+                not ir_wants_fetch
+                or (ir_has_fetch and ir_v2_f_h == kh_v2_f_h and ir_btf_v2_f_h == kh_btf_v2_f_h)
+            )
+        )
+        ctl_up_to_date = (not same_arch) or (ir_ctl_h == kh_ctl_h)
+        if lib_up_to_date and ctl_up_to_date:
             return True
 
         if log_fn:
-            log_fn("stage", "Syncing precompiled BPF-TUN kernel bytecode to Iran endpoint...")
+            log_fn("stage", "Syncing precompiled BPF-TUN v2 kernel bytecode to Iran endpoint...")
 
-        pull_parts = [
-            "cd /usr/local/lib/bpftun && tar -czf - bpftun_kern.o bpftun_kern.o.sha256 bpftun_kern_btf.o bpftun_kern_btf.o.sha256 2>/dev/null | base64 | tr -d '\\n'"
-        ]
-        pull_res = run_node_command(kharej_id, pull_parts[0], timeout=45.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override)
-        if pull_res.get("ok") and (pull_res.get("stdout") or "").strip():
-            raw_b64 = "".join(pull_res["stdout"].split())
-            tgz_bytes = base64.b64decode(raw_b64, validate=True)
-            allowed_lib = {"bpftun_kern.o", "bpftun_kern.o.sha256", "bpftun_kern_btf.o", "bpftun_kern_btf.o.sha256"}
-            with tempfile.TemporaryDirectory() as tmpdir:
-                with tarfile.open(fileobj=io.BytesIO(tgz_bytes), mode="r:gz") as tf:
-                    members = [m for m in tf.getmembers() if m.isfile() and os.path.basename(m.name) in allowed_lib and "/" not in m.name.lstrip("./")]
-                    if members:
-                        for m in members:
-                            m.name = os.path.basename(m.name)
-                            tf.extract(m, tmpdir)
-                        if iran_id == PRIMARY_NODE_ID:
-                            os.makedirs("/usr/local/lib/bpftun", exist_ok=True)
-                            for m in members:
-                                os.replace(os.path.join(tmpdir, m.name), os.path.join("/usr/local/lib/bpftun", m.name))
-                        else:
-                            sync_directory_to_node(iran_id, tmpdir, "/usr/local/lib/bpftun", timeout=30.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override)
+        overall_ok = True
+        if not lib_up_to_date:
+            candidate_files = _BPFTUN_V2_BASE_FILES + (_BPFTUN_V2_FETCH_FILES if ir_wants_fetch else ())
+            allowed_lib = set(candidate_files)
+            quoted_candidates = " ".join(shlex.quote(fn) for fn in candidate_files)
+            pull_cmd = (
+                f"cd /usr/local/lib/bpftun && files=\"\"; "
+                f"for f in {quoted_candidates}; do [ -f \"$f\" ] && files=\"$files $f\"; done; "
+                f"[ -n \"$files\" ] && tar -czf - $files | base64 | tr -d '\\n'"
+            )
+            pull_res = run_node_command(kharej_id, pull_cmd, timeout=45.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override)
+            if not pull_res.get("ok") or not (pull_res.get("stdout") or "").strip():
+                overall_ok = False
+            else:
+                raw_b64 = "".join(pull_res["stdout"].split())
+                tgz_bytes = base64.b64decode(raw_b64, validate=True)
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    extracted_names: List[str] = []
+                    with tarfile.open(fileobj=io.BytesIO(tgz_bytes), mode="r:gz") as tf:
+                        for m in tf.getmembers():
+                            norm_name = m.name[2:] if m.name.startswith("./") else m.name
+                            if (
+                                not m.isfile()
+                                or m.size < 0
+                                or m.size > _BPFTUN_MAX_ARTIFACT_BYTES
+                                or ".." in m.name
+                                or "/" in norm_name
+                                or norm_name not in allowed_lib
+                            ):
+                                continue
+                            src_f = tf.extractfile(m)
+                            if src_f is None:
+                                continue
+                            with src_f, open(os.path.join(tmpdir, norm_name), "wb") as out_f:
+                                shutil.copyfileobj(src_f, out_f)
+                            extracted_names.append(norm_name)
+                    if not extracted_names:
+                        overall_ok = False
+                    elif iran_id == PRIMARY_NODE_ID:
+                        for fn in extracted_names:
+                            _atomic_install_file(os.path.join(tmpdir, fn), os.path.join("/usr/local/lib/bpftun", fn))
+                    else:
+                        sync_res = sync_directory_to_node(iran_id, tmpdir, "/usr/local/lib/bpftun", timeout=30.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override)
+                        if not sync_res.get("ok"):
+                            overall_ok = False
 
-        if same_arch:
+        if not ctl_up_to_date:
             ctl_res = run_node_command(
                 kharej_id,
                 "cd /usr/local/bin && tar -czf - bpftun-ctl bpftun-ctl.sha256 2>/dev/null | base64 | tr -d '\\n'",
@@ -332,25 +428,48 @@ def sync_compiled_bpftun_artifacts(
                 nodes_path_override=nodes_path_override,
                 ssh_dir_override=ssh_dir_override,
             )
-            if ctl_res.get("ok") and (ctl_res.get("stdout") or "").strip():
+            if not ctl_res.get("ok") or not (ctl_res.get("stdout") or "").strip():
+                overall_ok = False
+            else:
                 ctl_bytes = base64.b64decode("".join(ctl_res["stdout"].split()), validate=True)
+                allowed_ctl = {"bpftun-ctl", "bpftun-ctl.sha256"}
                 with tempfile.TemporaryDirectory() as tmpdir:
+                    extracted_ctl: List[str] = []
                     with tarfile.open(fileobj=io.BytesIO(ctl_bytes), mode="r:gz") as tf:
-                        members = [m for m in tf.getmembers() if m.isfile() and os.path.basename(m.name) in {"bpftun-ctl", "bpftun-ctl.sha256"} and "/" not in m.name.lstrip("./")]
-                        if members:
-                            for m in members:
-                                m.name = os.path.basename(m.name)
-                                tf.extract(m, tmpdir)
-                            if iran_id == PRIMARY_NODE_ID:
-                                os.makedirs("/usr/local/bin", exist_ok=True)
-                                for m in members:
-                                    dst = os.path.join("/usr/local/bin", m.name)
-                                    os.replace(os.path.join(tmpdir, m.name), dst)
-                                    if m.name == "bpftun-ctl":
-                                        os.chmod(dst, 0o755)
-                            else:
-                                sync_directory_to_node(iran_id, tmpdir, "/usr/local/bin", timeout=30.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override)
-                                run_node_command(iran_id, "chmod +x /usr/local/bin/bpftun-ctl", timeout=10.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override)
-        return True
+                        for m in tf.getmembers():
+                            norm_name = m.name[2:] if m.name.startswith("./") else m.name
+                            if (
+                                not m.isfile()
+                                or m.size < 0
+                                or m.size > _BPFTUN_MAX_ARTIFACT_BYTES
+                                or ".." in m.name
+                                or "/" in norm_name
+                                or norm_name not in allowed_ctl
+                            ):
+                                continue
+                            src_f = tf.extractfile(m)
+                            if src_f is None:
+                                continue
+                            with src_f, open(os.path.join(tmpdir, norm_name), "wb") as out_f:
+                                shutil.copyfileobj(src_f, out_f)
+                            extracted_ctl.append(norm_name)
+                    if not extracted_ctl:
+                        overall_ok = False
+                    elif iran_id == PRIMARY_NODE_ID:
+                        for fn in extracted_ctl:
+                            _atomic_install_file(
+                                os.path.join(tmpdir, fn),
+                                os.path.join("/usr/local/bin", fn),
+                                mode=(0o755 if fn == "bpftun-ctl" else None),
+                            )
+                    else:
+                        ctl_sync = sync_directory_to_node(iran_id, tmpdir, "/usr/local/bin", timeout=30.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override)
+                        if not ctl_sync.get("ok"):
+                            overall_ok = False
+                        else:
+                            chmod_res = run_node_command(iran_id, "chmod +x /usr/local/bin/bpftun-ctl", timeout=10.0, nodes_path_override=nodes_path_override, ssh_dir_override=ssh_dir_override)
+                            if not chmod_res.get("ok"):
+                                overall_ok = False
+        return overall_ok
     except Exception:
         return False
