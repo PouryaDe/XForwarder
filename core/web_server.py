@@ -2624,8 +2624,12 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
             entity_id = str(body.get("entity_id", "all")).strip()
             wipe_history = bool(body.get("wipe_history", False))
 
-            if entity_type not in ("all", "port", "tunnel", "method", "tunnel_type"):
-                self.send_json({"ok": False, "error": f"Invalid entity_type '{entity_type}'. Must be 'all', 'port', 'tunnel', 'method', or 'tunnel_type'."}, 400)
+            if entity_type not in ("all", "server", "port", "tunnel", "method", "tunnel_type"):
+                self.send_json({"ok": False, "error": f"Invalid entity_type '{entity_type}'. Must be 'all', 'server', 'port', 'tunnel', 'method', or 'tunnel_type'."}, 400)
+                return
+
+            if entity_type == "server" and entity_id.lower() not in ("total", "all"):
+                self.send_json({"ok": False, "error": f"Invalid server identifier '{entity_id}'. Must be 'total' or 'all'."}, 400)
                 return
 
             if entity_type == "port" and entity_id.lower() != "all":

@@ -22,6 +22,7 @@ from core.config_manager import load_config
 
 _VERSION_CACHE: Dict[str, str] = {}
 _PREV_NET_IO: Dict[str, Any] = {"rx": 0, "tx": 0, "time": 0.0}
+_PREV_TUN_TOTAL_IO: Dict[str, Any] = {"rx": 0, "tx": 0, "time": 0.0}
 _NET_IO_LOCK = threading.Lock()
 _TUNNEL_IO_PREV: Dict[str, Tuple[int, int, float]] = {}
 _TUNNEL_IO_LOCK = threading.Lock()
@@ -58,6 +59,7 @@ VIRTUAL_TUNNEL_PREFIXES = (
     "udptun",
     "bpftun",
     "nonet",
+    "dcvip",
 )
 
 
@@ -217,7 +219,15 @@ def get_system_stats() -> dict:
         "net_rx_rate_kb": 0.0,
         "net_tx_rate_kb": 0.0,
         "net_rx_rate_mb": 0.0,
-        "net_tx_rate_mb": 0.0
+        "net_tx_rate_mb": 0.0,
+        "net_traffic_scope": "physical",
+        "tunnel_rx_mb": 0.0,
+        "tunnel_tx_mb": 0.0,
+        "tunnel_total_mb": 0.0,
+        "tunnel_rx_rate_kb": 0.0,
+        "tunnel_tx_rate_kb": 0.0,
+        "tunnel_rx_rate_mb": 0.0,
+        "tunnel_tx_rate_mb": 0.0,
     }
     # 1. RAM Usage
     if os.path.exists("/proc/meminfo"):
@@ -336,14 +346,19 @@ def get_system_stats() -> dict:
             if phys_count > 0:
                 total_rx_bytes = phys_rx_bytes
                 total_tx_bytes = phys_tx_bytes
+                stats["net_traffic_scope"] = "physical"
             else:
                 total_rx_bytes = virt_rx_bytes
                 total_tx_bytes = virt_tx_bytes
+                stats["net_traffic_scope"] = "virtual_fallback"
 
             # Convert cumulative transfer strictly to Megabytes (1 MB = 1024 * 1024 bytes)
             stats["net_rx_mb"] = round(total_rx_bytes / (1024 * 1024), 2)
             stats["net_tx_mb"] = round(total_tx_bytes / (1024 * 1024), 2)
             stats["net_total_mb"] = round((total_rx_bytes + total_tx_bytes) / (1024 * 1024), 2)
+            stats["tunnel_rx_mb"] = round(virt_rx_bytes / (1024 * 1024), 2)
+            stats["tunnel_tx_mb"] = round(virt_tx_bytes / (1024 * 1024), 2)
+            stats["tunnel_total_mb"] = round((virt_rx_bytes + virt_tx_bytes) / (1024 * 1024), 2)
 
             now = time.time()
             with _NET_IO_LOCK:
@@ -364,6 +379,24 @@ def get_system_stats() -> dict:
                 _PREV_NET_IO["rx"] = total_rx_bytes
                 _PREV_NET_IO["tx"] = total_tx_bytes
                 _PREV_NET_IO["time"] = now
+
+                if _PREV_TUN_TOTAL_IO["time"] > 0:
+                    dt_t = max(0.2, now - _PREV_TUN_TOTAL_IO["time"])
+                    drx_t = max(0, virt_rx_bytes - _PREV_TUN_TOTAL_IO["rx"])
+                    dtx_t = max(0, virt_tx_bytes - _PREV_TUN_TOTAL_IO["tx"])
+                    stats["tunnel_rx_rate_kb"] = round((drx_t / 1024) / dt_t, 1)
+                    stats["tunnel_tx_rate_kb"] = round((dtx_t / 1024) / dt_t, 1)
+                    stats["tunnel_rx_rate_mb"] = round((drx_t / (1024 * 1024)) / dt_t, 2)
+                    stats["tunnel_tx_rate_mb"] = round((dtx_t / (1024 * 1024)) / dt_t, 2)
+                else:
+                    stats["tunnel_rx_rate_kb"] = 0.0
+                    stats["tunnel_tx_rate_kb"] = 0.0
+                    stats["tunnel_rx_rate_mb"] = 0.0
+                    stats["tunnel_tx_rate_mb"] = 0.0
+
+                _PREV_TUN_TOTAL_IO["rx"] = virt_rx_bytes
+                _PREV_TUN_TOTAL_IO["tx"] = virt_tx_bytes
+                _PREV_TUN_TOTAL_IO["time"] = now
         except Exception:
             pass
     stats["dsr_ct_sync"] = _read_dsr_ct_sync_stats()
@@ -595,6 +628,22 @@ def _discover_bpftun_conf_map(bpftun_dir: str = "/etc/bpftun") -> Dict[str, Dict
     return out
 
 
+def _discover_dcpi_env_map(dcpi_dir: str = "/etc/dagger-dcpi") -> Dict[str, Dict[str, str]]:
+    """Parses /etc/dagger-dcpi/dcpi-*.env metadata keyed by interface name (e.g. dcvip1)."""
+    out: Dict[str, Dict[str, str]] = {}
+    if not dcpi_dir or not os.path.isdir(dcpi_dir):
+        return out
+    for env_path in glob.glob(os.path.join(dcpi_dir, "dcpi-*.env")):
+        m_id = re.match(r"^dcpi-(\d+)\.env$", os.path.basename(env_path))
+        if not m_id:
+            continue
+        vals = _parse_xhttp_env_file(env_path)
+        ifname = (vals.get("IFNAME") or f"dcvip{m_id.group(1)}").strip()
+        if ifname:
+            out[ifname] = vals
+    return out
+
+
 def _discover_nonetun_env_map(nonetun_dir: str = "/etc/nonetun") -> Dict[str, Dict[str, str]]:
     """Parses /etc/nonetun/nonetun-*.env metadata keyed by interface name (e.g. nonet1)."""
     out: Dict[str, Dict[str, str]] = {}
@@ -691,6 +740,12 @@ def _discover_tunnel_remote_endpoints(
     for ifname, nt_vals in _discover_nonetun_env_map().items():
         if ifname in wanted and ifname not in remote_by_if:
             rem = (nt_vals.get("REMOTE_REAL") or "").strip()
+            if rem:
+                remote_by_if[ifname] = rem
+
+    for ifname, dc_vals in _discover_dcpi_env_map().items():
+        if ifname in wanted and ifname not in remote_by_if:
+            rem = (dc_vals.get("REMOTE_REAL") or "").strip()
             if rem:
                 remote_by_if[ifname] = rem
 
@@ -828,6 +883,12 @@ def _discover_tunnel_directions(
     for ifname, bh_vals in _discover_backhaul_env_map(backhaul_dir).items():
         if ifname in wanted and ifname not in directions:
             d_val = (bh_vals.get("DIRECTION") or "").strip().lower()
+            if d_val in ("direct", "reverse"):
+                directions[ifname] = d_val
+
+    for ifname, dc_vals in _discover_dcpi_env_map().items():
+        if ifname in wanted and ifname not in directions:
+            d_val = (dc_vals.get("DIRECTION") or "").strip().lower()
             if d_val in ("direct", "reverse"):
                 directions[ifname] = d_val
     return directions
@@ -1202,6 +1263,8 @@ def get_network_interfaces_info(config_loader_fn: Optional[Any] = None) -> Dict[
                 nt_meta = nonetun_env_map.get(ifname) or {}
                 nt_prof = (nt_meta.get("IPX_PROFILE") or "").strip().upper()
                 friendly_type = f"NONE-TUN / IPX-{nt_prof}" if nt_prof else "NONE-TUN (Raw IPX)"
+            elif lower_name.startswith("dcvip"):
+                friendly_type = "DaggerCore DCPI"
             elif "tun" in lower_name:
                 friendly_type = "L3 Tunnel"
             elif "tap" in lower_name:

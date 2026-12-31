@@ -325,7 +325,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.34.1</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.35.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -887,8 +887,8 @@
                         </div>
                     </div>
 
-                    <!-- Live Bandwidth Meter Card -->
-                    <div class="telemetry-card" id="trafficPill" title="Network Bandwidth (Click card to switch Live Speed / Total Volume)">
+                    <!-- Live Bandwidth Meter Card (Total Server + Tunnels) -->
+                    <div class="telemetry-card" id="trafficPill" title="Total Server Bandwidth (Click card to switch Live Speed / Total Volume)">
                         <div class="telemetry-card-header">
                             <div class="telemetry-icon-box icon-mint">
                                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -896,13 +896,13 @@
                                     <polyline points="17 6 23 6 23 12" />
                                 </svg>
                             </div>
-                            <span class="telemetry-label" data-i18n="overview.live_bandwidth">Live Bandwidth</span>
+                            <span class="telemetry-label" data-i18n="overview.live_server_total">Server Bandwidth</span>
                             <span class="telemetry-badge text-mint" id="ovTrafficRateBadge">Live MB/s</span>
                         </div>
                         <div class="telemetry-card-body">
                             <div class="telemetry-details" style="width:100%;">
                                 <div class="telemetry-val-row">
-                                    <span class="telemetry-main-text font-mono" id="trafficText">↓ 0.00 MB/s · ↑ 0.00 MB/s</span>
+                                    <span class="telemetry-main-text font-mono ltr-mono" id="trafficText">↓ 0.00 MB/s · ↑ 0.00 MB/s</span>
                                     <span id="ovTrafficText" style="display:none;">↓ 0.00 MB/s · ↑ 0.00 MB/s</span>
                                 </div>
                                 <div class="telemetry-net-meters">
@@ -916,6 +916,10 @@
                                         <div class="net-meter-track"><div class="net-meter-fill fill-mint" id="ovNetTxFill" style="width: 12%;"></div></div>
                                         <span class="net-meter-val font-mono text-mint" id="ovNetTxSpeed">0.00 MB/s</span>
                                     </div>
+                                </div>
+                                <div class="ov-tunnel-live-line font-mono ltr-mono" id="ovTunnelLiveSub" style="display:none;">
+                                    <span class="ov-tunnel-live-lbl" data-i18n="overview.tunnels_live_prefix">Tunnels:</span>
+                                    <span id="ovTunnelLiveVal">↓ 0.00 · ↑ 0.00 MB/s</span>
                                 </div>
                                 <span class="telemetry-subtext" id="ovTrafficSub" data-i18n="overview.traffic_sub">Real-time throughput &middot; Click to toggle</span>
                             </div>
@@ -959,6 +963,10 @@
                             </div>
                         </div>
                         <div class="metrics-header-controls" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                            <div class="metrics-range-tabs ov-scope-tabs" id="ovTrafficScopeTabs" role="tablist" aria-label="Traffic scope">
+                                <button type="button" class="btn-range-tab active" id="btnOvScopeTunnels" role="tab" aria-selected="true" data-scope="all" data-i18n="overview.scope_tunnels">Ports &amp; Tunnels</button>
+                                <button type="button" class="btn-range-tab" id="btnOvScopeServer" role="tab" aria-selected="false" data-scope="server" data-i18n="overview.scope_server">Total Server</button>
+                            </div>
                             <div class="metrics-range-tabs" id="ovTrafficRangeTabs">
                                 <button type="button" class="btn-range-tab active" id="btnOvTraffic24h" data-range="24h" data-i18n="overview.24h">24 Hours</button>
                                 <button type="button" class="btn-range-tab" id="btnOvTraffic7d" data-range="7d" data-i18n="overview.7d">7 Days</button>
@@ -987,6 +995,7 @@
                                 <span class="kpi-label" id="ovTrafficTotalLabel" data-i18n="overview.traffic_total">24h Total Traffic</span>
                                 <span class="kpi-value text-cyan font-mono" id="ovTrafficCardTotal">0 B</span>
                                 <span class="kpi-sub" id="ovTrafficCardSub" data-i18n="overview.traffic_total_sub">All active ports &amp; tunnels</span>
+                                <span class="ov-server-total-pill ltr-mono" id="ovTrafficServerTotalPill" style="display:none;"></span>
                                 <span class="ov-overhead-pill ltr-mono" id="ovTrafficOverheadPill" style="display:none;"></span>
                             </div>
                             <div class="metrics-kpi-card">
@@ -1094,8 +1103,9 @@
                                 </div>
                             </div>
 
-                            <!-- Inline Host WAN IPs -->
+                            <!-- Inline Host WAN IPs & Total Server Live Rate -->
                             <div class="server-wan-box">
+                                <span class="ov-server-live-pill font-mono ltr-mono" id="ovServerLivePill" style="display:none;" title="Total live server NIC throughput (RX / TX)"></span>
                                 <span class="wan-iface-tag" id="wanIfaceTag">eth0</span>
                                 <div class="server-ips-list" id="serverIpsList">
                                     <span class="ip-pill-loading" data-i18n="overview.detecting">Detecting...</span>
@@ -2377,7 +2387,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.34.1</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.35.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -3897,12 +3907,19 @@
                                 </div>
                                 <span data-i18n="tunnels.proto_ipip_desc">Lightest UDP tunnel without GRE signature</span>
                             </button>
-                            <button type="button" class="wiz-proto-card" data-proto="gre_fou">
+                            <button type="button" class="wiz-proto-card" data-proto="gre_fou" data-preset-carrier="fou">
                                 <div class="wiz-proto-top">
                                     <strong>GRE-FOU</strong>
                                     <span class="wiz-proto-tag">UDP · Key</span>
                                 </div>
                                 <span data-i18n="tunnels.proto_gre_desc">GRE over UDP with optional key &amp; spoof</span>
+                            </button>
+                            <button type="button" class="wiz-proto-card" data-proto="gre_fou" data-preset-carrier="direct">
+                                <div class="wiz-proto-top">
+                                    <strong>GRE Direct</strong>
+                                    <span class="wiz-proto-tag">Proto 47 · Fast</span>
+                                </div>
+                                <span data-i18n="tunnels.proto_gre_direct_desc">Raw kernel GRE (Proto 47, MTU 1400, zero UDP overhead)</span>
                             </button>
                             <button type="button" class="wiz-proto-card" data-proto="esp_direct">
                                 <div class="wiz-proto-top">
@@ -3946,6 +3963,13 @@
                                 </div>
                                 <span data-i18n="tunnels.proto_nonetun_desc">Zero-overhead Go Raw IPX (TCP/UDP/ICMP + Symmetric Spoof)</span>
                             </button>
+                            <button type="button" class="wiz-proto-card" data-proto="dagger_dcpi">
+                                <div class="wiz-proto-top">
+                                    <strong>DaggerCore DCPI</strong>
+                                    <span class="wiz-proto-tag">DX · ICMP/GRE</span>
+                                </div>
+                                <span data-i18n="tunnels.proto_dcpi_desc">DaggerConnect 5.2 L3 dcvip (AES-GCM + DCPI mask, ~15MB RAM)</span>
+                            </button>
                             <button type="button" class="wiz-proto-card" data-proto="xhttp_split">
                                 <div class="wiz-proto-top">
                                     <strong>XHTTP Split</strong>
@@ -3985,6 +4009,34 @@
                             </div>
                         </div>
                         <div class="wiz-carrier-hint" id="wizBpfCarrierHint"></div>
+                    </div>
+
+                    <div id="wizDcpiGroup" style="display:none;">
+                        <div class="form-row-2">
+                            <div class="form-group">
+                                <label for="wizDcpiMode" data-i18n="tunnels.wiz_dcpi_mode">DCPI Outer Mode</label>
+                                <select id="wizDcpiMode" class="form-control">
+                                    <option value="icmp" selected>ICMP (Recommended · Best Bypass)</option>
+                                    <option value="gre">GREv0 + Proto 253 (Isolated NFT Guard)</option>
+                                    <option value="proto58">Proto 58 (ICMPv6)</option>
+                                    <option value="ipip">IPIP (Proto 253)</option>
+                                    <option value="udp">UDP (Port-Based)</option>
+                                    <option value="tcp">TCP (Port-Based)</option>
+                                    <option value="bip">BIP (ICMP-Framed)</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="wizDcpiMask" data-i18n="tunnels.wiz_dcpi_mask">DCPI Stream Mask</label>
+                                <select id="wizDcpiMask" class="form-control">
+                                    <option value="1" selected data-i18n="tunnels.dcpi_mask_on">Enabled (SHA-256 XOR · Recommended)</option>
+                                    <option value="0" data-i18n="tunnels.dcpi_mask_off">Disabled (Plain IPX AEAD)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="wizDcpiBinaryUrl" data-i18n="tunnels.wiz_dcpi_bin_url">Linux Binary URL Override (optional)</label>
+                            <input type="text" id="wizDcpiBinaryUrl" class="form-control font-mono ltr-mono" placeholder="Auto-download Linux amd64/arm64 from GitHub release">
+                        </div>
                     </div>
 
                     <div class="form-row-2" id="wizIpv6Group" style="display:none;">
@@ -4651,6 +4703,33 @@
                             </div>
                         </div>
                         <div class="wiz-carrier-hint" id="rebBpfCarrierHint"></div>
+                    </div>
+                    <div id="rebDcpiGroup" style="display:none;">
+                        <div class="form-row-2">
+                            <div class="form-group">
+                                <label for="rebDcpiMode" data-i18n="tunnels.wiz_dcpi_mode">DCPI Outer Mode</label>
+                                <select id="rebDcpiMode" class="form-control">
+                                    <option value="icmp">ICMP (Recommended · Best Bypass)</option>
+                                    <option value="gre">GREv0 + Proto 253 (Isolated NFT Guard)</option>
+                                    <option value="ipip">IPIP (Proto 253)</option>
+                                    <option value="proto58">ICMPv6 / Proto 58 (IPv6)</option>
+                                    <option value="udp">UDP (Port-based)</option>
+                                    <option value="tcp">TCP (Port-based)</option>
+                                    <option value="bip">BIP (Port-based)</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="rebDcpiMask" data-i18n="tunnels.wiz_dcpi_mask">DCPI Stream Mask</label>
+                                <select id="rebDcpiMask" class="form-control">
+                                    <option value="1" data-i18n="tunnels.dcpi_mask_on">Enabled (SHA-256 XOR · Recommended)</option>
+                                    <option value="0" data-i18n="tunnels.dcpi_mask_off">Disabled (Plain IPX AEAD)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="rebDcpiBinaryUrl" data-i18n="tunnels.wiz_dcpi_bin_url">Linux Binary URL Override (optional)</label>
+                            <input type="text" id="rebDcpiBinaryUrl" class="form-control font-mono ltr-mono" placeholder="Auto-download Linux amd64/arm64 from GitHub release">
+                        </div>
                     </div>
                     <div id="rebXhttpSplitGroup" style="display:none;">
                         <div class="form-row-2">

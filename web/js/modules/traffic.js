@@ -69,6 +69,7 @@ export function populateTrafficEntitySelect(selectedType, selectedId) {
 
     if (typeOptgroup) {
         typeOptgroup.innerHTML = `
+            <option value="server:total">Total Server (Physical NICs)</option>
             <option value="method:haproxy">Direct IPv6 Relay (HAProxy)</option>
             <option value="method:nftables">Kernel Tunnel DNAT (NFTables)</option>
             <option value="method:nftables_dsr">DSR Classic · Iran (All-Packet)</option>
@@ -81,6 +82,7 @@ export function populateTrafficEntitySelect(selectedType, selectedId) {
             <option value="tunnel_type:ipsec_esp">IPsec ESP / XFRM (esp*)</option>
             <option value="tunnel_type:backhaul">Backhaul Tunnels (bh*)</option>
             <option value="tunnel_type:none_tun">NONE-TUN Raw IPX (nonet*)</option>
+            <option value="tunnel_type:dagger_dcpi">DaggerCore DCPI (dcvip*)</option>
             <option value="tunnel_type:xhttp_split">XHTTP Split-Upload (xhttp*)</option>
         `;
     }
@@ -398,6 +400,9 @@ export async function loadTrafficModalData() {
         if (entityType === "all") {
             titleEl.textContent = "Global Traffic & Bandwidth Analytics";
             if (subEl) subEl.textContent = "Aggregated usage across all forwarded ports and kernel tunnels";
+        } else if (entityType === "server") {
+            titleEl.textContent = "Total Server (Physical NICs) Analytics";
+            if (subEl) subEl.textContent = "Raw host bandwidth measured on physical NICs (excludes virtual tunnel double-counting)";
         } else if (entityType === "port") {
             const matchedRule = currentRules && currentRules.find(r => String(r.port) === String(entityId) || String(r.id) === `rule-${entityId}`);
             const exclList = matchedRule && Array.isArray(matchedRule.excluded_ports) ? matchedRule.excluded_ports : [];
@@ -517,7 +522,7 @@ export async function loadTrafficModalData() {
 
 export async function triggerTrafficResetFromModal(fetchStatusCallback) {
     const [entityType, entityId] = currentTrafficEntity.split(":");
-    const targetLabel = entityType === "all" ? "ALL ports and tunnels" : (entityType === "port" ? `Port :${entityId}` : `Tunnel ${entityId}`);
+    const targetLabel = entityType === "all" ? "ALL ports and tunnels" : (entityType === "server" ? "Total Server (Physical NICs)" : (entityType === "port" ? `Port :${entityId}` : `Tunnel ${entityId}`));
 
     const confirmed = await askConfirm(
         `Reset Billing Cycle?`,
@@ -554,7 +559,7 @@ export async function triggerTrafficResetFromModal(fetchStatusCallback) {
 
 export async function triggerWipeHistoryFromModal(fetchStatusCallback) {
     const [entityType, entityId] = currentTrafficEntity.split(":");
-    const targetLabel = entityType === "all" ? "ALL ports and tunnels" : (entityType === "port" ? `Port :${entityId}` : `Tunnel ${entityId}`);
+    const targetLabel = entityType === "all" ? "ALL ports and tunnels" : (entityType === "server" ? "Total Server (Physical NICs)" : (entityType === "port" ? `Port :${entityId}` : `Tunnel ${entityId}`));
 
     const confirmed = await askConfirm(
         `Wipe All Traffic History?`,
@@ -693,6 +698,16 @@ export function initTrafficAnalytics() {
         btnOv30d._xfwdBound = true;
         btnOv30d.addEventListener("click", () => loadOverviewTrafficChart("30d"));
     }
+    const btnOvScopeTunnels = document.getElementById("btnOvScopeTunnels");
+    if (btnOvScopeTunnels && !btnOvScopeTunnels._xfwdBound) {
+        btnOvScopeTunnels._xfwdBound = true;
+        btnOvScopeTunnels.addEventListener("click", () => loadOverviewTrafficChart(currentOverviewPeriod, "all"));
+    }
+    const btnOvScopeServer = document.getElementById("btnOvScopeServer");
+    if (btnOvScopeServer && !btnOvScopeServer._xfwdBound) {
+        btnOvScopeServer._xfwdBound = true;
+        btnOvScopeServer.addEventListener("click", () => loadOverviewTrafficChart(currentOverviewPeriod, "server"));
+    }
     const btnToggleDaily = document.getElementById("btnToggleOvDailyTable");
     if (btnToggleDaily && !btnToggleDaily._xfwdBound) {
         btnToggleDaily._xfwdBound = true;
@@ -720,8 +735,25 @@ export function initTrafficAnalytics() {
 
 // ── Overview Page Daily Traffic Chart & KPIs ──
 const OV_TRAFFIC_PERIOD_KEY = "xfwd_ov_traffic_period";
+const OV_TRAFFIC_SCOPE_KEY = "xfwd_ov_traffic_scope";
 const OV_DAILY_TABLE_OPEN_KEY = "xfwd_ov_daily_table_open";
 const VALID_OVERVIEW_PERIODS = ["24h", "7d", "30d"];
+const VALID_OVERVIEW_SCOPES = ["all", "server"];
+
+function _loadSavedOverviewScope() {
+    try {
+        const saved = localStorage.getItem(OV_TRAFFIC_SCOPE_KEY);
+        return VALID_OVERVIEW_SCOPES.includes(saved) ? saved : "all";
+    } catch (_) {
+        return "all";
+    }
+}
+
+function _saveOverviewScope(scope) {
+    try {
+        localStorage.setItem(OV_TRAFFIC_SCOPE_KEY, scope);
+    } catch (_) { }
+}
 
 function _loadSavedOverviewPeriod() {
     try {
@@ -753,6 +785,7 @@ function _saveDailyTableOpen(isOpen) {
 }
 
 let currentOverviewPeriod = _loadSavedOverviewPeriod();
+let currentOverviewScope = _loadSavedOverviewScope();
 let ovDailyTableOpen = _loadSavedDailyTableOpen();
 let overviewTrafficSeq = 0;
 let overviewTrafficController = null;
@@ -834,13 +867,20 @@ function updateOverviewTrafficChrome(period, summary = null, rows = null) {
         "30d": t("overview.traffic_total_30d", {}, "30d Total Traffic"),
     };
     const isDaily = period === "7d" || period === "30d";
+    const isServerScope = currentOverviewScope === "server";
     const rangeText = rangeTextMap[period] || rangeTextMap["24h"];
 
     if (rangeBadge) rangeBadge.textContent = rangeText;
     if (cardSubtitle) {
-        cardSubtitle.textContent = isDaily
-            ? t("overview.daily_traffic_sub_daily", {}, "Daily traffic accounting across all forwarded ports and kernel tunnels · SQLite WAL")
-            : t("overview.daily_traffic_sub", {}, "Hourly traffic accounting across all forwarded ports and kernel tunnels · SQLite WAL");
+        if (isServerScope) {
+            cardSubtitle.textContent = isDaily
+                ? t("overview.server_traffic_sub_daily", {}, "Daily physical NIC traffic across the entire server · SQLite WAL")
+                : t("overview.server_traffic_sub", {}, "Hourly physical NIC traffic across the entire server · SQLite WAL");
+        } else {
+            cardSubtitle.textContent = isDaily
+                ? t("overview.daily_traffic_sub_daily", {}, "Daily traffic accounting across all forwarded ports and kernel tunnels · SQLite WAL")
+                : t("overview.daily_traffic_sub", {}, "Hourly traffic accounting across all forwarded ports and kernel tunnels · SQLite WAL");
+        }
     }
     if (chartTitleRange) chartTitleRange.textContent = rangeText;
     if (chartTitlePrefix) {
@@ -856,17 +896,36 @@ function updateOverviewTrafficChrome(period, summary = null, rows = null) {
     }
 
     const totalBytes = summary ? (summary.total_bytes || 0) : 0;
+    const scopeSubDefault = isServerScope
+        ? t("overview.server_total_sub", {}, "All physical server NICs")
+        : t("overview.traffic_total_sub", {}, "All active ports & tunnels");
     if (totalSub) {
         if (isDaily) {
             if (summary) {
                 const days = (Array.isArray(rows) && rows.length > 0) ? rows.length : (period === "30d" ? 30 : 7);
                 const avgBytes = Math.round(totalBytes / Math.max(1, days));
-                totalSub.textContent = t("overview.daily_avg_sub", { avg: formatBytes(avgBytes) }, `Avg ${formatBytes(avgBytes)}/day · All active ports & tunnels`);
+                totalSub.textContent = isServerScope
+                    ? t("overview.daily_avg_server_sub", { avg: formatBytes(avgBytes) }, `Avg ${formatBytes(avgBytes)}/day · All physical server NICs`)
+                    : t("overview.daily_avg_sub", { avg: formatBytes(avgBytes) }, `Avg ${formatBytes(avgBytes)}/day · All active ports & tunnels`);
             } else {
-                totalSub.textContent = t("overview.traffic_total_sub", {}, "All active ports & tunnels");
+                totalSub.textContent = scopeSubDefault;
             }
         } else {
-            totalSub.textContent = t("overview.traffic_total_sub", {}, "All active ports & tunnels");
+            totalSub.textContent = scopeSubDefault;
+        }
+    }
+
+    const srvPill = document.getElementById("ovTrafficServerTotalPill");
+    if (srvPill) {
+        const sTot = (!isServerScope && summary && summary.server_summary)
+            ? (Number(summary.server_summary.total_bytes) || 0)
+            : 0;
+        if (sTot > 0) {
+            srvPill.style.display = "inline-flex";
+            srvPill.textContent = t("overview.server_total_badge", { total: formatBytes(sTot) }, `Server: ${formatBytes(sTot)}`);
+            srvPill.title = t("overview.server_total_sub", {}, "All physical server NICs");
+        } else {
+            srvPill.style.display = "none";
         }
     }
 
@@ -911,13 +970,18 @@ function updateOverviewTrafficChrome(period, summary = null, rows = null) {
     syncOverviewDailyTableChrome(period);
 }
 
-export async function loadOverviewTrafficChart(period = currentOverviewPeriod) {
+export async function loadOverviewTrafficChart(period = currentOverviewPeriod, scope = currentOverviewScope) {
     if (typeof period !== "string" || (period !== "24h" && period !== "7d" && period !== "30d")) {
         period = VALID_OVERVIEW_PERIODS.includes(currentOverviewPeriod) ? currentOverviewPeriod : "24h";
     }
-    const isPeriodSwitch = period !== currentOverviewPeriod;
+    if (typeof scope !== "string" || !VALID_OVERVIEW_SCOPES.includes(scope)) {
+        scope = VALID_OVERVIEW_SCOPES.includes(currentOverviewScope) ? currentOverviewScope : "all";
+    }
+    const isSwitch = (period !== currentOverviewPeriod) || (scope !== currentOverviewScope);
     currentOverviewPeriod = period;
+    currentOverviewScope = scope;
     _saveOverviewPeriod(period);
+    _saveOverviewScope(scope);
 
     const reqSeq = ++overviewTrafficSeq;
     if (overviewTrafficController) {
@@ -934,8 +998,20 @@ export async function loadOverviewTrafficChart(period = currentOverviewPeriod) {
     const kpiPeak = document.getElementById("ovTrafficCardPeak");
     const kpiPeakTime = document.getElementById("ovTrafficCardPeakTime");
     const ovhPill = document.getElementById("ovTrafficOverheadPill");
+    const srvPill = document.getElementById("ovTrafficServerTotalPill");
+    const methodSection = document.getElementById("ovTrafficMethodSection");
 
-    // Range tabs active state
+    // Scope & Range tabs active state
+    const btnScopeTunnels = document.getElementById("btnOvScopeTunnels");
+    const btnScopeServer = document.getElementById("btnOvScopeServer");
+    if (btnScopeTunnels) {
+        btnScopeTunnels.classList.toggle("active", scope === "all");
+        btnScopeTunnels.setAttribute("aria-selected", scope === "all" ? "true" : "false");
+    }
+    if (btnScopeServer) {
+        btnScopeServer.classList.toggle("active", scope === "server");
+        btnScopeServer.setAttribute("aria-selected", scope === "server" ? "true" : "false");
+    }
     const btn24h = document.getElementById("btnOvTraffic24h");
     const btn7d = document.getElementById("btnOvTraffic7d");
     const btn30d = document.getElementById("btnOvTraffic30d");
@@ -944,7 +1020,7 @@ export async function loadOverviewTrafficChart(period = currentOverviewPeriod) {
     if (btn30d) btn30d.classList.toggle("active", period === "30d");
     if (scrollWrap) scrollWrap.classList.toggle("is-30d", period === "30d");
 
-    if (isPeriodSwitch) {
+    if (isSwitch) {
         lastOverviewSummary = null;
         lastOverviewRows = null;
         if (kpiTotal) kpiTotal.textContent = "0 B";
@@ -953,13 +1029,15 @@ export async function loadOverviewTrafficChart(period = currentOverviewPeriod) {
         if (kpiPeak) kpiPeak.textContent = "0 B";
         if (kpiPeakTime) kpiPeakTime.textContent = "-";
         if (ovhPill) ovhPill.style.display = "none";
+        if (srvPill) srvPill.style.display = "none";
+        if (methodSection && scope === "server") methodSection.style.display = "none";
         renderOverviewDailyTable([], period);
     }
 
-    updateOverviewTrafficChrome(period, isPeriodSwitch ? null : lastOverviewSummary, null);
+    updateOverviewTrafficChrome(period, isSwitch ? null : lastOverviewSummary, null);
 
     const trafficCard = document.getElementById("cardDailyTrafficAnalytics");
-    if (trafficCard && barsContainer && (!barsContainer.querySelector(".traffic-bar-col") || isPeriodSwitch)) {
+    if (trafficCard && barsContainer && (!barsContainer.querySelector(".traffic-bar-col") || isSwitch)) {
         trafficCard.classList.add("is-traffic-loading");
         trafficCard.classList.remove("is-traffic-ready");
     }
@@ -968,9 +1046,11 @@ export async function loadOverviewTrafficChart(period = currentOverviewPeriod) {
         const isDaily = period === "7d" || period === "30d";
         const alignParam = isDaily ? "&align_calendar=1" : "";
         const fillGapsParam = isDaily ? "&fill_gaps=1" : "";
+        const eType = scope === "server" ? "server" : "all";
+        const eId = scope === "server" ? "total" : "all";
         const [sumRes, tsRes] = await Promise.all([
-            fetch(`${API_BASE}/traffic/summary?entity_type=all&entity_id=all&period=${encodeURIComponent(period)}${alignParam}`, fetchOpts),
-            fetch(`${API_BASE}/traffic/timeseries?entity_type=all&entity_id=all&period=${encodeURIComponent(period)}${fillGapsParam}`, fetchOpts)
+            fetch(`${API_BASE}/traffic/summary?entity_type=${eType}&entity_id=${eId}&period=${encodeURIComponent(period)}${alignParam}`, fetchOpts),
+            fetch(`${API_BASE}/traffic/timeseries?entity_type=${eType}&entity_id=${eId}&period=${encodeURIComponent(period)}${fillGapsParam}`, fetchOpts)
         ]);
 
         if (reqSeq !== overviewTrafficSeq) return;
@@ -1020,6 +1100,7 @@ export async function loadOverviewTrafficChart(period = currentOverviewPeriod) {
         if (kpiRx) kpiRx.textContent = "↑ 0 B";
         if (kpiTx) kpiTx.textContent = "↓ 0 B";
         if (ovhPill) ovhPill.style.display = "none";
+        if (methodSection && scope === "server") methodSection.style.display = "none";
         updateOverviewTrafficChrome(period, null, []);
         renderOverviewDailyTable([], period);
         if (barsContainer) {

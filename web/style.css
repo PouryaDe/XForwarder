@@ -9156,6 +9156,52 @@ input:-webkit-autofill:active {
     width: fit-content;
 }
 
+.ov-server-total-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.66rem;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 5px;
+    margin-top: 4px;
+    width: fit-content;
+    background: color-mix(in srgb, var(--accent-cyan) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-cyan) 32%, transparent);
+    color: var(--accent-cyan);
+    white-space: nowrap;
+}
+
+.ov-tunnel-live-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.69rem;
+    color: var(--ink-2);
+    margin-top: 2px;
+    white-space: nowrap;
+}
+
+.ov-tunnel-live-lbl {
+    color: var(--ink-3);
+    font-family: var(--font-sans);
+    font-weight: 600;
+}
+
+.ov-server-live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    background: color-mix(in srgb, var(--accent-mint) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-mint) 32%, transparent);
+    color: var(--accent-mint);
+    white-space: nowrap;
+}
+
 /* Visual Chart Section */
 .traffic-chart-section {
     background: var(--raise-2);

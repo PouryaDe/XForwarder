@@ -72,6 +72,7 @@ const PROTO_ICONS = {
     bpf_tun: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/></svg>`,
     backhaul: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg>`,
     none_tun: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 17h16"/><circle cx="8" cy="7" r="2"/><circle cx="16" cy="17" r="2"/><path d="M8 9v6a2 2 0 0 0 2 2h4"/></svg>`,
+    dagger_dcpi: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L4 6v6c0 5.5 3.4 10 8 10s8-4.5 8-10V6l-8-4z"/><path d="M9 12l2 2 4-4"/></svg>`,
     xhttp_split: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/><path d="M4 21h16"/></svg>`,
 };
 
@@ -187,6 +188,32 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
             { key: "direction", label: t("tunnels.wiz_direction", {}, "Connection Direction"), value: dirMode === "reverse" ? "Reverse (Kharej → Iran)" : "Direct (Iran → Kharej)", mono: false },
             { key: "port", label: t("tunnels.wiz_port", {}, "Transport Port"), value: enc === "tcp" && port ? `TCP ${port}` : "Raw IPX", mono: true },
         );
+    } else if (proto === "dagger_dcpi") {
+        const ipxMode = String(tun?.ipx_mode || ir?.ipx_mode || kh?.ipx_mode || "icmp").toLowerCase();
+        const dcpiOn = Boolean(tun?.dcpi_mode ?? ir?.dcpi_mode ?? kh?.dcpi_mode ?? true);
+        const dirMode = String(tun?.direction || ir?.direction || kh?.direction || "direct").toLowerCase();
+        const usesPort = ipxMode === "udp" || ipxMode === "tcp" || ipxMode === "bip";
+        const irV6 = tun?.iran_public_ipv6 || ir?.local_v6 || kh?.remote_v6 || "";
+        const khV6 = tun?.kharej_public_ipv6 || kh?.local_v6 || ir?.remote_v6 || "";
+
+        chips.push({ text: usesPort && port ? `DX · ${ipxMode.toUpperCase()} :${port}` : `DX · ${ipxMode.toUpperCase()}`, tone: "accent" });
+        chips.push({ text: dcpiOn ? "DCPI Mask" : "Plain IPX", tone: "neutral" });
+        chips.push({ text: dirMode === "reverse" ? "⇄ Reverse" : "→ Direct", tone: dirMode === "reverse" ? "accent" : "neutral" });
+        if (ipxMode !== "proto58" && hasSpoof) chips.push({ text: isHalfSpoof ? `Half-Spoof ${khSpoof}` : "Spoof", tone: "accent" });
+
+        specs.push(
+            { key: "ipx_mode", label: t("tunnels.wiz_dcpi_mode", {}, "DCPI Outer Mode"), value: ipxMode.toUpperCase(), mono: true },
+            { key: "dcpi_mode", label: t("tunnels.wiz_dcpi_mask", {}, "DCPI Stream Mask"), value: dcpiOn ? t("tunnels.dcpi_mask_on", {}, "Enabled (SHA-256 XOR)") : t("tunnels.dcpi_mask_off", {}, "Disabled (Plain IPX AEAD)"), mono: false },
+            { key: "direction", label: t("tunnels.wiz_direction", {}, "Connection Direction"), value: dirMode === "reverse" ? "Reverse (Kharej → Iran)" : "Direct (Iran → Kharej)", mono: false },
+        );
+        if (usesPort) {
+            specs.push({ key: "port", label: t("tunnels.wiz_port", {}, "Transport Port"), value: port ? `${ipxMode.toUpperCase()} ${port}` : "--", mono: true });
+        } else if (ipxMode === "proto58") {
+            specs.push(
+                { key: "iran_public_ipv6", label: t("tunnels.spec_iran_ipv6", {}, "Iran Public IPv6"), value: irV6 || "--", mono: true },
+                { key: "kharej_public_ipv6", label: t("tunnels.spec_kharej_ipv6", {}, "Kharej Public IPv6"), value: khV6 || "--", mono: true },
+            );
+        }
     } else if (proto === "none_tun") {
         const ipxProf = String(tun?.ipx_profile || ir?.ipx_profile || kh?.ipx_profile || "tcp").toUpperCase();
         const dirMode = String(tun?.direction || ir?.direction || kh?.direction || "direct").toLowerCase();
@@ -372,7 +399,8 @@ export function buildTunnelSpecModel(tun, nodeLookup = null) {
     }
 
     const activeCarrier = String(tun?.carrier || ir?.carrier || kh?.carrier || "fou").toLowerCase();
-    const showSpoofRows = proto === "tcp_tun" || proto === "udp_rotate" || proto === "bpf_tun" || proto === "backhaul" || proto === "none_tun" || ((proto === "gre_fou" || proto === "ipip_fou") && activeCarrier !== "4in6");
+    const activeDcpiMode = String(tun?.ipx_mode || ir?.ipx_mode || kh?.ipx_mode || "icmp").toLowerCase();
+    const showSpoofRows = proto === "tcp_tun" || proto === "udp_rotate" || proto === "bpf_tun" || proto === "backhaul" || proto === "none_tun" || (proto === "dagger_dcpi" && activeDcpiMode !== "proto58") || ((proto === "gre_fou" || proto === "ipip_fou") && activeCarrier !== "4in6");
     if (showSpoofRows) {
         let spoofLabel = t("tunnels.spec_spoof_none", {}, "None (Real Server IP)");
         if (isHalfSpoof) {

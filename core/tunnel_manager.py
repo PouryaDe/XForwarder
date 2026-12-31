@@ -352,6 +352,19 @@ def _is_valid_ipv4(val: str) -> bool:
         return False
 
 
+def _is_valid_https_binary_url(val: str) -> bool:
+    """Validate an HTTPS Linux binary download URL (rejects non-HTTPS, missing host, and .exe paths)."""
+    s = str(val or "").strip()
+    if not s or any(ch.isspace() for ch in s):
+        return False
+    parsed = urllib.parse.urlparse(s)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return False
+    if parsed.path.lower().endswith(".exe"):
+        return False
+    return True
+
+
 def _is_valid_ipv6(val: str) -> bool:
     """Validate a public unicast IPv6 address (rejects unspecified, loopback, link-local, multicast, and IPv4-mapped)."""
     s = str(val or "").strip()
@@ -380,6 +393,7 @@ _TUNNEL_PROTOCOL_FILES: Dict[str, Tuple[str, ...]] = {
     "bpf_tun": ("bpftun.sh", "bpftun_common.h", "bpftun_kern.c", "bpftun_ctl.c"),
     "backhaul": ("backhaul.sh",),
     "none_tun": ("nonetun.sh",),
+    "dagger_dcpi": ("dagger-dcpi.sh",),
     "xhttp_split": ("xhttp-split.sh",),
 }
 _RAW_TUNNELS_BASE_URL = "https://raw.githubusercontent.com/PouryaDe/XForwarder/main/tunnels"
@@ -646,7 +660,7 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
 
     exclude_rec_id = str(raw.get("_exclude_record_id") or raw.get("id") or raw.get("record_id") or "").strip()
 
-    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "backhaul") and clean.get("carrier") != "4in6":
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "backhaul", "dagger_dcpi") and clean.get("carrier") != "4in6":
         ls = str(raw.get("local_spoof", "") or "").strip()
         rs = str(raw.get("remote_spoof", "") or "").strip()
         half_spoof = bool(raw.get("half_spoof", False))
@@ -805,6 +819,51 @@ def validate_create_tunnel_payload(raw: Any) -> Tuple[bool, str, Dict[str, Any]]
         )
         if not ok_nt:
             return False, err_nt or "Invalid NONE-TUN parameters", {}
+
+    if proto == "dagger_dcpi":
+        ipx_mode = str(raw.get("ipx_mode", "icmp") or "icmp").strip().lower()
+        if ipx_mode not in ("icmp", "gre", "proto58", "ipip", "udp", "tcp", "bip"):
+            return False, "DaggerCore DCPI ipx_mode must be icmp, gre, proto58, ipip, udp, tcp, or bip", {}
+        dir_val = str(raw.get("direction", "direct") or "direct").strip().lower()
+        if dir_val not in ("direct", "reverse"):
+            return False, "DaggerCore DCPI direction must be 'direct' or 'reverse'", {}
+        dcpi_on = True if raw.get("dcpi_mode") is None else bool(raw.get("dcpi_mode"))
+        psk = str(raw.get("psk", "") or "").strip() or f"xfwd-{secrets.token_hex(12)}"
+        if not (8 <= len(psk) <= 128) or any(ch in psk for ch in ('"', "\\", "\n", "\r", "'")):
+            return False, "DaggerCore DCPI PSK must be 8-128 characters without quotes or backslashes", {}
+        if ipx_mode in ("udp", "tcp", "bip"):
+            raw_p = raw.get("port", 8443)
+            if isinstance(raw_p, bool):
+                return False, "DaggerCore DCPI port must be an integer between 1 and 65535", {}
+            try:
+                p_int = int(8443 if raw_p in (None, "", 0, "0") else raw_p)
+            except (TypeError, ValueError):
+                return False, "DaggerCore DCPI port must be an integer between 1 and 65535", {}
+            if not (1 <= p_int <= 65535):
+                return False, "DaggerCore DCPI port must be between 1 and 65535", {}
+            clean["port"] = p_int
+        else:
+            clean["port"] = 0
+        if ipx_mode == "proto58":
+            ir_v6 = str(raw.get("iran_public_ipv6", "") or "").strip()
+            kh_v6 = str(raw.get("kharej_public_ipv6", "") or "").strip()
+            if not _is_valid_ipv6(ir_v6) or not _is_valid_ipv6(kh_v6):
+                return False, "Valid public IPv6 addresses are required for both Iran and Kharej in proto58 mode", {}
+            if ipaddress.IPv6Address(ir_v6) == ipaddress.IPv6Address(kh_v6):
+                return False, "Iran and Kharej public IPv6 addresses cannot be identical", {}
+            clean["iran_public_ipv6"] = ir_v6
+            clean["kharej_public_ipv6"] = kh_v6
+            clean["local_spoof"], clean["remote_spoof"] = "", ""
+        clean["ipx_mode"] = ipx_mode
+        clean["dcpi_mode"] = dcpi_on
+        clean["direction"] = dir_val
+        clean["psk"] = psk
+        clean["mtu"] = max(256, min(1400, int(clean.get("mtu") or 1280)))
+        bin_url = str(raw.get("binary_url", "") or "").strip()
+        if bin_url:
+            if not _is_valid_https_binary_url(bin_url):
+                return False, "DaggerCore binary_url must be a valid HTTPS Linux URL (not .exe)", {}
+            clean["binary_url"] = bin_url
 
     if proto == "xhttp_split":
         sec_mode = str(raw.get("security_mode", "tls") or "tls").strip().lower()
@@ -973,6 +1032,27 @@ def build_install_command(script_path: str, role: str, cfg: Dict[str, Any]) -> s
             args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
     elif proto == "none_tun":
         args.extend(build_nonetun_install_args(role, cfg))
+    elif proto == "dagger_dcpi":
+        ipx_mode = str(cfg.get("ipx_mode", "icmp") or "icmp").strip().lower()
+        if ipx_mode == "proto58" and cfg.get("iran_public_ipv6") and cfg.get("kharej_public_ipv6"):
+            lv6 = cfg["iran_public_ipv6"] if role == "iran" else cfg["kharej_public_ipv6"]
+            rv6 = cfg["kharej_public_ipv6"] if role == "iran" else cfg["iran_public_ipv6"]
+            for idx_flag, flag_val in (("--local-ip", lv6), ("--remote-ip", rv6)):
+                if idx_flag in args:
+                    args[args.index(idx_flag) + 1] = flag_val
+        args.extend([
+            "--ipx-mode", ipx_mode,
+            "--dcpi", "1" if cfg.get("dcpi_mode", True) else "0",
+            "--direction", str(cfg.get("direction", "direct") or "direct"),
+            "--psk", cfg["psk"],
+        ])
+        if ipx_mode in ("udp", "tcp", "bip"):
+            args.extend(["--port", str(cfg.get("port", 8443))])
+        if cfg.get("binary_url"):
+            args.extend(["--binary-url", str(cfg["binary_url"])])
+        ls, rs = cfg.get("local_spoof", ""), cfg.get("remote_spoof", "")
+        if ipx_mode != "proto58" and ls and rs and (ls != cfg["iran_public_ip"] or rs != cfg["kharej_public_ip"]):
+            args.extend(["--local-spoof", ls if role == "iran" else rs, "--remote-spoof", rs if role == "iran" else ls])
     elif proto == "udp_rotate":
         args.extend([
             "--port", str(cfg["port"]),
@@ -1275,6 +1355,7 @@ def check_xhttp_local_port_conflicts(
 _GO_TUNNEL_BINARIES = {
     "backhaul": ("backhaul", ".backhaul.sha256"),
     "none_tun": ("nonetunnel", ".nonetunnel.sha256"),
+    "dagger_dcpi": ("daggercore", ".daggercore.sha256"),
     "xhttp_split": ("xhttp-split", ".xhttp-split.sha256"),
 }
 
@@ -1492,7 +1573,7 @@ def deploy_tunnel_pair_sync(
         if not ok_certs:
             return False, f"Failed to provision mTLS backhaul certificates: {err_certs}", {}
 
-    install_timeout = 240.0 if proto in ("backhaul", "none_tun", "xhttp_split") else 120.0
+    install_timeout = 240.0 if proto in ("backhaul", "none_tun", "xhttp_split", "dagger_dcpi") else 120.0
     _log("deploy_kharej", f"Installing {meta['name']} (Kharej/Exit) on {kharej_id}...")
     kh_res = run_node_command(
         kharej_id, build_install_command(kh_script, "kharej", deploy_cfg), timeout=install_timeout,
@@ -1553,7 +1634,7 @@ def deploy_tunnel_pair_sync(
         "port": deploy_cfg.get("port", meta["default_port"]),
         "created_at": int(time.time()),
     }
-    if proto in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul", "none_tun", "xhttp_split"):
+    if proto in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul", "none_tun", "dagger_dcpi", "xhttp_split"):
         record["direction"] = deploy_cfg.get("direction", "direct")
     if proto == "esp_direct":
         record["encap"] = deploy_cfg["encap"]
@@ -1567,7 +1648,7 @@ def deploy_tunnel_pair_sync(
             record["iran_public_ipv6"] = deploy_cfg["iran_public_ipv6"]
         if deploy_cfg.get("kharej_public_ipv6"):
             record["kharej_public_ipv6"] = deploy_cfg["kharej_public_ipv6"]
-    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul", "none_tun"):
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul", "none_tun", "dagger_dcpi"):
         if deploy_cfg.get("local_spoof"):
             record["local_spoof"] = deploy_cfg["local_spoof"]
         if deploy_cfg.get("remote_spoof"):
@@ -1593,6 +1674,13 @@ def deploy_tunnel_pair_sync(
         record["ipx_profile"] = str(deploy_cfg.get("ipx_profile", "udp") or "udp")
     elif proto == "none_tun":
         attach_nonetun_record_fields(record, deploy_cfg)
+    elif proto == "dagger_dcpi":
+        record["ipx_mode"] = str(deploy_cfg.get("ipx_mode", "icmp") or "icmp")
+        record["dcpi_mode"] = bool(deploy_cfg.get("dcpi_mode", True))
+        if deploy_cfg.get("iran_public_ipv6"):
+            record["iran_public_ipv6"] = deploy_cfg["iran_public_ipv6"]
+        if deploy_cfg.get("kharej_public_ipv6"):
+            record["kharej_public_ipv6"] = deploy_cfg["kharej_public_ipv6"]
     elif proto == "xhttp_split":
         for xk in (
             "security_mode", "public_port", "download_port", "upload_domain", "download_domain", "download_tls_name",
@@ -1621,6 +1709,7 @@ def deploy_tunnel_pair_sync(
                     "remote_tun": f"{deploy_cfg['subnet_prefix']}.2", "mtu": deploy_cfg["mtu"],
                     "port": deploy_cfg.get("port", meta["default_port"]),
                     "carrier": deploy_cfg.get("carrier", ""),
+                    "ipx_mode": deploy_cfg.get("ipx_mode", ""),
                     "encap": deploy_cfg.get("encap", ""),
                     "if_wan": deploy_cfg.get("wan_iface", ""),
                     "public_port": deploy_cfg.get("public_port", 443),
@@ -1632,6 +1721,7 @@ def deploy_tunnel_pair_sync(
                     "remote_tun": f"{deploy_cfg['subnet_prefix']}.1", "mtu": deploy_cfg["mtu"],
                     "port": deploy_cfg.get("port", meta["default_port"]),
                     "carrier": deploy_cfg.get("carrier", ""),
+                    "ipx_mode": deploy_cfg.get("ipx_mode", ""),
                     "encap": deploy_cfg.get("encap", ""),
                     "if_wan": deploy_cfg.get("wan_iface", ""),
                     "public_port": deploy_cfg.get("public_port", 443),
@@ -2007,6 +2097,21 @@ def _read_endpoint_rebuild_metadata(
         "'port':c.get('PORT',''),'health_port':c.get('HEALTH_PORT','53'),'encrypt':c.get('ENCRYPT','0'),"
         "'psk':c.get('PSK',''),'ipx_profile':c.get('IPX_PROFILE','tcp'),'direction':c.get('DIRECTION','direct'),"
         "'local_spoof':c.get('LOCAL_SPOOF',''),'remote_spoof':c.get('REMOTE_SPOOF','')}\n"
+        "elif proto=='dagger_dcpi':\n"
+        " c=kv(f'/etc/dagger-dcpi/dcpi-{tid}.env')\n"
+        " psk_val=''\n"
+        " yf=f'/etc/dagger-dcpi/dcpi-{tid}.yaml'\n"
+        " if os.path.isfile(yf):\n"
+        "  yt=open(yf,'r',encoding='utf-8',errors='replace').read()\n"
+        "  mp=re.search(r'^psk:\\s*\"([^\"]*)\"\\s*$',yt,re.M)\n"
+        "  if mp: psk_val=mp.group(1)\n"
+        " lr=c.get('LOCAL_REAL',''); rr=c.get('REMOTE_REAL',''); im=(c.get('IPX_MODE') or 'icmp').lower()\n"
+        " d={'local_real':'' if im=='proto58' else lr,'remote_real':'' if im=='proto58' else rr,"
+        "'local_v6':lr if im=='proto58' else '','remote_v6':rr if im=='proto58' else '',"
+        "'wan_iface':c.get('IF_WAN',''),'local_tun':c.get('LOCAL_TUN',''),'remote_tun':c.get('REMOTE_TUN',''),"
+        "'mtu':c.get('MTU','1280'),'port':c.get('PORT','0'),'ipx_mode':im,'dcpi_mode':c.get('DCPI_MODE','1'),"
+        "'direction':c.get('DIRECTION','direct'),'psk':psk_val,"
+        "'local_spoof':c.get('LOCAL_SPOOF',''),'remote_spoof':c.get('REMOTE_SPOOF','')}\n"
         "elif proto=='xhttp_split':\n"
         " c=kv(f'/etc/xhttp-split/xhttp-{tid}.env')\n"
         " d={'local_real':c.get('LOCAL_REAL',''),'remote_real':c.get('REMOTE_REAL',''),'wan_iface':c.get('IF_WAN',''),"
@@ -2186,7 +2291,7 @@ def _collect_rebuild_cfg(
             raw_cfg["kharej_public_ipv6"] = str(_pick(kh_meta.get("local_v6"), kh_ep.get("local_v6"), ir_meta.get("remote_v6"), ir_ep.get("remote_v6"), (mrec or {}).get("kharej_public_ipv6"), "") or "")
     if proto == "gre_fou":
         raw_cfg["gre_key"] = _pick(ir_meta.get("gre_key"), kh_meta.get("gre_key"), ir_ep.get("gre_key"), (mrec or {}).get("gre_key"), iran_tid)
-    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul", "none_tun"):
+    if proto in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul", "none_tun", "dagger_dcpi"):
         # Honor explicit override keys (including "" to clear spoofing back to real IPs)
         if "half_spoof" in overrides:
             raw_cfg["half_spoof"] = bool(overrides["half_spoof"])
@@ -2198,7 +2303,7 @@ def _collect_rebuild_cfg(
             raw_cfg["remote_spoof"] = str(overrides["remote_spoof"] or "").strip()
         else:
             raw_cfg["remote_spoof"] = str(_pick(ir_meta.get("remote_spoof"), ir_ep.get("remote_spoof"), (mrec or {}).get("remote_spoof"), "") or "")
-    if proto in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul", "none_tun"):
+    if proto in ("esp_direct", "tcp_tun", "udp_rotate", "backhaul", "none_tun", "dagger_dcpi"):
         raw_cfg["direction"] = str(overrides.get("direction") or (mrec or {}).get("direction") or ir_meta.get("direction") or kh_meta.get("direction") or ir_ep.get("direction") or "direct").lower()
     if proto == "esp_direct":
         old_encap = str(_pick(ir_meta.get("encap"), ir_ep.get("encap"), (mrec or {}).get("encap"), "no") or "no").lower()
@@ -2253,6 +2358,24 @@ def _collect_rebuild_cfg(
         populate_bpftun_rebuild_cfg(raw_cfg, overrides, ir_meta, kh_meta, ir_ep, mrec, _pick)
     elif proto == "none_tun":
         populate_nonetun_rebuild_cfg(raw_cfg, overrides, ir_meta, kh_meta, ir_ep, mrec, _pick)
+    elif proto == "dagger_dcpi":
+        raw_cfg["ipx_mode"] = str(overrides.get("ipx_mode") or (mrec or {}).get("ipx_mode") or ir_meta.get("ipx_mode") or kh_meta.get("ipx_mode") or ir_ep.get("ipx_mode") or "icmp").lower()
+        if "dcpi_mode" in overrides:
+            raw_cfg["dcpi_mode"] = bool(overrides["dcpi_mode"])
+        else:
+            raw_d = _pick((mrec or {}).get("dcpi_mode"), ir_meta.get("dcpi_mode"), ir_ep.get("dcpi_mode"), True)
+            raw_cfg["dcpi_mode"] = raw_d if isinstance(raw_d, bool) else str(raw_d).lower() in ("1", "true", "yes")
+        if "iran_public_ipv6" in overrides:
+            raw_cfg["iran_public_ipv6"] = str(overrides["iran_public_ipv6"] or "").strip()
+        else:
+            raw_cfg["iran_public_ipv6"] = str(_pick(ir_meta.get("local_v6"), ir_ep.get("local_v6"), kh_meta.get("remote_v6"), kh_ep.get("remote_v6"), (mrec or {}).get("iran_public_ipv6"), "") or "")
+        if "kharej_public_ipv6" in overrides:
+            raw_cfg["kharej_public_ipv6"] = str(overrides["kharej_public_ipv6"] or "").strip()
+        else:
+            raw_cfg["kharej_public_ipv6"] = str(_pick(kh_meta.get("local_v6"), kh_ep.get("local_v6"), ir_meta.get("remote_v6"), ir_ep.get("remote_v6"), (mrec or {}).get("kharej_public_ipv6"), "") or "")
+        raw_cfg["psk"] = str(_pick(ir_meta.get("psk"), kh_meta.get("psk"), f"xfwd-{secrets.token_hex(12)}"))
+        if overrides.get("binary_url"):
+            raw_cfg["binary_url"] = str(overrides["binary_url"])
     elif proto == "xhttp_split":
         raw_cfg["public_port"] = _pick(overrides.get("public_port"), (mrec or {}).get("public_port"), ir_meta.get("public_port"), ir_ep.get("public_port"), 443)
         raw_cfg["download_port"] = _pick(overrides.get("download_port"), (mrec or {}).get("download_port"), kh_meta.get("download_port"), ir_meta.get("download_port"), kh_ep.get("download_port"), ir_ep.get("download_port"), 8445)
@@ -2416,6 +2539,23 @@ def _parse_tunnel_action_spec(payload: Any) -> Tuple[bool, str, Dict[str, Any]]:
             if isinstance(ip_bh, bool) or str(ip_bh).strip().lower() not in ("udp", "tcp", "icmp", "ipip", "gre", "bip"):
                 return False, "Rebuild ipx_profile override must be udp, tcp, icmp, ipip, gre, or bip", {}
             overrides["ipx_profile"] = str(ip_bh).strip().lower()
+        if payload.get("ipx_mode") not in (None, ""):
+            im_v = payload.get("ipx_mode")
+            if isinstance(im_v, bool) or str(im_v).strip().lower() not in ("icmp", "gre", "proto58", "ipip", "udp", "tcp", "bip"):
+                return False, "Rebuild ipx_mode override must be icmp, gre, proto58, ipip, udp, tcp, or bip", {}
+            overrides["ipx_mode"] = str(im_v).strip().lower()
+        if "dcpi_mode" in payload and payload.get("dcpi_mode") is not None:
+            overrides["dcpi_mode"] = bool(payload["dcpi_mode"]) if isinstance(payload["dcpi_mode"], bool) else str(payload["dcpi_mode"]).lower() in ("1", "true", "yes")
+        if payload.get("binary_url") not in (None, ""):
+            bu_v = str(payload.get("binary_url")).strip()
+            if not _is_valid_https_binary_url(bu_v):
+                return False, "Rebuild binary_url override must be a valid HTTPS Linux URL (not .exe)", {}
+            overrides["binary_url"] = bu_v
+        for v6k in ("iran_public_ipv6", "kharej_public_ipv6"):
+            if v6k in payload and payload.get(v6k) is not None:
+                if not isinstance(payload[v6k], str):
+                    return False, f"Rebuild {v6k} override must be a string", {}
+                overrides[v6k] = payload[v6k].strip()
         for ik in ("mtu", "port", "local_port", "remote_port", "port_span", "streams", "race", "race_small", "stream_ttl", "public_port", "download_port", "max_age", "max_streams", "health_port"):
             if payload.get(ik) not in (None, ""):
                 if isinstance(payload.get(ik), bool):
@@ -3152,10 +3292,16 @@ def test_tunnel_end_to_end(
         try:
             tid = int(ep["id"])
             mtu = int(ep.get("mtu") or meta["default_mtu"])
-            port = int(ep.get("port") or meta["default_port"])
+            raw_port = ep.get("port")
+            port = int(0 if (raw_port in (None, "") and not meta["uses_port"]) else (raw_port if raw_port not in (None, "") else meta["default_port"]))
         except (TypeError, ValueError):
             return {"ok": False, "error": f"Invalid numeric parameter in {side_label} endpoint"}
-        if not (1 <= tid <= 254) or not (1 <= port <= 65535) or not (1000 <= mtu <= 1500):
+        min_test_mtu = min(1000, int(meta.get("min_mtu", 1000)))
+        is_portless_kernel = proto in ("gre_fou", "ipip_fou") and (
+            str(ep.get("carrier") or ("direct" if str(ep.get("encap", "")).lower() == "no" else "fou")).strip().lower() != "fou"
+        )
+        port_ok = (0 <= port <= 65535) if (proto == "dagger_dcpi" or is_portless_kernel or not meta["uses_port"]) else (1 <= port <= 65535)
+        if not (1 <= tid <= 254) or not port_ok or not (min_test_mtu <= mtu <= 1500):
             return {"ok": False, "error": f"Out-of-range id/port/mtu in {side_label} endpoint"}
 
         nid = str(ep["node_id"])
@@ -3261,12 +3407,17 @@ def test_tunnel_end_to_end(
             extra_cmd = build_bpftun_diag_command(ifname, str(ep.get("if_wan") or ""), tid, eff_carrier, port)
         elif proto == "backhaul":
             extra_cmd = "pgrep -x backhaul >/dev/null 2>&1 && echo BH_UP=1 || echo BH_UP=0"
+        elif proto == "dagger_dcpi":
+            dcpi_mode = str(ep.get("ipx_mode") or "icmp").strip().lower()
+            extra_cmd = "pgrep -x daggercore >/dev/null 2>&1 && echo DCPI_UP=1 || echo DCPI_UP=0"
+            if dcpi_mode == "gre":
+                extra_cmd += f"\nnft list table ip {shlex.quote(f'xfwd_dcpi_{tid}')} >/dev/null 2>&1 && echo DCPI_NFT=1 || echo DCPI_NFT=0"
         elif proto == "none_tun":
             extra_cmd = build_nonetun_diag_command()
         else:
             extra_cmd = f"ss -Htn state established '( sport = :{port} or dport = :{port} )' 2>/dev/null | grep -q . && echo TCP_ESTAB=1 || echo TCP_ESTAB=0"
 
-        pmtu_payload = max(1100, mtu - 28)
+        pmtu_payload = max(256, mtu - 28)
         ping_cmd = f"ping -c 6 -i 0.2 -W 1 -I {shlex.quote(ifname)} {shlex.quote(remote_tun)} 2>&1" if _is_valid_ipv4(remote_tun) else "echo NO_TARGET"
         pmtu_cmd = f"ping -c 2 -M do -s {pmtu_payload} -W 1 -I {shlex.quote(ifname)} {shlex.quote(remote_tun)} >/dev/null 2>&1 && echo PMTU_OK=1 || echo PMTU_OK=0" if _is_valid_ipv4(remote_tun) else "echo PMTU_OK=0"
 
@@ -3323,6 +3474,18 @@ def test_tunnel_end_to_end(
                 diagnosis.append(f"{side_label}: Backhaul core process is not running — check journalctl -u {svc_name}.")
             elif svc_ok and ping_stats["loss_pct"] == 100.0:
                 diagnosis.append(f"{side_label}: Backhaul process active but peer unreachable — verify PSK, IPX profile/port {port}, and peer firewall.")
+        elif proto == "dagger_dcpi":
+            dcpi_mode = str(ep.get("ipx_mode") or "icmp").strip().lower()
+            proc_ok = kv.get("DCPI_UP") == "1"
+            nft_ok = (dcpi_mode != "gre") or (kv.get("DCPI_NFT", "1") == "1")
+            proto_ok = proc_ok and nft_ok
+            if svc_ok and not proc_ok:
+                diagnosis.append(f"{side_label}: DaggerCore process is not running — check journalctl -u {svc_name}.")
+            elif svc_ok and dcpi_mode == "gre" and not nft_ok:
+                diagnosis.append(f"{side_label}: Isolated NFTables guard table ip xfwd_dcpi_{tid} is missing for dcpi/gre.")
+            elif svc_ok and ping_stats["loss_pct"] == 100.0:
+                mode_hint = f"{dcpi_mode} port {port}" if port > 0 else f"{dcpi_mode} mode"
+                diagnosis.append(f"{side_label}: DaggerCore active but peer unreachable — verify PSK, {mode_hint}, and peer firewall.")
         elif proto == "none_tun":
             proto_ok = kv.get("NONETUN_UP") == "1"
             if svc_ok and (not proto_ok or ping_stats["loss_pct"] == 100.0):

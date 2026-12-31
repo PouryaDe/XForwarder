@@ -191,6 +191,8 @@ def classify_tunnel_type(iface_name: str) -> str:
         return "bpf_tun"
     elif name.startswith("nonet"):
         return "none_tun"
+    elif name.startswith("dcvip"):
+        return "dagger_dcpi"
     elif name.startswith("xhttp"):
         return "xhttp_split"
     return "tunnel_other"
@@ -207,6 +209,7 @@ TUNNEL_TYPE_LABELS: Dict[str, str] = {
     "backhaul": "Backhaul Tunnel (bh*)",
     "bpf_tun": "BPF-TUN Tunnel (bpftun*)",
     "none_tun": "NONE-TUN Raw IPX (nonet*)",
+    "dagger_dcpi": "DaggerCore DCPI (dcvip*)",
     "xhttp_split": "XHTTP Split-Upload (xhttp*)",
     "6to4": "6to4 IPv6 Tunnel (sit*)",
     "vxlan": "VXLAN Overlay (vxlan*)",
@@ -221,6 +224,7 @@ TUNNEL_OVERHEAD_BYTES_PER_PKT: Dict[str, int] = {
     "backhaul": 40,
     "bpf_tun": 28,
     "none_tun": 40,
+    "dagger_dcpi": 56,
     "gre": 24,
     "ipip": 20,
     "6to4": 20,
@@ -614,15 +618,32 @@ class TrafficCollector:
                 _record_delta("method", nft_method, rx_delta, tx_delta, ovh_delta)
                 _record_delta("tunnel_type", "tunnel_dnat", rx_delta, tx_delta, ovh_delta)
 
+            # Resolve shared interface classifiers once for sections 3 and 3b (zero duplication)
+            try:
+                from core.system_info import is_ignored_interface as _is_ign_if, is_virtual_tunnel_interface as _is_vt_if
+            except Exception:
+                def _is_ign_if(name: str) -> bool:
+                    ln = (name or "").lower().strip()
+                    return (
+                        not ln
+                        or ln in ("lo", "gre0", "gretap0", "erspan0", "tunl0", "sit0", "ip6tnl0", "ip6gre0", "ip6erspan0", "dummy0", "teql0")
+                        or bool(re.match(r"^bpftun\d+p$", ln))
+                        or ln.startswith(("docker", "veth", "virbr", "br-"))
+                    )
+                def _is_vt_if(name: str) -> bool:
+                    ln = (name or "").lower().strip()
+                    return bool(re.match(r"^bh\d+$", ln)) or ln.startswith((
+                        "gre", "ipip", "tunl", "awg", "wg", "ftcp", "sit", "ip6tnl", "ip6gre",
+                        "gnv", "vxlan", "tun", "tap", "backhaul", "esp", "xfrm",
+                        "tcptun", "udptun", "bpftun", "nonet", "dcvip",
+                    ))
+
             # 3. Process Tunnels from /proc/net/dev
             for iface, stats in raw_net_dev.items():
                 if tunnel_ifaces is not None and iface not in tunnel_ifaces:
                     continue
                 if tunnel_ifaces is None:
-                    lower_if = iface.lower().strip()
-                    if lower_if in ("lo", "gre0", "gretap0", "erspan0", "tunl0", "sit0", "ip6tnl0", "ip6gre0", "ip6erspan0", "dummy0", "teql0"):
-                        continue
-                    if lower_if.startswith(("docker", "veth", "virbr", "br-", "eth", "ens", "enp", "eno", "em", "wl")):
+                    if _is_ign_if(iface) or not _is_vt_if(iface):
                         continue
                     if os.path.exists(f"/sys/class/net/{iface}/device"):
                         continue
@@ -634,6 +655,17 @@ class TrafficCollector:
                 _record_delta("tunnel", iface, rx_delta, tx_delta, ovh_delta)
                 ttype = classify_tunnel_type(iface)
                 _record_delta("tunnel_type", ttype, rx_delta, tx_delta, ovh_delta)
+
+            # 3b. Process Total Server Physical NICs from /proc/net/dev (zero double-counting with virtual tunnels)
+            srv_rx_d = 0
+            srv_tx_d = 0
+            for iface, stats in raw_net_dev.items():
+                if _is_ign_if(iface) or _is_vt_if(iface):
+                    continue
+                rx_d, tx_d, _, _ = _compute_counter_deltas(f"server_nic:{iface}", stats)
+                srv_rx_d += rx_d
+                srv_tx_d += tx_d
+            _record_delta("server", "total", srv_rx_d, srv_tx_d)
 
             # 4. Process L7 XHTTP-SPLIT relays (upload -> rx_bytes, download -> tx_bytes)
             for iface, stats in (raw_xhttp or {}).items():
@@ -1047,6 +1079,8 @@ def get_traffic_summary(
 
             clean_etype = entity_type.strip().lower() if entity_type else ""
             clean_eid = _normalize_traffic_entity_id(clean_etype, entity_id or "")
+            if clean_etype == "server" and (not clean_eid or clean_eid.lower() == "all"):
+                clean_eid = "total"
 
             if clean_etype and clean_etype != "all":
                 query += " AND entity_type = ?"
@@ -1312,6 +1346,21 @@ def get_traffic_summary(
                     })
                 summary["type_breakdown"] = type_breakdown
 
+            # 3. Always attach lightweight physical-NIC server summary on global 'all' view
+            if not clean_etype or clean_etype == "all":
+                cursor.execute("""
+                    SELECT COALESCE(sum(rx_bytes), 0), COALESCE(sum(tx_bytes), 0), COALESCE(sum(total_bytes), 0)
+                    FROM traffic_hourly
+                    WHERE entity_type = 'server' AND entity_id = 'total' AND period_start >= ?;
+                """, (cutoff_ts,))
+                s_row = cursor.fetchone() or (0, 0, 0)
+                s_rx, s_tx, s_tot = int(s_row[0] or 0), int(s_row[1] or 0), int(s_row[2] or 0)
+                summary["server_summary"] = {
+                    "rx_bytes": s_rx,
+                    "tx_bytes": s_tx,
+                    "total_bytes": s_tot,
+                }
+
         finally:
             conn.close()
     except Exception as e:
@@ -1416,6 +1465,8 @@ def get_traffic_timeseries(
 
             clean_etype = entity_type.strip().lower() if entity_type else ""
             clean_eid = _normalize_traffic_entity_id(clean_etype, entity_id or "")
+            if clean_etype == "server" and (not clean_eid or clean_eid.lower() == "all"):
+                clean_eid = "total"
 
             if clean_etype and clean_etype != "all":
                 query += " AND entity_type = ?"

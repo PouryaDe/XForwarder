@@ -425,7 +425,19 @@ class TestTrafficSubsystem(unittest.TestCase):
         # 1. Invalid entity_type
         set_body({"entity_type": "malicious"})
         XForwarderWebHandler.do_POST(handler)
-        handler.send_json.assert_called_with({"ok": False, "error": "Invalid entity_type 'malicious'. Must be 'all', 'port', 'tunnel', 'method', or 'tunnel_type'."}, 400)
+        handler.send_json.assert_called_with({"ok": False, "error": "Invalid entity_type 'malicious'. Must be 'all', 'server', 'port', 'tunnel', 'method', or 'tunnel_type'."}, 400)
+
+        # 1b. Invalid server identifier
+        set_body({"entity_type": "server", "entity_id": "bad_id"})
+        XForwarderWebHandler.do_POST(handler)
+        handler.send_json.assert_called_with({"ok": False, "error": "Invalid server identifier 'bad_id'. Must be 'total' or 'all'."}, 400)
+
+        # 1c. Valid server:total reset reaches backend
+        with patch("core.web_server.reset_traffic_counter", return_value={"success": True, "entity_type": "server", "entity_id": "total"}) as mock_reset:
+            set_body({"entity_type": "server", "entity_id": "total", "wipe_history": False})
+            XForwarderWebHandler.do_POST(handler)
+            mock_reset.assert_called_once_with(entity_type="server", entity_id="total", wipe_history=False)
+            handler.send_json.assert_called_with({"ok": True, "success": True, "entity_type": "server", "entity_id": "total"})
 
         # 2. Invalid port number (out of bounds)
         set_body({"entity_type": "port", "entity_id": "70000"})
@@ -856,6 +868,59 @@ class TestTrafficSubsystem(unittest.TestCase):
             )
             self.assertEqual(res["deltas"]["port:9101"]["ovh"], 672)
             self.assertGreaterEqual(res["deltas"]["port:9101"]["ovh"], 0)
+
+    def test_total_server_physical_nic_accounting_and_no_double_count(self):
+        """Records physical NIC deltas under server:total while keeping entity_type=all isolated and attaching server_summary."""
+        collector = TrafficCollector(db_path=self.db_path)
+
+        with patch("core.traffic.read_haproxy_port_stats", return_value={}), \
+             patch("core.traffic.read_nftables_port_stats", return_value={
+                 443: {"rx_bytes": 1000, "tx_bytes": 1000},
+             }), \
+             patch("core.traffic.read_proc_net_dev", return_value={
+                 "eth0": {"rx_bytes": 10000, "tx_bytes": 20000},
+                 "lo": {"rx_bytes": 99999, "tx_bytes": 99999},
+                 "dcvip1": {"rx_bytes": 5000, "tx_bytes": 5000},
+                 "gre1": {"rx_bytes": 2000, "tx_bytes": 2000},
+                 "docker0": {"rx_bytes": 7777, "tx_bytes": 7777},
+             }):
+            collector.collect_cycle(ports=[443])
+
+        with patch("core.traffic.read_haproxy_port_stats", return_value={}), \
+             patch("core.traffic.read_nftables_port_stats", return_value={
+                 443: {"rx_bytes": 1500, "tx_bytes": 2000},
+             }), \
+             patch("core.traffic.read_proc_net_dev", return_value={
+                 "eth0": {"rx_bytes": 14000, "tx_bytes": 26000},
+                 "lo": {"rx_bytes": 199999, "tx_bytes": 199999},
+                 "dcvip1": {"rx_bytes": 6000, "tx_bytes": 6500},
+                 "gre1": {"rx_bytes": 2500, "tx_bytes": 2600},
+                 "docker0": {"rx_bytes": 9999, "tx_bytes": 9999},
+             }):
+            collector.collect_cycle(ports=[443])
+
+        # Global 'all' summary must NOT double-count server:total, and must include server_summary
+        all_sum = get_traffic_summary(period="24h", entity_type="all", db_path=self.db_path)
+        self.assertNotIn("server:total", all_sum["entities"])
+        self.assertEqual(all_sum["server_summary"], {"rx_bytes": 4000, "tx_bytes": 6000, "total_bytes": 10000})
+
+        # Explicit entity_type='server' returns physical NIC rollup cleanly
+        srv_sum = get_traffic_summary(period="24h", entity_type="server", db_path=self.db_path)
+        self.assertEqual(srv_sum["total_rx"], 4000)
+        self.assertEqual(srv_sum["total_tx"], 6000)
+        self.assertEqual(srv_sum["total_bytes"], 10000)
+        self.assertEqual(srv_sum["total_overhead_bytes"], 0)
+
+        srv_ts = get_traffic_timeseries(period="24h", entity_type="server", db_path=self.db_path)
+        self.assertEqual(len(srv_ts), 1)
+        self.assertEqual(srv_ts[0]["total_bytes"], 10000)
+
+        # Reset server:total baseline clears cycle_bytes while retaining history
+        reset_res = reset_traffic_counter(entity_type="server", entity_id="total", wipe_history=False, db_path=self.db_path)
+        self.assertTrue(reset_res["success"])
+        srv_after = get_traffic_summary(period="24h", entity_type="server", db_path=self.db_path)
+        self.assertEqual(srv_after["cycle_bytes"], 0)
+        self.assertEqual(srv_after["total_bytes"], 10000)
 
 
 if __name__ == "__main__":

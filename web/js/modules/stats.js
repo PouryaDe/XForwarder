@@ -258,7 +258,9 @@ export function renderSystemStats(sys) {
         }
 
         if (ovTrafficText) {
-            ovTrafficText.textContent = `↓ ${rRx} MB/s · ↑ ${rTx} MB/s`;
+            ovTrafficText.textContent = _trafficModeRate
+                ? `↓ ${rRx} MB/s · ↑ ${rTx} MB/s`
+                : `↓ ${rxCompact} · ↑ ${txCompact}`;
         }
 
         // Graphical Network Speed Visual Bars
@@ -276,9 +278,41 @@ export function renderSystemStats(sys) {
             ovTrafficRateBadge.textContent = _trafficModeRate ? "Live MB/s" : "Total Data";
         }
 
+        // Secondary live / total tunnel aggregate readout inside Server Bandwidth card
+        const rawTunRateRx = Number(sys.tunnel_rx_rate_mb) || 0;
+        const rawTunRateTx = Number(sys.tunnel_tx_rate_mb) || 0;
+        const rawTunRxMb = Number(sys.tunnel_rx_mb) || 0;
+        const rawTunTxMb = Number(sys.tunnel_tx_mb) || 0;
+        const hasTunnelTraffic = rawTunRxMb > 0 || rawTunTxMb > 0 || rawTunRateRx > 0 || rawTunRateTx > 0;
+        const ovTunnelLiveSub = document.getElementById("ovTunnelLiveSub");
+        const ovTunnelLiveVal = document.getElementById("ovTunnelLiveVal");
+        if (ovTunnelLiveSub && ovTunnelLiveVal) {
+            if (hasTunnelTraffic) {
+                ovTunnelLiveSub.style.display = "inline-flex";
+                ovTunnelLiveVal.textContent = _trafficModeRate
+                    ? `↓ ${formatTrafficMB(rawTunRateRx)} · ↑ ${formatTrafficMB(rawTunRateTx)} MB/s`
+                    : `↓ ${formatBytes(rawTunRxMb * 1048576)} · ↑ ${formatBytes(rawTunTxMb * 1048576)}`;
+            } else {
+                ovTunnelLiveSub.style.display = "none";
+            }
+        }
+
+        // Mirror live total server NIC rate inside Network Topology header
+        const ovServerLivePill = document.getElementById("ovServerLivePill");
+        if (ovServerLivePill) {
+            ovServerLivePill.style.display = "inline-flex";
+            const srvLabel = t("overview.server_live_prefix", {}, "Server");
+            ovServerLivePill.textContent = `${srvLabel}: ↓ ${rRx} · ↑ ${rTx} MB/s`;
+            ovServerLivePill.title = `${t("overview.live_server_total", {}, "Server Bandwidth")} — ↓ ${rRx} MB/s · ↑ ${rTx} MB/s | ${t("overview.tunnels_live_prefix", {}, "Tunnels:")} ↓ ${formatTrafficMB(rawTunRateRx)} · ↑ ${formatTrafficMB(rawTunRateTx)} MB/s`;
+        }
+
         if (trafficPill) {
+            const scopeNote = sys.net_traffic_scope === "virtual_fallback" ? " [virtual fallback]" : " [physical NIC]";
             const modeTip = _trafficModeRate ? "Mode: Live Speed (Click to view Total MB)" : "Mode: Total MB (Click to view Live MB/s)";
-            trafficPill.title = `Live Bandwidth: ↓ ${rRx} MB/s, ↑ ${rTx} MB/s | Total Cumulative: ↓ ${rxMb} MB, ↑ ${txMb} MB (${modeTip})`;
+            const tunTip = hasTunnelTraffic
+                ? ` | Tunnels: ↓ ${formatTrafficMB(rawTunRateRx)} MB/s, ↑ ${formatTrafficMB(rawTunRateTx)} MB/s`
+                : "";
+            trafficPill.title = `Total Server${scopeNote}: ↓ ${rRx} MB/s, ↑ ${rTx} MB/s | Cumulative: ↓ ${rxMb} MB, ↑ ${txMb} MB${tunTip} (${modeTip})`;
             if (!trafficPill._hasToggle) {
                 trafficPill._hasToggle = true;
                 trafficPill.style.cursor = "pointer";

@@ -228,7 +228,7 @@ TUNNEL_PROTOCOLS: Dict[str, Dict[str, Any]] = {
         "transport": "UDP",
     },
     "gre_fou": {
-        "name": "GRE over FOU",
+        "name": "GRE (FOU / Direct Proto 47)",
         "dir": "GRE-FOU",
         "script": "fou.sh",
         "if_prefix": "gre",
@@ -240,7 +240,7 @@ TUNNEL_PROTOCOLS: Dict[str, Dict[str, Any]] = {
         "max_mtu": 1464,
         "default_port": 3478,
         "uses_port": True,
-        "transport": "UDP",
+        "transport": "UDP (FOU) / Raw GRE (Proto 47)",
     },
     "esp_direct": {
         "name": "ESP-Direct (XFRM)",
@@ -331,6 +331,21 @@ TUNNEL_PROTOCOLS: Dict[str, Dict[str, Any]] = {
         "default_port": 443,
         "uses_port": True,
         "transport": "Raw IPX / TPACKET_V3",
+    },
+    "dagger_dcpi": {
+        "name": "DaggerCore DCPI / IPX",
+        "dir": "DAGGER-DCPI",
+        "script": "dagger-dcpi.sh",
+        "if_prefix": "dcvip",
+        "svc_prefix": "dagger-dcpi",
+        "subnet_base": "10.94",
+        "overhead": 56,
+        "default_mtu": 1280,
+        "min_mtu": 576,
+        "max_mtu": 1400,
+        "default_port": 8443,
+        "uses_port": False,
+        "transport": "DX / AES-256-GCM / DCPI (ICMP/GRE/Proto58/IPIP)",
     },
     "xhttp_split": {
         "name": "XHTTP Split-Upload (L7 H2)",
@@ -1040,6 +1055,41 @@ for cfg in sorted(glob.glob("/etc/xhttp-split/xhttp-*.env")):
         "link_up": (st == "active") and tcp_listening(listen_p),
     })
 
+for cfg in sorted(glob.glob("/etc/dagger-dcpi/dcpi-*.env")):
+    m = re.search(r"/dcpi-(\d+)\.env$", cfg.replace("\\", "/"))
+    if not m:
+        continue
+    tid = int(m.group(1))
+    v = extract_vars(cfg)
+    ifn = v.get("IFNAME") or f"dcvip{tid}"
+    up_ok, live_mtu = link_info(ifn)
+    role = (v.get("ROLE") or "iran").lower()
+    ltun = v.get("LOCAL_TUN") or (f"10.94.{tid}.2/30" if role == "kharej" else f"10.94.{tid}.1/30")
+    raw_port = str(v.get("PORT") or "0").strip()
+    im = (v.get("IPX_MODE") or "icmp").lower()
+    lr = v.get("LOCAL_REAL", "")
+    rr = v.get("REMOTE_REAL", "")
+    svc = f"dagger-dcpi-{tid}.service"
+    results.append({
+        "id": tid, "protocol": "dagger_dcpi", "ifname": ifn,
+        "role": role,
+        "direction": (v.get("DIRECTION") or "direct").lower(),
+        "ipx_mode": im,
+        "dcpi_mode": str(v.get("DCPI_MODE", "1")).lower() in ("1", "true", "yes"),
+        "local_real": ("" if im == "proto58" else (lr or get_wan_ip())),
+        "remote_real": ("" if im == "proto58" else rr),
+        "local_v6": (lr if im == "proto58" else ""),
+        "remote_v6": (rr if im == "proto58" else ""),
+        "if_wan": v.get("IF_WAN", ""),
+        "local_tun": ltun,
+        "remote_tun": v.get("REMOTE_TUN") or derive_remote(ltun),
+        "mtu": int(v.get("MTU") or live_mtu or 1280),
+        "port": int(raw_port) if raw_port.isdigit() else 0,
+        "local_spoof": v.get("LOCAL_SPOOF", ""),
+        "remote_spoof": v.get("REMOTE_SPOOF", ""),
+        "service": svc, "status": svc_active(svc), "link_up": up_ok,
+    })
+
 print(json.dumps(results))
 PY
 """.strip()
@@ -1100,7 +1150,7 @@ def parse_node_tunnels_output(stdout: str, node_id: str, node_label: str = "") -
             "remote_tun": str(entry.get("remote_tun", "")),
             "subnet_prefix": _subnet_prefix_from_cidr(str(entry.get("local_tun", ""))),
             "mtu": int(entry.get("mtu", meta["default_mtu"]) or meta["default_mtu"]),
-            "port": int(entry.get("port", meta["default_port"]) or meta["default_port"]),
+            "port": int(meta["default_port"] if entry.get("port") in (None, "") else entry.get("port")),
             "port_span": entry.get("port_span"),
             "gre_key": entry.get("gre_key"),
             "streams": entry.get("streams"),
@@ -1130,7 +1180,14 @@ def parse_node_tunnels_output(stdout: str, node_id: str, node_label: str = "") -
                 item["algorithm"] = str(entry.get("algorithm")).lower()
             if entry.get("tpacket_profile"):
                 item["tpacket_profile"] = str(entry.get("tpacket_profile")).lower()
-        if proto in ("esp_direct", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul", "none_tun") or entry.get("direction") in ("direct", "reverse"):
+        if proto == "dagger_dcpi":
+            item["ipx_mode"] = str(entry.get("ipx_mode") or "icmp").lower()
+            item["dcpi_mode"] = bool(entry.get("dcpi_mode", True))
+            if entry.get("local_v6"):
+                item["local_v6"] = str(entry["local_v6"])
+            if entry.get("remote_v6"):
+                item["remote_v6"] = str(entry["remote_v6"])
+        if proto in ("esp_direct", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul", "none_tun", "dagger_dcpi") or entry.get("direction") in ("direct", "reverse"):
             item["direction"] = "reverse" if str(entry.get("direction", "")).lower() == "reverse" else "direct"
         if proto == "bpf_tun" or entry.get("carrier") in ("esp-slim", "quic-udp", "fake-tcp"):
             item["carrier"] = str(entry.get("carrier") or "esp-slim").lower()
@@ -1242,6 +1299,19 @@ def _attach_protocol_pair_fields(pair_rec: Dict[str, Any], ep: Dict[str, Any], m
         pair_rec["ipx_profile"] = ep.get("ipx_profile") or (mrec_row or {}).get("ipx_profile") or "udp"
     elif p == "none_tun":
         attach_nonetun_pair_fields(pair_rec, ep, mrec_row)
+    elif p == "dagger_dcpi":
+        im = str(ep.get("ipx_mode") or (mrec_row or {}).get("ipx_mode") or "icmp").lower()
+        pair_rec["ipx_mode"] = im
+        pair_rec["dcpi_mode"] = bool(ep.get("dcpi_mode") if ep.get("dcpi_mode") is not None else (mrec_row or {}).get("dcpi_mode", True))
+        if im not in ("udp", "tcp", "bip"):
+            pair_rec["port"] = 0
+        if im == "proto58":
+            ir_v6 = ep.get("remote_v6") if is_kh_only else (ep.get("local_v6") or (mrec_row or {}).get("iran_public_ipv6"))
+            kh_v6 = ep.get("local_v6") if is_kh_only else (ep.get("remote_v6") or (mrec_row or {}).get("kharej_public_ipv6"))
+            if ir_v6:
+                pair_rec["iran_public_ipv6"] = ir_v6
+            if kh_v6:
+                pair_rec["kharej_public_ipv6"] = kh_v6
     elif p == "xhttp_split":
         for xk in (
             "security_mode", "public_port", "download_port", "upload_domain", "download_domain", "download_tls_name",
@@ -1251,13 +1321,13 @@ def _attach_protocol_pair_fields(pair_rec: Dict[str, Any], ep: Dict[str, Any], m
             val = ep.get(xk) if ep.get(xk) not in (None, "") else (mrec_row or {}).get(xk)
             if val not in (None, ""):
                 pair_rec[xk] = val
-    if p in ("esp_direct", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul", "none_tun", "xhttp_split"):
+    if p in ("esp_direct", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul", "none_tun", "dagger_dcpi", "xhttp_split"):
         pair_rec["direction"] = ep.get("direction") or (mrec_row or {}).get("direction") or "direct"
     if p == "esp_direct" and pair_rec.get("direction") == "reverse":
         pair_rec["protocol_name"] = "ESP-Reverse (XFRM)"
         if str(pair_rec.get("label") or "").startswith("ESP-Direct"):
             pair_rec["label"] = str(pair_rec["label"]).replace("ESP-Direct", "ESP-Reverse", 1)
-    if p in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul", "none_tun"):
+    if p in ("gre_fou", "ipip_fou", "tcp_tun", "udp_rotate", "bpf_tun", "backhaul", "none_tun", "dagger_dcpi"):
         # Pair schema always stores Iran-side spoof in local_spoof and Kharej-side spoof in remote_spoof
         ls = ep.get("remote_spoof") if is_kh_only else (ep.get("local_spoof") or (mrec_row or {}).get("local_spoof"))
         rs = ep.get("local_spoof") if is_kh_only else (ep.get("remote_spoof") or (mrec_row or {}).get("remote_spoof"))
@@ -1875,6 +1945,13 @@ def recommend_tunnel_params(
         rec["encrypt"] = False
         rec["direction"] = "direct"
         rec["psk"] = ""
+    elif protocol == "dagger_dcpi":
+        rec["ipx_mode"] = "icmp"
+        rec["dcpi_mode"] = True
+        rec["direction"] = "direct"
+        rec["port"] = 0
+        rec["mtu"] = min(safe_mtu, 1280)
+        rec["psk"] = f"xfwd-{secrets.token_hex(12)}"
     elif protocol == "xhttp_split":
         rec["public_port"] = 443
         rec["download_port"] = 8445
