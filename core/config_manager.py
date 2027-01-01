@@ -1546,6 +1546,7 @@ def find_dsr_backend_conflict(rule: dict, existing_rules: List[dict]) -> Optiona
     if r_start is None:
         return None
     rid = str(rule.get("id") or "")
+    seen_intra: Dict[Tuple[str, str, int], int] = {}
     for idx, d in enumerate(rule.get("destinations") or [], start=1):
         if not isinstance(d, dict) or not d.get("enabled", True):
             continue
@@ -1559,6 +1560,22 @@ def find_dsr_backend_conflict(rule: dict, existing_rules: List[dict]) -> Optiona
             eff_port = int(d.get("port") or r_start)
         except (TypeError, ValueError):
             continue
+        intra_key = (d_type, _clean_dsr_target(raw_target), eff_port)
+        if intra_key in seen_intra:
+            prev_idx = seen_intra[intra_key]
+            suggested = suggest_free_dsr_port(
+                d_type,
+                raw_target,
+                existing_rules,
+                start_port=(eff_port + 1 if eff_port < 65535 else 24443),
+                exclude_rule_id=rid or None,
+            )
+            return (
+                f"Priority #{idx} ({d_type}): duplicate backend endpoint {raw_target}:{eff_port} "
+                f"conflicts with Priority #{prev_idx} in the same rule. Stateless DSR requires a unique "
+                f"(target, backend_port) per destination (try {suggested})."
+            )
+        seen_intra[intra_key] = idx
         used = _collect_used_dsr_ports(d_type, raw_target, existing_rules, exclude_rule_id=rid or None)
         conflict_rule = used.get(eff_port)
         if conflict_rule is not None:
@@ -3183,3 +3200,288 @@ def rename_rule_category(
         "new_category": new_cat,
         "backup": bak_name,
     }
+
+
+def consolidate_dsr_direct_rules(
+    cfg: Dict[str, Any],
+    dry_run: bool = True,
+    priority_order: Optional[List[str]] = None,
+    category: Optional[str] = None,
+    port: Optional[int] = None,
+    exit_target: Optional[str] = None,
+) -> Tuple[bool, int, Dict[str, Any]]:
+    """
+    Safely merges duplicate single-mode `nftables_dsr_direct` rules sharing the same
+    `(category, port, protocol, spoof_ip, exit_target, exit_port)` into one multi-ingress rule
+    with distinct `(ingress_iface, target, backend_port)` entries.
+    Defaults to `dry_run=True` and writes an atomic backup before saving when `dry_run=False`.
+    """
+    if not isinstance(cfg, dict):
+        return False, 400, {"ok": False, "error": "Invalid configuration object"}
+    rules = cfg.get("rules", [])
+    if not isinstance(rules, list):
+        return False, 400, {"ok": False, "error": "Configuration rules must be a list"}
+
+    norm_order: List[str] = []
+    if priority_order is not None:
+        if not isinstance(priority_order, list) or not all(isinstance(x, str) for x in priority_order):
+            return False, 400, {"ok": False, "error": "priority_order must be a list of strings (ingress_iface or target IP)"}
+        norm_order = [x.strip().strip("[]").lower() for x in priority_order if x.strip()]
+
+    filter_cat = str(category).strip().lower() if category is not None else None
+    filter_exit = str(exit_target).strip().strip("[]").lower() if exit_target is not None else None
+    filter_port: Optional[int] = None
+    if port is not None:
+        if isinstance(port, bool):
+            return False, 400, {"ok": False, "error": "Invalid port filter"}
+        try:
+            filter_port = int(port)
+        except (TypeError, ValueError):
+            return False, 400, {"ok": False, "error": "Invalid port filter"}
+        if not (1 <= filter_port <= 65535):
+            return False, 400, {"ok": False, "error": "port filter must be between 1 and 65535"}
+
+    groups: Dict[Tuple[str, int, str, str, str, int], List[int]] = {}
+    for idx, r in enumerate(rules):
+        if not isinstance(r, dict):
+            continue
+        sp, ep, prange = get_rule_port_bounds(r)
+        if sp is None or ep is None or prange or r.get("excluded_ports"):
+            continue
+        proto = str(r.get("protocol", "both")).lower().strip()
+        if proto not in ("tcp", "both"):
+            continue
+        cat_clean = str(r.get("category") or "").strip()
+        if filter_cat is not None and cat_clean.lower() != filter_cat:
+            continue
+        if filter_port is not None and sp != filter_port:
+            continue
+        dests = [d for d in (r.get("destinations") or []) if isinstance(d, dict)]
+        en_dests = [d for d in dests if d.get("enabled", True)]
+        if not en_dests:
+            continue
+        if not all(str(d.get("type") or "").lower().strip() == "nftables_dsr_direct" for d in en_dests):
+            continue
+        sig_set: Set[Tuple[str, str, int]] = set()
+        valid_rule = True
+        for d in en_dests:
+            d_in = str(d.get("ingress_iface") or "").strip()
+            d_spoof = str(d.get("spoof_ip") or "").strip().strip("[]").lower()
+            d_exit = str(d.get("exit_target") or "").strip().strip("[]").lower()
+            d_tgt = str(d.get("target") or "").strip().strip("[]")
+            if not d_in or not d_spoof or not d_tgt:
+                valid_rule = False
+                break
+            try:
+                d_exit_p = int(d.get("exit_port") or sp) if d_exit else 0
+            except (TypeError, ValueError):
+                valid_rule = False
+                break
+            sig_set.add((d_spoof, d_exit, d_exit_p))
+        if not valid_rule or len(sig_set) != 1:
+            continue
+        d_spoof, d_exit, d_exit_p = next(iter(sig_set))
+        if filter_exit is not None and d_exit != filter_exit:
+            continue
+        gkey = (cat_clean.lower(), sp, proto, d_spoof, d_exit, d_exit_p)
+        groups.setdefault(gkey, []).append(idx)
+
+    merged_groups: List[Dict[str, Any]] = []
+    skipped_groups: List[Dict[str, Any]] = []
+    replacements: Dict[int, dict] = {}
+    drop_indices: Set[int] = set()
+    removed_rule_ids: List[str] = []
+    state_updates: Dict[str, Dict[str, Any]] = {}
+
+    for gkey, idx_list in groups.items():
+        if len(idx_list) < 2:
+            continue
+        _, port_int, _, _, exit_tgt_key, _ = gkey
+        canonical_id = f"rule-{port_int}"
+        group_rules = [rules[i] for i in idx_list]
+        canonical_idx = next(
+            (i for i in idx_list if str(rules[i].get("id") or "") == canonical_id),
+            idx_list[0],
+        )
+        canonical_rule = rules[canonical_idx]
+
+        # Ensure every enabled destination across the group has distinct (target, backend_port) and ingress_iface
+        seen_ep: Set[Tuple[str, int]] = set()
+        seen_if: Set[str] = set()
+        collision_reason = ""
+        dest_entries: List[Tuple[Tuple[Any, ...], dict]] = []
+        for pos, r_idx in enumerate(idx_list):
+            r_obj = rules[r_idx]
+            rid = str(r_obj.get("id") or f"rule-{port_int}-{pos}")
+            try:
+                c_at = float(r_obj.get("created_at", 0) or 0)
+            except (TypeError, ValueError):
+                c_at = 0.0
+            is_canon = 0 if r_idx == canonical_idx else 1
+            for d_pos, d in enumerate(r_obj.get("destinations") or []):
+                if not isinstance(d, dict):
+                    continue
+                d_copy = json.loads(json.dumps(d))
+                d_tgt_low = _clean_dsr_target(d_copy.get("target"))
+                d_in_low = str(d_copy.get("ingress_iface") or "").strip().lower()
+                try:
+                    d_bp = int(d_copy.get("port") or port_int)
+                except (TypeError, ValueError):
+                    d_bp = port_int
+                if d_copy.get("enabled", True):
+                    if (d_tgt_low, d_bp) in seen_ep:
+                        collision_reason = f"Duplicate endpoint {d_tgt_low}:{d_bp} in group for port {port_int}"
+                        break
+                    if d_in_low in seen_if:
+                        collision_reason = f"Duplicate ingress_iface '{d_in_low}' in group for port {port_int}"
+                        break
+                    seen_ep.add((d_tgt_low, d_bp))
+                    seen_if.add(d_in_low)
+                if norm_order:
+                    if d_in_low in norm_order:
+                        ord_rank = (0, norm_order.index(d_in_low))
+                    elif d_tgt_low in norm_order:
+                        ord_rank = (0, norm_order.index(d_tgt_low))
+                    else:
+                        ord_rank = (1, len(norm_order))
+                else:
+                    ord_rank = (0, 0)
+                try:
+                    orig_p = int(d_copy.get("priority", d_pos + 1) or (d_pos + 1))
+                except (TypeError, ValueError):
+                    orig_p = d_pos + 1
+                sort_key = (ord_rank, is_canon, c_at if c_at > 0 else float("inf"), rid, orig_p, d_pos)
+                dest_entries.append((sort_key, d_copy))
+            if collision_reason:
+                break
+
+        if collision_reason:
+            skipped_groups.append({
+                "port": port_int,
+                "category": str(canonical_rule.get("category") or ""),
+                "exit_target": exit_tgt_key,
+                "rule_ids": [str(r.get("id") or "") for r in group_rules],
+                "reason": collision_reason,
+            })
+            continue
+
+        dest_entries.sort(key=lambda item: item[0])
+        merged_dests = []
+        for new_p, (_, d_copy) in enumerate(dest_entries, start=1):
+            d_copy["priority"] = new_p
+            merged_dests.append(d_copy)
+
+        pos_created = [
+            float(r.get("created_at", 0) or 0)
+            for r in group_rules
+            if isinstance(r.get("created_at", 0), (int, float)) and not isinstance(r.get("created_at"), bool) and float(r.get("created_at") or 0) > 0
+        ]
+        merged_rule = json.loads(json.dumps(canonical_rule))
+        merged_rule["id"] = str(canonical_rule.get("id") or canonical_id)
+        merged_rule["active_priority"] = 1
+        merged_rule["force_override"] = 0
+        merged_rule["created_at"] = min(pos_created) if pos_created else 0
+        merged_rule["destinations"] = merged_dests
+
+        ok_val, val_err = validate_rule(merged_rule)
+        if not ok_val:
+            skipped_groups.append({
+                "port": port_int,
+                "category": str(canonical_rule.get("category") or ""),
+                "exit_target": exit_tgt_key,
+                "rule_ids": [str(r.get("id") or "") for r in group_rules],
+                "reason": f"Merged rule validation failed: {val_err}",
+            })
+            continue
+
+        other_rules = [
+            replacements.get(i, rules[i])
+            for i in range(len(rules))
+            if i not in idx_list and i not in drop_indices and isinstance(rules[i], dict)
+        ]
+        ov_rule = next((ov for ov in other_rules if rules_ports_overlap(merged_rule, ov)), None)
+        if ov_rule is not None:
+            skipped_groups.append({
+                "port": port_int,
+                "category": str(canonical_rule.get("category") or ""),
+                "exit_target": exit_tgt_key,
+                "rule_ids": [str(r.get("id") or "") for r in group_rules],
+                "reason": f"Merged rule overlaps existing rule '{ov_rule.get('id')}'",
+            })
+            continue
+        dsr_err = find_dsr_backend_conflict(merged_rule, other_rules)
+        if dsr_err:
+            skipped_groups.append({
+                "port": port_int,
+                "category": str(canonical_rule.get("category") or ""),
+                "exit_target": exit_tgt_key,
+                "rule_ids": [str(r.get("id") or "") for r in group_rules],
+                "reason": dsr_err,
+            })
+            continue
+
+        absorbed_ids = [
+            str(rules[i].get("id") or "")
+            for i in idx_list
+            if i != canonical_idx and rules[i].get("id")
+        ]
+        replacements[canonical_idx] = merged_rule
+        for i in idx_list:
+            if i != canonical_idx:
+                drop_indices.add(i)
+        removed_rule_ids.extend(absorbed_ids)
+        state_updates[merged_rule["id"]] = {
+            "active_priority": 1,
+            "last_force_override": 0,
+            "last_switch_time": 0,
+            "cooldown_remaining": 0,
+        }
+        merged_groups.append({
+            "rule_id": merged_rule["id"],
+            "port": port_int,
+            "category": str(merged_rule.get("category") or ""),
+            "exit_target": exit_tgt_key,
+            "source_rule_ids": [str(r.get("id") or "") for r in group_rules],
+            "removed_rule_ids": absorbed_ids,
+            "destinations": [
+                {
+                    "priority": d.get("priority"),
+                    "ingress_iface": d.get("ingress_iface", ""),
+                    "target": d.get("target", ""),
+                    "port": d.get("port", port_int),
+                    "enabled": bool(d.get("enabled", True)),
+                }
+                for d in merged_dests
+            ],
+        })
+
+    before_count = len(rules)
+    after_count = before_count - len(drop_indices)
+    payload: Dict[str, Any] = {
+        "ok": True,
+        "dry_run": bool(dry_run),
+        "merged_count": len(merged_groups),
+        "skipped_count": len(skipped_groups),
+        "before_count": before_count,
+        "after_count": after_count,
+        "removed_rule_ids": removed_rule_ids,
+        "merged_groups": merged_groups,
+        "skipped_groups": skipped_groups,
+        "backup": "",
+    }
+    if dry_run or not merged_groups:
+        return True, 200, payload
+
+    bak_name = _write_pre_mutation_backup(cfg)
+    new_rules = [
+        replacements.get(i, rules[i])
+        for i in range(len(rules))
+        if i not in drop_indices
+    ]
+    cfg["rules"] = new_rules
+    if not save_config(cfg):
+        return False, 500, {"ok": False, "error": "Failed to save configuration"}
+
+    payload["backup"] = bak_name
+    payload["state_updates"] = state_updates
+    return True, 200, payload

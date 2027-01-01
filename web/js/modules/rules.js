@@ -136,6 +136,23 @@ function getDestExitTarget(dest) {
     return String(dest.exit_target).trim().replace(/^\[|\]$/g, '');
 }
 
+/**
+ * Returns true when a rule's active enabled destination is `nftables_dsr_direct`
+ * and 2+ enabled `nftables_dsr_direct` entries exist (all armed simultaneously on Exit).
+ * @param {Object} rule - Forwarding rule object
+ * @returns {boolean}
+ */
+export function isMultiIngressDsrDirectRule(rule) {
+    if (!rule || !Array.isArray(rule.destinations)) return false;
+    const enabledDests = rule.destinations.filter(d => d && d.enabled !== false);
+    if (enabledDests.length < 2) return false;
+    const activePrio = rule.active_priority || 1;
+    const activeDest = enabledDests.find(d => (d.priority || 1) === activePrio) || enabledDests[0];
+    if (!activeDest || String(activeDest.type || '').toLowerCase() !== 'nftables_dsr_direct') return false;
+    const directCount = enabledDests.filter(d => String(d.type || '').toLowerCase() === 'nftables_dsr_direct').length;
+    return directCount >= 2;
+}
+
 function getTargetIpRuleCountMap(rulesList) {
     const counts = new Map();
     (Array.isArray(rulesList) ? rulesList : []).forEach(r => {
@@ -598,6 +615,9 @@ export function updateCategoryDatalist(rules) {
 export function computeRulesFingerprint(filteredRules, rulesState) {
     const ktcLive = lastRuntime?.dsr_exit_tc || {};
     const ktcPortsSig = Array.isArray(ktcLive.ports) ? ktcLive.ports.join(',') : '';
+    const ktcEntriesSig = Array.isArray(ktcLive.entries)
+        ? ktcLive.entries.map(e => `${e.tunnel_ip}:${e.backend_port}`).sort().join(',')
+        : '';
     const globalDsrEngSig = String(getGlobalFailoverConfigCache()?.default_dsr_exit_engine || 'haproxy');
     const parts = [
         `v:${currentViewMode}`,
@@ -605,7 +625,7 @@ export function computeRulesFingerprint(filteredRules, rulesState) {
         `f:${activeFilter}`,
         `q:${searchQuery}`,
         `len:${filteredRules.length}`,
-        `ktc:${globalDsrEngSig}:${ktcLive.active ? 1 : 0}:${ktcPortsSig}:${ktcLive.warning || ''}`
+        `ktc:${globalDsrEngSig}:${ktcLive.active ? 1 : 0}:${ktcPortsSig}:${ktcEntriesSig}:${ktcLive.warning || ''}`
     ];
     filteredRules.forEach(r => {
         const id = getRuleId(r);
@@ -818,6 +838,10 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
     const sortedDests = (rule.destinations && rule.destinations.length > 0)
         ? [...rule.destinations].sort((a, b) => (a.priority || 1) - (b.priority || 1))
         : [{ priority: 1, type: 'haproxy', target: 'Not configured', port: rule.port }];
+    const isMultiDirectRule = isMultiIngressDsrDirectRule(rule);
+    const multiDirectEnabledCount = isMultiDirectRule
+        ? sortedDests.filter(d => d.enabled !== false && String(d.type || '').toLowerCase() === 'nftables_dsr_direct').length
+        : 0;
 
     const copyPortSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2.5" ry="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
     const bulkIpSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
@@ -829,6 +853,7 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         const isFailover = isActive && !isPrimary;
         const isForcedThis = forceOverride === prio;
         const isEnabled = dest.enabled !== undefined ? Boolean(dest.enabled) : true;
+        const isArmedDirect = Boolean(isMultiDirectRule && isEnabled && String(dest.type || '').toLowerCase() === 'nftables_dsr_direct');
 
         const stat = destStats[`prio_${prio}`] || {};
         const isHealthy = (stat.status === 'healthy');
@@ -839,6 +864,20 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         if (!isEnabled) {
             statusLabel = t("status.off", {}, 'Off');
             statusClass = 'status-disabled';
+        } else if (isArmedDirect) {
+            if (isDown) {
+                statusLabel = t("status.down", {}, 'Down');
+                statusClass = 'status-failed';
+            } else if (stat.status === 'critical') {
+                statusLabel = t("status.critical", {}, 'Critical');
+                statusClass = 'status-failed';
+            } else if (stat.status === 'degraded') {
+                statusLabel = t("status.degraded", {}, 'Degraded');
+                statusClass = 'status-degraded';
+            } else {
+                statusLabel = t("status.always_on", {}, 'ALWAYS-ON');
+                statusClass = 'status-healthy';
+            }
         } else if (isActive && !isDown) {
             statusLabel = isForcedThis ? t("status.forced", {}, 'Forced') : t("status.active", {}, 'Active');
             statusClass = isForcedThis ? 'status-degraded' : 'status-healthy';
@@ -884,6 +923,8 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         const pathBoxClasses = ['path-box'];
         if (!isEnabled) {
             pathBoxClasses.push('is-disabled');
+        } else if (isArmedDirect) {
+            pathBoxClasses.push('is-active');
         } else if (isActive) {
             pathBoxClasses.push(isFailover ? 'is-failover' : 'is-active');
         }
@@ -894,6 +935,8 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         const nodeClasses = ['timeline-node'];
         if (!isEnabled) {
             nodeClasses.push('is-disabled');
+        } else if (isArmedDirect) {
+            nodeClasses.push(isForcedThis ? 'is-forced' : 'is-active');
         } else if (isActive) {
             nodeClasses.push(isForcedThis ? 'is-forced' : 'is-active');
         } else if (isDown) {
@@ -907,11 +950,13 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
             : 'disabled';
         const nodeTitle = !isEnabled
             ? escapeHtml(t("status.off", {}, "Path is disabled"))
-            : (showTimeline
-                ? (isForcedThis
-                    ? escapeHtml(t("rules.auto_failover", {}, "Click to restore Auto"))
-                    : escapeHtml(t("rules.force_prio", { prio }, `Click to Force #${prio}`)))
-                : `#${prio}`);
+            : (isArmedDirect
+                ? escapeHtml(t("rules.dsr_direct_node_tooltip", { prio }, `Priority #${prio} (Origin reference). All enabled DSR Direct ingresses remain armed simultaneously on Exit.`))
+                : (showTimeline
+                    ? (isForcedThis
+                        ? escapeHtml(t("rules.auto_failover", {}, "Click to restore Auto"))
+                        : escapeHtml(t("rules.force_prio", { prio }, `Click to Force #${prio}`)))
+                    : `#${prio}`));
 
         const destPortText = escapeHtml(dest.port_range ? `${dest.port_range} (1:1)` : (dest.port || rule.port));
         const exitTargetDisplay = rawExitTarget ? (rawExitTarget.includes(':') ? `[${escapeHtml(rawExitTarget)}]` : escapeHtml(rawExitTarget)) : '';
@@ -921,8 +966,15 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         const effDsrEng = rawDestDsrEng === 'inherit' ? globalDsrEng : rawDestDsrEng;
         const isKtcBadge = Boolean(rawExitTarget && effDsrEng === 'kernel_tc' && !dest.proxy_protocol && !rawExitTarget.includes(':'));
         const ktcLive = lastRuntime?.dsr_exit_tc;
+        const ktcLiveEntries = Array.isArray(ktcLive?.entries) ? ktcLive.entries : null;
         const ktcLivePorts = Array.isArray(ktcLive?.ports) ? ktcLive.ports.map(Number) : null;
-        const ktcIsActive = Boolean(ktcLivePorts && ktcLivePorts.includes(Number(rule.port)));
+        const destBackendPortNum = Number(dest.port || rule.port);
+        const ktcIsActive = ktcLiveEntries
+            ? ktcLiveEntries.some(e =>
+                String(e.tunnel_ip || '').toLowerCase() === cleanTarget
+                && Number(e.backend_port) === destBackendPortNum
+            )
+            : Boolean(ktcLivePorts && ktcLivePorts.includes(Number(rule.port)));
         const ktcIsFallback = Boolean(isKtcBadge && !ktcIsActive && ktcLive?.warning);
         const ktcBadgeHtml = isKtcBadge
             ? (ktcIsFallback
@@ -1067,6 +1119,7 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="18" r="1.5"/></svg>
                         </span>
                         <span class="path-type-label ${isActive && isEnabled ? 'is-accent' : ''}">${escapeHtml(formatDestTypeLabel(dest.type))}</span>
+                        ${isArmedDirect ? `<span class="path-hop-tag" title="${escapeHtml(t("rules.dsr_direct_armed_tooltip", {}, "All enabled DSR Direct ingresses remain armed simultaneously on Exit so Origin failovers work with zero downtime."))}">${escapeHtml(t("rules.armed", {}, "ARMED"))}</span>` : ''}
                         ${rawExitTarget ? `<span class="path-hop-tag">3-HOP</span>` : ''}
                         ${isLbPool ? `<span class="lb-algo-pill" title="${escapeHtml(lbPoolTip)}">${escapeHtml(t("rules.lb_badge", {}, "LB"))} · ${escapeHtml(algoLabel)}</span><span class="lb-health-pill ${lbHealthCls}" title="${escapeHtml(lbPoolTip)}">${escapeHtml(t("rules.lb_pool_up", { healthy: lbHealthyCount, total: lbTotalEnabled }, `${lbHealthyCount}/${lbTotalEnabled} UP`))}</span>` : ''}
                         ${dest.is_relay ? `<span class="path-hop-tag" title="${escapeHtml(t("rules.relay_tooltip", {}, "Mid Server: The engine anchors on Priority 1 and only fails over here on outage, packet loss, or latency > 150ms."))}">${escapeHtml(t("rules.relay", {}, "RELAY"))}</span>` : ''}
@@ -1113,9 +1166,11 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         : "";
     const protoText = escapeHtml(String(rule.protocol || 'tcp+udp').replace('+', '/').toUpperCase());
     const modeChipHtml = sortedDests.length > 1
-        ? (forceOverride > 0
-            ? `<button type="button" class="mode-chip is-forced" onclick="handleOverrideChange(decodeURIComponent('${encodedId}'), 0)" title="${escapeHtml(t("rules.auto_failover", {}, "Click to restore Auto"))}">Forced #${forceOverride} ×</button>`
-            : `<span class="mode-chip is-auto" title="${escapeHtml(t("rules.auto_failover", {}, "Auto Failover"))}">Auto</span>`)
+        ? (isMultiDirectRule
+            ? `<span class="mode-chip is-auto" title="${escapeHtml(t("rules.dsr_direct_armed_tooltip", {}, "All enabled DSR Direct ingresses remain armed simultaneously on Exit so Origin failovers work with zero downtime."))}">${escapeHtml(t("rules.dsr_direct_always_on_mode", { count: multiDirectEnabledCount }, `Always-On (${multiDirectEnabledCount})`))}</span>`
+            : (forceOverride > 0
+                ? `<button type="button" class="mode-chip is-forced" onclick="handleOverrideChange(decodeURIComponent('${encodedId}'), 0)" title="${escapeHtml(t("rules.auto_failover", {}, "Click to restore Auto"))}">Forced #${forceOverride} ×</button>`
+                : `<span class="mode-chip is-auto" title="${escapeHtml(t("rules.auto_failover", {}, "Auto Failover"))}">Auto</span>`))
         : '';
     const policyBadgeHtml = sortedDests.length > 1 ? formatRulePolicyBadgeHtml(rule, rState) : '';
 
@@ -1180,6 +1235,7 @@ export function renderRuleListRow(rule, rulesState) {
     const sortedDests = (rule.destinations && rule.destinations.length > 0)
         ? [...rule.destinations].sort((a, b) => (a.priority || 1) - (b.priority || 1))
         : [{ priority: 1, type: 'haproxy', target: 'Not configured', port: rule.port }];
+    const isMultiDirectRule = isMultiIngressDsrDirectRule(rule);
 
     const copyPortSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
 
@@ -1194,8 +1250,10 @@ export function renderRuleListRow(rule, rulesState) {
         const isDown = (stat.status === 'failed' || stat.status === 'down' || (stat.packet_loss !== undefined && parseInt(stat.packet_loss) >= 100));
 
         const isEnabled = dest.enabled !== undefined ? Boolean(dest.enabled) : true;
+        const isArmedDirect = Boolean(isMultiDirectRule && isEnabled && String(dest.type || '').toLowerCase() === 'nftables_dsr_direct');
         let pillClass = 'rule-list-path-pill';
         if (!isEnabled) pillClass += ' is-disabled';
+        else if (isArmedDirect) pillClass += ' is-active';
         else if (isActive) pillClass += (isFailover ? ' is-failover' : ' is-active');
         if (isDown && isEnabled) pillClass += ' is-down';
 
@@ -1241,7 +1299,7 @@ export function renderRuleListRow(rule, rulesState) {
                 <span class="font-mono" style="color:var(--text-secondary); font-size:0.75rem;">${lbSummaryLabel}</span>
                 ${latText && isEnabled ? `<span class="font-mono" style="color:var(--accent-mint); font-size:0.72rem;">${latText}</span>` : ''}
                 ${isEnabled ? loss50Inline : ''}
-                ${isActive && isEnabled ? `<span style="font-size:0.68rem; font-weight:700; color:${isFailover ? 'var(--accent-amber)' : 'var(--accent-mint)'}; text-transform:uppercase;">${isFailover ? escapeHtml(t("status.failover", {}, "FAILOVER")) : escapeHtml(t("status.active", {}, "ACTIVE"))}</span>` : ''}
+                ${isArmedDirect ? `<span style="font-size:0.68rem; font-weight:700; color:var(--accent-mint); text-transform:uppercase;" title="${escapeHtml(t("rules.dsr_direct_armed_tooltip", {}, "All enabled DSR Direct ingresses remain armed simultaneously on Exit so Origin failovers work with zero downtime."))}">${escapeHtml(t("status.always_on", {}, "ALWAYS-ON"))}</span>` : (isActive && isEnabled ? `<span style="font-size:0.68rem; font-weight:700; color:${isFailover ? 'var(--accent-amber)' : 'var(--accent-mint)'}; text-transform:uppercase;">${isFailover ? escapeHtml(t("status.failover", {}, "FAILOVER")) : escapeHtml(t("status.active", {}, "ACTIVE"))}</span>` : '')}
                 <button type="button" 
                         class="btn-list-dest-toggle ${isEnabled ? 'is-enabled' : 'is-disabled'}" 
                         onclick="toggleDestinationEnabled(event, decodeURIComponent('${encodedId}'), ${prio})"
@@ -1715,7 +1773,13 @@ export async function handleOverrideChange(ruleId, val, fetchStatusCallback) {
                 targetPathBox.classList.add("is-saved");
                 setTimeout(() => targetPathBox.classList.remove("is-saved"), 1100);
             }
-            showToast(prioVal > 0 ? `Manually forced Priority #${prioVal}` : "Restored to Automatic Failover");
+            showToast(
+                isMultiIngressDsrDirectRule(rule)
+                    ? (prioVal > 0
+                        ? t("rules.dsr_direct_multi_override_toast", { prio: prioVal }, `Reference priority set to #${prioVal} (all enabled Exit ingresses remain armed)`)
+                        : t("rules.dsr_direct_multi_auto_toast", {}, "Restored reference priority to Auto (all enabled Exit ingresses remain armed)"))
+                    : (prioVal > 0 ? `Manually forced Priority #${prioVal}` : "Restored to Automatic Failover")
+            );
             if (typeof fetchStatusCallback === "function") {
                 setTimeout(() => fetchStatusCallback(), 1150);
             }
@@ -1811,6 +1875,9 @@ export async function toggleDestinationEnabled(event, ruleId, prio, fetchStatusC
             if (!newEnabled) {
                 statusChip.className = 'status-chip status-disabled';
                 if (labelSpan) labelSpan.textContent = t("status.off", {}, 'Off');
+            } else if (isMultiIngressDsrDirectRule(rule) && String(dest.type || '').toLowerCase() === 'nftables_dsr_direct') {
+                statusChip.className = 'status-chip status-healthy';
+                if (labelSpan) labelSpan.textContent = t("status.always_on", {}, 'ALWAYS-ON');
             } else {
                 statusChip.className = 'status-chip status-standby';
                 if (labelSpan) labelSpan.textContent = t("status.standby", {}, 'Standby');

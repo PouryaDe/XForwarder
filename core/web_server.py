@@ -34,6 +34,7 @@ from core.config_manager import (
     get_config_path, get_state_file_path, validate_rule,
     get_rule_port_bounds, ports_overlap, rules_ports_overlap,
     find_dsr_backend_conflict, apply_bulk_rules_patch, rename_rule_category,
+    consolidate_dsr_direct_rules,
     get_rule_effective_id, get_rule_all_ids, rule_matches_target_id, find_rule_index,
     _CONFIG_MUTATION_LOCK,
     export_config_data, import_config_data, is_valid_target,
@@ -1488,13 +1489,15 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
         found_dest["enabled"] = new_enabled
 
         active_prio_changed = False
+        new_active_dest = None
         if not new_enabled:
             if found_rule.get("force_override") == target_prio:
                 found_rule["force_override"] = 0
             if found_rule.get("active_priority") == target_prio:
                 enabled_dests = [d for d in found_rule.get("destinations", []) if d.get("enabled", True)]
                 if enabled_dests:
-                    found_rule["active_priority"] = enabled_dests[0].get("priority", 1)
+                    new_active_dest = enabled_dests[0]
+                    found_rule["active_priority"] = new_active_dest.get("priority", 1)
                     active_prio_changed = True
 
         if save_config(cfg):
@@ -1505,7 +1508,12 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                 }
             })
             sync_ok, sync_errors = sync_rules_and_notify(max_retries=2)
-            if active_prio_changed:
+            stay_dsr_direct = (
+                new_active_dest is not None
+                and str(found_dest.get("type", "")).lower().strip() == "nftables_dsr_direct"
+                and str(new_active_dest.get("type", "")).lower().strip() == "nftables_dsr_direct"
+            )
+            if active_prio_changed and not stay_dsr_direct:
                 _safe_flush_port_conntrack(found_rule.get("port", 0))
             self.send_json({
                 "ok": True,
@@ -2157,6 +2165,44 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                         flush_conntrack(fp)
                     except Exception:
                         pass
+            else:
+                sync_ok, sync_errors = True, []
+            res["sync_ok"] = sync_ok
+            res["sync_errors"] = sync_errors
+            self.send_json(res, status_code)
+            return
+
+        elif subpath == "/api/rules/consolidate-dsr-direct":
+            if not _require_scope(self, "write"):
+                return
+            if not isinstance(body, dict):
+                body = {}
+            raw_dry = body.get("dry_run", True)
+            if not isinstance(raw_dry, bool):
+                self.send_json({"ok": False, "error": "dry_run must be a boolean"}, 400)
+                return
+            with _CONFIG_MUTATION_LOCK:
+                cfg = load_config()
+                ok_cons, status_code, res = consolidate_dsr_direct_rules(
+                    cfg,
+                    dry_run=raw_dry,
+                    priority_order=body.get("priority_order"),
+                    category=body.get("category"),
+                    port=body.get("port"),
+                    exit_target=body.get("exit_target"),
+                )
+                if not ok_cons:
+                    self.send_json(res, status_code)
+                    return
+                state_updates = res.pop("state_updates", {}) or {}
+                removed_ids = res.get("removed_rule_ids") or []
+                if not raw_dry and res.get("merged_count", 0) > 0:
+                    if removed_ids:
+                        remove_state_rules(removed_ids)
+                    if state_updates:
+                        update_state_rules(state_updates)
+            if not raw_dry and res.get("merged_count", 0) > 0:
+                sync_ok, sync_errors = sync_rules_and_notify(max_retries=2)
             else:
                 sync_ok, sync_errors = True, []
             res["sync_ok"] = sync_ok

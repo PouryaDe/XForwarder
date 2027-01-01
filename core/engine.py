@@ -156,6 +156,7 @@ class XForwarderEngine:
         }
         self._last_dsr_ktc_ports: Set[int] = set()
         self._last_dsr_ktc_pairs: Set[Tuple[int, int]] = set()
+        self._last_dsr_ktc_entries: List[Dict[str, Any]] = []
         self._dsr_ktc_fallback_pending: bool = False
         self._dsr_ktc_fallback_ts: float = 0.0
         self._load_initial_runtime_state()
@@ -225,6 +226,10 @@ class XForwarderEngine:
                                     if seeded_ports:
                                         self._last_dsr_ktc_ports = seeded_ports
                                         self._last_dsr_ktc_pairs = {(p, p) for p in seeded_ports}
+                                if isinstance(ktc_rt.get("entries"), list):
+                                    self._last_dsr_ktc_entries = [
+                                        dict(e) for e in ktc_rt["entries"] if isinstance(e, dict)
+                                    ]
                             break
                 except Exception:
                     pass
@@ -242,6 +247,9 @@ class XForwarderEngine:
                 if seeded_pairs:
                     self._last_dsr_ktc_pairs = seeded_pairs
                     self._last_dsr_ktc_ports = {cp for (cp, _) in seeded_pairs}
+                    self._last_dsr_ktc_entries = [
+                        dict(e) for e in (tc_state.get("entries") or []) if isinstance(e, dict)
+                    ]
             except Exception:
                 pass
 
@@ -1637,13 +1645,33 @@ class XForwarderEngine:
             if tgt_lat_val is None:
                 tgt_lat_val = tgt_info.get("latency_ms")
 
-            # Conntrack is flushed on hard outages, overrides, or explicit/lossy SLA breaches
+            # Conntrack is flushed on hard outages, overrides, or explicit/lossy SLA breaches.
+            # On multi-ingress `nftables_dsr_direct` rules, all enabled ingresses stay armed simultaneously,
+            # so avoid flushing shared port conntrack when shifting priority between two armed direct entries.
+            dest_types_by_prio: Dict[int, str] = {}
+            for d_m in destinations:
+                try:
+                    dest_types_by_prio[int(d_m.get("priority", 1))] = str(d_m.get("type", "haproxy")).lower().strip()
+                except (TypeError, ValueError):
+                    pass
+            enabled_direct_count = sum(
+                1 for d_m in enabled_dests
+                if str(d_m.get("type", "")).lower().strip() == "nftables_dsr_direct"
+            )
+            is_multi_direct_stay = (
+                enabled_direct_count >= 2
+                and dest_types_by_prio.get(int(current_active)) == "nftables_dsr_direct"
+                and dest_types_by_prio.get(int(target_active)) == "nftables_dsr_direct"
+            )
             is_crit = (
-                decision_reason in ("critical", "disabled_active_fallback", "override")
-                or (
-                    decision_reason == "sla_breach"
-                    and (bool(pol_params.get("flush_on_threshold_breach", False)) or curr_loss_val >= 15.0 or curr_stat_str in ("failed", "critical"))
+                (
+                    decision_reason in ("critical", "disabled_active_fallback", "override")
+                    or (
+                        decision_reason == "sla_breach"
+                        and (bool(pol_params.get("flush_on_threshold_breach", False)) or curr_loss_val >= 15.0 or curr_stat_str in ("failed", "critical"))
+                    )
                 )
+                and not (is_multi_direct_stay and decision_reason != "override")
             )
             self._hot_toggle_rule_priority(rule, old_prio=current_active, new_prio=target_active, is_critical=is_crit)
 
@@ -1880,6 +1908,37 @@ class XForwarderEngine:
                 f'        tcp flags syn {ip_kw} {dir_kw} {clean_target} return'
             )
 
+    @staticmethod
+    def _get_enabled_dsr_direct_dests(
+        rule: Dict[str, Any],
+        primary_dest: Optional[Dict[str, Any]] = None
+    ) -> List[Dict[str, Any]]:
+        """
+        Returns all enabled `nftables_dsr_direct` destinations for a rule so Exit servers
+        keep every ingress tunnel armed simultaneously. When `primary_dest` is supplied,
+        it is placed first so active-priority settings win on accidental duplicate keys.
+        """
+        ordered: List[Dict[str, Any]] = []
+        if primary_dest is not None and primary_dest.get("enabled", True):
+            if str(primary_dest.get("type", "")).lower().strip() == "nftables_dsr_direct":
+                ordered.append(primary_dest)
+        rest: List[Tuple[int, int, Dict[str, Any]]] = []
+        for idx, d_item in enumerate(rule.get("destinations") or []):
+            if not isinstance(d_item, dict) or not d_item.get("enabled", True):
+                continue
+            if d_item is primary_dest:
+                continue
+            if str(d_item.get("type", "")).lower().strip() != "nftables_dsr_direct":
+                continue
+            try:
+                p_val = int(d_item.get("priority", 99) or 99)
+            except (TypeError, ValueError):
+                p_val = 99
+            rest.append((p_val, idx, d_item))
+        rest.sort(key=lambda t: (t[0], t[1]))
+        ordered.extend(item for _, _, item in rest)
+        return ordered
+
     def sync_firewall_and_proxies(self) -> Tuple[bool, List[str]]:
         wan_iface = self._detect_wan_interface()
         haproxy_entries = []
@@ -1900,6 +1959,7 @@ class XForwarderEngine:
         nft_extra_forward_rules = []
         nft_mangle_prerouting_rules = []
         dsr_direct_items: List[Dict[str, Any]] = []
+        seen_dsr_direct_keys: Set[Tuple[str, str, int]] = set()
         dsr_direct_iface_peers: Dict[str, Set[str]] = {}
         seen_snat: Set[Tuple[str, str, str]] = set()
         seen_dsr_mss: Set[Tuple[str, str]] = set()
@@ -1928,9 +1988,10 @@ class XForwarderEngine:
             if not d_pre:
                 d_pre = next((d for d in rule.get("destinations", []) if d.get("enabled", True)), None)
             if d_pre and str(d_pre.get("type", "")).lower().strip() == "nftables_dsr_direct":
-                in_if = str(d_pre.get("ingress_iface") or "").strip()
-                if in_if and IFACE_NAME_REGEX.match(in_if):
-                    dsr_direct_ifaces_set.add(in_if)
+                for direct_pre in self._get_enabled_dsr_direct_dests(rule, primary_dest=d_pre):
+                    in_if = str(direct_pre.get("ingress_iface") or "").strip()
+                    if in_if and IFACE_NAME_REGEX.match(in_if):
+                        dsr_direct_ifaces_set.add(in_if)
         dsr_direct_slot_map: Dict[str, Tuple[int, int, str]] = {
             iface_name: (
                 DSR_DIRECT_TABLE_BASE + idx,
@@ -2164,66 +2225,84 @@ class XForwarderEngine:
                                 f'        {tun_in_match}ip saddr {clean_target} udp sport {backend_p} counter name cnt_out_{client_p}'
                             )
                 elif dest_type == "nftables_dsr_direct":
-                    if is_ipv6 or port_range or excl_expr or proto not in ("tcp", "both") or not port or port == web_port:
+                    if port_range or excl_expr or proto not in ("tcp", "both") or not port or port == web_port:
                         continue
                     try:
                         client_p = int(port)
-                        backend_p = int(target_port or port)
                     except (TypeError, ValueError):
                         continue
-                    if not (1 <= client_p <= 65535 and 1 <= backend_p <= 65535):
+                    if not (1 <= client_p <= 65535):
                         continue
-                    spoof_ip = str(dest.get("spoof_ip") or "").strip().strip("[]")
-                    try:
-                        if not spoof_ip or ipaddress.ip_address(spoof_ip).version != 4:
-                            continue
-                    except ValueError:
-                        continue
-                    ingress_iface = str(dest.get("ingress_iface") or "").strip()
-                    if not ingress_iface or ingress_iface not in dsr_direct_slot_map:
-                        continue
-                    _, _, fwmark = dsr_direct_slot_map[ingress_iface]
-                    dsr_direct_iface_peers.setdefault(ingress_iface, set()).add(spoof_ip)
-                    dsr_ifaces.add(wan_iface)
-                    dsr_ifaces.add(ingress_iface)
-                    dsr_mss = self._detect_dsr_mss(wan_iface, ingress_iface, "ip")
-                    raw_exit = str(dest.get("exit_target") or "").strip().strip("[]")
-                    exit_ip_obj = None
-                    exit_p = client_p
-                    exit_valid = False
-                    if raw_exit:
+                    for d_item in self._get_enabled_dsr_direct_dests(rule, primary_dest=dest):
+                        d_target_raw = str(d_item.get("target", "")).strip().strip("[]")
                         try:
-                            cand_ip = ipaddress.ip_address(raw_exit)
-                            cand_p = int(dest.get("exit_port") or client_p)
-                            is_self_loop = (raw_exit == clean_target and cand_p == backend_p)
-                            if 1 <= cand_p <= 65535 and not is_self_loop:
-                                exit_ip_obj = cand_ip
-                                exit_p = cand_p
-                                exit_valid = True
-                        except (ValueError, TypeError):
-                            pass
-                    send_proxy = bool(dest.get("proxy_protocol", False) or dest.get("send_proxy", False))
-                    raw_dest_eng = str(dest.get("dsr_exit_engine") or "inherit").strip().lower()
-                    eff_engine = global_dsr_engine if raw_dest_eng not in ("haproxy", "kernel_tc") else raw_dest_eng
-                    if not exit_valid or send_proxy or exit_ip_obj is None or exit_ip_obj.version != 4:
-                        eff_engine = "haproxy"
-                    dsr_direct_items.append({
-                        "client_p": client_p,
-                        "backend_p": backend_p,
-                        "proto": proto,
-                        "clean_target": clean_target,
-                        "canonical_target": str(target_ip_obj),
-                        "spoof_ip": spoof_ip,
-                        "ingress_iface": ingress_iface,
-                        "fwmark": fwmark,
-                        "dsr_mss": int(dsr_mss),
-                        "raw_exit": raw_exit if exit_valid else "",
-                        "exit_ip_obj": exit_ip_obj if exit_valid else None,
-                        "exit_p": exit_p,
-                        "send_proxy": send_proxy,
-                        "comment_clean": comment_clean,
-                        "eff_engine": eff_engine,
-                    })
+                            d_ip_obj = ipaddress.ip_address(d_target_raw)
+                        except ValueError:
+                            continue
+                        if d_ip_obj.version != 4:
+                            continue
+                        try:
+                            backend_p = int(d_item.get("port") or client_p)
+                        except (TypeError, ValueError):
+                            continue
+                        if not (1 <= backend_p <= 65535):
+                            continue
+                        spoof_ip = str(d_item.get("spoof_ip") or "").strip().strip("[]")
+                        try:
+                            if not spoof_ip or ipaddress.ip_address(spoof_ip).version != 4:
+                                continue
+                        except ValueError:
+                            continue
+                        ingress_iface = str(d_item.get("ingress_iface") or "").strip()
+                        if not ingress_iface or ingress_iface not in dsr_direct_slot_map:
+                            continue
+                        direct_key = (ingress_iface, d_target_raw, backend_p)
+                        if direct_key in seen_dsr_direct_keys:
+                            continue
+                        seen_dsr_direct_keys.add(direct_key)
+                        _, _, fwmark = dsr_direct_slot_map[ingress_iface]
+                        dsr_direct_iface_peers.setdefault(ingress_iface, set()).add(spoof_ip)
+                        dsr_ifaces.add(wan_iface)
+                        dsr_ifaces.add(ingress_iface)
+                        dsr_mss = self._detect_dsr_mss(wan_iface, ingress_iface, "ip")
+                        raw_exit = str(d_item.get("exit_target") or "").strip().strip("[]")
+                        exit_ip_obj = None
+                        exit_p = client_p
+                        exit_valid = False
+                        if raw_exit:
+                            try:
+                                cand_ip = ipaddress.ip_address(raw_exit)
+                                cand_p = int(d_item.get("exit_port") or client_p)
+                                is_self_loop = (raw_exit == d_target_raw and cand_p == backend_p)
+                                if 1 <= cand_p <= 65535 and not is_self_loop:
+                                    exit_ip_obj = cand_ip
+                                    exit_p = cand_p
+                                    exit_valid = True
+                            except (ValueError, TypeError):
+                                pass
+                        send_proxy = bool(d_item.get("proxy_protocol", False) or d_item.get("send_proxy", False))
+                        raw_dest_eng = str(d_item.get("dsr_exit_engine") or "inherit").strip().lower()
+                        eff_engine = global_dsr_engine if raw_dest_eng not in ("haproxy", "kernel_tc") else raw_dest_eng
+                        if not exit_valid or send_proxy or exit_ip_obj is None or exit_ip_obj.version != 4:
+                            eff_engine = "haproxy"
+                        d_comment_clean = str(d_item.get("comment") or rule.get("id") or f"Port {port_range or port}").replace("\n", " ").replace("\r", "")
+                        dsr_direct_items.append({
+                            "client_p": client_p,
+                            "backend_p": backend_p,
+                            "proto": proto,
+                            "clean_target": d_target_raw,
+                            "canonical_target": str(d_ip_obj),
+                            "spoof_ip": spoof_ip,
+                            "ingress_iface": ingress_iface,
+                            "fwmark": fwmark,
+                            "dsr_mss": int(dsr_mss),
+                            "raw_exit": raw_exit if exit_valid else "",
+                            "exit_ip_obj": exit_ip_obj if exit_valid else None,
+                            "exit_p": exit_p,
+                            "send_proxy": send_proxy,
+                            "comment_clean": d_comment_clean,
+                            "eff_engine": eff_engine,
+                        })
                 elif dest_type == "nftables_dsr_relay":
                     spoof_ip = str(dest.get("spoof_ip") or "").strip().strip("[]")
                     try:
@@ -2652,6 +2731,7 @@ class XForwarderEngine:
 
         prev_ktc_pairs = set(getattr(self, "_last_dsr_ktc_pairs", set()))
         prev_ktc_ports = set(getattr(self, "_last_dsr_ktc_ports", set()))
+        prev_ktc_entries = list(getattr(self, "_last_dsr_ktc_entries", []))
         if not prev_ktc_pairs and prev_ktc_ports:
             prev_ktc_pairs = {(p, p) for p in prev_ktc_ports}
 
@@ -2673,17 +2753,30 @@ class XForwarderEngine:
                 flush_conntrack(rb_port, proto="tcp")
             if not active_ktc_entries and (prev_ktc_pairs or os.path.isfile(DSR_TC_STATE_PATH)):
                 cleanup_dsr_exit_tc()
+            dedup_ktc: Dict[Tuple[str, int], Dict[str, Any]] = {}
+            for e_ktc in active_ktc_entries:
+                dedup_ktc[(str(e_ktc["tunnel_ip"]), int(e_ktc["backend_port"]))] = {
+                    "tunnel_ip": str(e_ktc["tunnel_ip"]),
+                    "backend_port": int(e_ktc["backend_port"]),
+                    "spoof_ip": str(e_ktc["spoof_ip"]),
+                    "client_port": int(e_ktc["client_port"]),
+                }
+            ktc_rt_entries = [dedup_ktc[k] for k in sorted(dedup_ktc)]
+            ktc_rt_tunnel_ips = sorted({e["tunnel_ip"] for e in ktc_rt_entries})
             self._last_dsr_ktc_pairs = set(active_ktc_pairs)
             self._last_dsr_ktc_ports = set(active_ktc_ports)
-            ktc_rt_active = bool(active_ktc_entries)
-            ktc_rt_entries_count = len(active_ktc_entries)
+            self._last_dsr_ktc_entries = list(ktc_rt_entries)
+            ktc_rt_active = bool(ktc_rt_entries)
+            ktc_rt_entries_count = len(ktc_rt_entries)
             ktc_rt_ports = sorted(active_ktc_ports)
             ktc_rt_pairs = [[cp, bp] for (cp, bp) in sorted(active_ktc_pairs)]
         else:
             if active_ktc_entries and not had_ktc_state_before:
                 cleanup_dsr_exit_tc()
+            ktc_rt_entries = list(prev_ktc_entries)
+            ktc_rt_tunnel_ips = sorted({str(e.get("tunnel_ip") or "") for e in ktc_rt_entries if e.get("tunnel_ip")})
             ktc_rt_active = bool(prev_ktc_pairs)
-            ktc_rt_entries_count = len(prev_ktc_pairs)
+            ktc_rt_entries_count = len(ktc_rt_entries) if ktc_rt_entries else len(prev_ktc_pairs)
             ktc_rt_ports = sorted({cp for (cp, _) in prev_ktc_pairs})
             ktc_rt_pairs = [[cp, bp] for (cp, bp) in sorted(prev_ktc_pairs)]
 
@@ -2693,6 +2786,8 @@ class XForwarderEngine:
             "entry_count": ktc_rt_entries_count,
             "ports": ktc_rt_ports,
             "port_pairs": ktc_rt_pairs,
+            "tunnel_ips": ktc_rt_tunnel_ips,
+            "entries": ktc_rt_entries,
             "warning": str(self.runtime_state.get("dsr_exit_tc_warning") or ""),
         }
 

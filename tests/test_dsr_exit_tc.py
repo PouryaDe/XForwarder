@@ -357,6 +357,53 @@ class TestDSRExitTCController(unittest.TestCase):
             self.assertEqual(err_map, "map boom")
             self.assertEqual(detached, ["eth0"])
 
+    def test_multi_ingress_three_tunnels_same_backend_port_no_overwrite_or_wrong_prune(self):
+        # 3 distinct tunnel IPs sharing client_port=4001, backend_port=4001, spoof_ip=79.175.189.52
+        entries_3 = [
+            {"tunnel_ip": "10.80.27.2", "backend_port": 4001, "spoof_ip": "79.175.189.52", "client_port": 4001},
+            {"tunnel_ip": "10.92.27.2", "backend_port": 4001, "spoof_ip": "79.175.189.52", "client_port": 4001},
+            {"tunnel_ip": "10.88.27.2", "backend_port": 4001, "spoof_ip": "79.175.189.52", "client_port": 4001},
+        ]
+        norm = tc_mod._normalize_entries(entries_3)
+        self.assertEqual(len(norm), 3)
+        self.assertEqual([e["tunnel_ip"] for e in norm], ["10.80.27.2", "10.88.27.2", "10.92.27.2"])
+
+        store = {}
+        k_gre = tc_mod.pack_spoof_key("10.80.27.2", 4001)
+        k_bpf = tc_mod.pack_spoof_key("10.92.27.2", 4001)
+        k_tcp = tc_mod.pack_spoof_key("10.88.27.2", 4001)
+        self.assertEqual(len({k_gre, k_bpf, k_tcp}), 3)
+
+        def fake_get_next(fd, key, key_size=8):
+            keys = list(store.keys())
+            if key is None:
+                return keys[0] if keys else None
+            idx = keys.index(key)
+            return keys[idx + 1] if idx + 1 < len(keys) else None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = os.path.join(tmp, "dsr_exit_tc.json")
+            with open(state_path, "w", encoding="utf-8") as f:
+                json.dump({"pin_path": "/sys/fs/bpf/tc/globals/xfwd_dsr_spoof", "entries": []}, f)
+            with patch.object(tc_mod.sys, "platform", "linux"), \
+                 patch.object(tc_mod, "_bpf_obj_get", return_value=7), \
+                 patch.object(tc_mod, "_bpf_map_get_next_key", side_effect=fake_get_next), \
+                 patch.object(tc_mod, "_bpf_map_update", side_effect=lambda fd, k, v, fl: store.__setitem__(k, v)), \
+                 patch.object(tc_mod, "_bpf_map_delete", side_effect=lambda fd, k: store.pop(k, None)), \
+                 patch.object(tc_mod.os, "close"):
+                ok1, err1 = tc_mod.prune_dsr_exit_tc_map(entries_3, state_path=state_path)
+                self.assertTrue(ok1, err1)
+                self.assertEqual(set(store.keys()), {k_gre, k_bpf, k_tcp})
+                saved1 = json.load(open(state_path, encoding="utf-8"))
+                self.assertEqual(len(saved1["entries"]), 3)
+
+                # Removing tcptun27 must prune ONLY k_tcp while preserving gre27 and bpftun27
+                ok2, err2 = tc_mod.prune_dsr_exit_tc_map(entries_3[:2], state_path=state_path)
+                self.assertTrue(ok2, err2)
+                self.assertEqual(set(store.keys()), {k_gre, k_bpf})
+                saved2 = json.load(open(state_path, encoding="utf-8"))
+                self.assertEqual([e["tunnel_ip"] for e in saved2["entries"]], ["10.80.27.2", "10.92.27.2"])
+
 
 if __name__ == "__main__":
     unittest.main()

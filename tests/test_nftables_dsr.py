@@ -3044,5 +3044,338 @@ class TestDSRExitKernelTC(unittest.TestCase):
             self.assertEqual(saved_box.get("default_dsr_exit_engine"), "kernel_tc")
 
 
+class TestDSRDirectMultiIngress(unittest.TestCase):
+    def _make_multi_rule(self, port=4001, engine="kernel_tc", exit_port=None, proto="tcp", active_priority=1):
+        ep = exit_port if exit_port is not None else port
+        return {
+            "id": f"rule-{port}",
+            "port": port,
+            "protocol": proto,
+            "category": "KINGX",
+            "active_priority": active_priority,
+            "created_at": 1700000000.0,
+            "destinations": [
+                {
+                    "priority": 1,
+                    "type": "nftables_dsr_direct",
+                    "target": "10.80.27.2",
+                    "port": port,
+                    "spoof_ip": "79.175.189.52",
+                    "ingress_iface": "gre27",
+                    "exit_target": "152.53.154.167",
+                    "exit_port": ep,
+                    "dsr_exit_engine": engine,
+                    "enabled": True,
+                },
+                {
+                    "priority": 2,
+                    "type": "nftables_dsr_direct",
+                    "target": "10.92.27.2",
+                    "port": port,
+                    "spoof_ip": "79.175.189.52",
+                    "ingress_iface": "bpftun27",
+                    "exit_target": "152.53.154.167",
+                    "exit_port": ep,
+                    "dsr_exit_engine": engine,
+                    "enabled": True,
+                },
+                {
+                    "priority": 3,
+                    "type": "nftables_dsr_direct",
+                    "target": "10.88.27.2",
+                    "port": port,
+                    "spoof_ip": "79.175.189.52",
+                    "ingress_iface": "tcptun27",
+                    "exit_target": "152.53.154.167",
+                    "exit_port": ep,
+                    "dsr_exit_engine": engine,
+                    "enabled": True,
+                },
+            ],
+        }
+
+    def _capture_sync(self, cfg, engine_override=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            state_path = os.path.join(tmp, "state.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(cfg, f)
+            captured = {}
+
+            def fake_apply_nft(dnat_rules, **kwargs):
+                captured["dnat"] = dnat_rules
+                captured["kwargs"] = kwargs
+                captured["ruleset"] = generate_nftables_ruleset(
+                    dnat_rules,
+                    rule_ports=kwargs.get("rule_ports"),
+                    enable_ipv6=False,
+                    rule_ranges=kwargs.get("rule_ranges"),
+                    custom_oifs=kwargs.get("custom_oifs"),
+                    raw_rules=kwargs.get("raw_rules"),
+                    snat_rules=kwargs.get("snat_rules"),
+                    dsr_mss_rules=kwargs.get("dsr_mss_rules"),
+                    has_untracked=kwargs.get("has_untracked", False),
+                    input_rules=kwargs.get("input_rules"),
+                    raw_output_rules=kwargs.get("raw_output_rules"),
+                    route_output_rules=kwargs.get("route_output_rules"),
+                    raw_postrouting_rules=kwargs.get("raw_postrouting_rules"),
+                    extra_forward_rules=kwargs.get("extra_forward_rules"),
+                    mangle_prerouting_rules=kwargs.get("mangle_prerouting_rules"),
+                )
+                return True, None, captured["ruleset"]
+
+            eng = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            tc_ret = engine_override if engine_override is not None else (True, None)
+            with patch("core.engine.ensure_dsr_exit_tc", return_value=tc_ret) as mock_tc, \
+                 patch("core.engine.prune_dsr_exit_tc_map", return_value=(True, None)) as mock_prune, \
+                 patch("core.engine.apply_nftables", side_effect=fake_apply_nft), \
+                 patch("core.engine.apply_haproxy", return_value=(True, None)) as mock_ha, \
+                 patch("core.engine.apply_nginx", return_value=(True, None)), \
+                 patch("core.engine._supports_ip_transparent", return_value=True), \
+                 patch.object(eng, "_detect_wan_ip", return_value="206.71.158.25"):
+                ok, errs = eng.sync_firewall_and_proxies()
+            captured["ok"] = ok
+            captured["errs"] = errs
+            captured["tc_calls"] = mock_tc.call_args_list
+            captured["prune_calls"] = mock_prune.call_args_list
+            captured["ha_entries"] = mock_ha.call_args[0][0]
+            captured["dsr_exit_tc"] = eng.runtime_state.get("dsr_exit_tc", {})
+            return captured
+
+    def test_multi_ingress_kernel_tc_arms_all_three_simultaneously(self):
+        cfg = {
+            "schema_version": 3,
+            "wan_interface": "eth0",
+            "default_dsr_exit_engine": "kernel_tc",
+            "rules": [self._make_multi_rule(port=4001, engine="kernel_tc", active_priority=1)],
+        }
+        res = self._capture_sync(cfg)
+        self.assertTrue(res["ok"], res["errs"])
+        self.assertEqual(res["ha_entries"], [])
+
+        rs = res["ruleset"]
+        routes = res["kwargs"]["dsr_direct_routes"]
+        self.assertEqual({r["iface"] for r in routes}, {"bpftun27", "gre27", "tcptun27"})
+        marks = {r["iface"]: r["fwmark"] for r in routes}
+        self.assertEqual(len(set(marks.values())), 3)
+
+        for iface, tun_ip in (("gre27", "10.80.27.2"), ("bpftun27", "10.92.27.2"), ("tcptun27", "10.88.27.2")):
+            self.assertIn(f'iifname "{iface}" ip daddr {tun_ip} tcp dport 4001 dnat to 152.53.154.167:4001', rs)
+            self.assertIn(f'ip daddr {tun_ip} tcp dport 4001 iifname != "{iface}" drop', rs)
+            self.assertIn(f'iifname "{iface}" tcp option maxseg size >', rs)
+            self.assertIn(f'oifname "{iface}" tcp option maxseg size >', rs)
+            self.assertIn(
+                f'ct state new iifname "{iface}" ip daddr {tun_ip} tcp dport 4001 ct mark set {marks[iface]}',
+                rs,
+            )
+
+        # All 3 tunnel IPs sent to ensure_dsr_exit_tc and prune_dsr_exit_tc_map despite active_priority=1
+        self.assertEqual(len(res["tc_calls"]), 1)
+        tc_entries = res["tc_calls"][0].args[1]
+        self.assertEqual({e["tunnel_ip"] for e in tc_entries}, {"10.80.27.2", "10.92.27.2", "10.88.27.2"})
+        prune_entries = res["prune_calls"][0].args[0]
+        self.assertEqual({e["tunnel_ip"] for e in prune_entries}, {"10.80.27.2", "10.92.27.2", "10.88.27.2"})
+
+        ktc_rt = res["dsr_exit_tc"]
+        self.assertTrue(ktc_rt["active"])
+        self.assertEqual(ktc_rt["entry_count"], 3)
+        self.assertEqual(ktc_rt["ports"], [4001])
+        self.assertEqual(ktc_rt["tunnel_ips"], ["10.80.27.2", "10.88.27.2", "10.92.27.2"])
+        self.assertEqual(len(ktc_rt["entries"]), 3)
+        self.assertEqual(rs.count("counter cnt_in_4001 { }"), 1)
+        self.assertEqual(rs.count("counter cnt_out_4001 { }"), 1)
+
+    def test_multi_ingress_port_translation_and_hybrid_both_no_counter_collision(self):
+        cfg = {
+            "schema_version": 3,
+            "wan_interface": "eth0",
+            "default_dsr_exit_engine": "kernel_tc",
+            "rules": [self._make_multi_rule(port=4001, engine="kernel_tc", exit_port=5001, proto="both")],
+        }
+        res = self._capture_sync(cfg)
+        self.assertTrue(res["ok"], res["errs"])
+        rs = res["ruleset"]
+        self.assertEqual(rs.count("counter cnt_in_4001 { }"), 1)
+        self.assertEqual(rs.count("counter cnt_out_4001 { }"), 1)
+        for iface, tun_ip in (("gre27", "10.80.27.2"), ("bpftun27", "10.92.27.2"), ("tcptun27", "10.88.27.2")):
+            self.assertIn(f'iifname "{iface}" ip daddr {tun_ip} tcp dport 4001 dnat to 152.53.154.167:5001', rs)
+            self.assertIn(f'iifname "{iface}" ip daddr {tun_ip} udp dport 4001 dnat to 152.53.154.167:5001', rs)
+
+    def test_multi_ingress_haproxy_fallback_distinct_listeners_and_counters(self):
+        cfg = {
+            "schema_version": 3,
+            "wan_interface": "eth0",
+            "default_dsr_exit_engine": "kernel_tc",
+            "rules": [self._make_multi_rule(port=4001, engine="kernel_tc")],
+        }
+        res = self._capture_sync(cfg, engine_override=(False, "clang missing"))
+        self.assertTrue(res["ok"], res["errs"])
+        ha_txt = "\n".join(res["ha_entries"])
+        for tun_ip, slug in (("10.80.27.2", "10_80_27_2"), ("10.88.27.2", "10_88_27_2"), ("10.92.27.2", "10_92_27_2")):
+            self.assertIn(f"listen dsr_exit_4001_4001_{slug}", ha_txt)
+            self.assertIn(f"bind {tun_ip}:4001 transparent", ha_txt)
+        rs = res["ruleset"]
+        self.assertEqual(rs.count("counter cnt_in_4001 { }"), 1)
+        self.assertEqual(rs.count("counter cnt_out_4001 { }"), 1)
+        for iface, tun_ip in (("gre27", "10.80.27.2"), ("bpftun27", "10.92.27.2"), ("tcptun27", "10.88.27.2")):
+            self.assertIn(f'iifname "{iface}" ip daddr {tun_ip} tcp dport 4001 notrack', rs)
+            self.assertIn(f'ip daddr {tun_ip} tcp dport 4001 iifname != "{iface}" drop', rs)
+            self.assertIn(f'oifname "eth0" ip saddr {tun_ip} tcp sport 4001', rs)
+
+    def test_validation_overlap_and_intra_rule_conflict_checks(self):
+        multi = self._make_multi_rule(port=4001, engine="kernel_tc")
+        ok_v, err_v = validate_rule(multi)
+        self.assertTrue(ok_v, err_v)
+        self.assertIsNone(find_dsr_backend_conflict(multi, []))
+
+        # Disjoint ingress_iface coexists; overlapping legacy single rule conflicts
+        other_panel = {
+            "id": "rule-4001-other",
+            "port": 4001,
+            "protocol": "tcp",
+            "destinations": [{
+                "priority": 1, "type": "nftables_dsr_direct", "target": "10.99.1.2", "port": 4001,
+                "spoof_ip": "198.51.100.77", "ingress_iface": "esp99", "enabled": True,
+            }],
+        }
+        legacy_gre = {
+            "id": "rule-4001-gre27",
+            "port": 4001,
+            "protocol": "tcp",
+            "destinations": [{
+                "priority": 1, "type": "nftables_dsr_direct", "target": "10.80.27.2", "port": 4001,
+                "spoof_ip": "79.175.189.52", "ingress_iface": "gre27", "enabled": True,
+            }],
+        }
+        self.assertFalse(rules_ports_overlap(multi, other_panel))
+        self.assertTrue(rules_ports_overlap(multi, legacy_gre))
+
+        # Intra-rule duplicate (target, backend_port) must be rejected
+        dup_multi = json.loads(json.dumps(multi))
+        dup_multi["destinations"][1]["target"] = "10.80.27.2"
+        self.assertIsNotNone(find_dsr_backend_conflict(dup_multi, []))
+
+    def test_non_direct_active_dest_keeps_single_active_priority_behavior(self):
+        cfg = {
+            "schema_version": 3,
+            "wan_interface": "eth0",
+            "rules": [{
+                "id": "rule-4001",
+                "port": 4001,
+                "protocol": "tcp",
+                "active_priority": 1,
+                "destinations": [
+                    {"priority": 1, "type": "nftables_dsr_synack", "target": "10.80.27.2", "port": 4001, "spoof_ip": "79.175.189.52", "tunnel_iface": "gre27", "enabled": True},
+                    {"priority": 2, "type": "nftables_dsr_direct", "target": "10.92.27.2", "port": 4001, "spoof_ip": "79.175.189.52", "ingress_iface": "bpftun27", "exit_target": "152.53.154.167", "enabled": True},
+                ],
+            }],
+        }
+        res = self._capture_sync(cfg)
+        self.assertTrue(res["ok"], res["errs"])
+        self.assertEqual(res["kwargs"].get("dsr_direct_routes") or [], [])
+        self.assertEqual(res["tc_calls"], [])
+
+    def test_consolidate_dsr_direct_rules_dry_run_apply_and_skip_conflict(self):
+        from core.config_manager import consolidate_dsr_direct_rules
+
+        def _legacy(rid, tun_ip, iface, created_at):
+            return {
+                "id": rid,
+                "port": 4001,
+                "protocol": "tcp",
+                "category": "KINGX",
+                "active_priority": 1,
+                "created_at": created_at,
+                "destinations": [{
+                    "priority": 1,
+                    "type": "nftables_dsr_direct",
+                    "target": tun_ip,
+                    "port": 4001,
+                    "spoof_ip": "79.175.189.52",
+                    "ingress_iface": iface,
+                    "exit_target": "152.53.154.167",
+                    "exit_port": 4001,
+                    "dsr_exit_engine": "kernel_tc",
+                    "enabled": True,
+                }],
+            }
+
+        cfg = {
+            "schema_version": 3,
+            "rules": [
+                _legacy("rule-4001", "10.88.27.2", "tcptun27", 1700000010.0),
+                _legacy("rule-4001-bpf27", "10.92.27.2", "bpftun27", 1700000020.0),
+                _legacy("rule-4001-gre27", "10.80.27.2", "gre27", 1700000005.0),
+            ],
+        }
+        ok_dry, st_dry, res_dry = consolidate_dsr_direct_rules(
+            cfg, dry_run=True, priority_order=["gre27", "bpftun27", "tcptun27"]
+        )
+        self.assertTrue(ok_dry)
+        self.assertEqual(st_dry, 200)
+        self.assertEqual(res_dry["merged_count"], 1)
+        self.assertEqual(res_dry["before_count"], 3)
+        self.assertEqual(res_dry["after_count"], 1)
+        self.assertEqual([d["ingress_iface"] for d in res_dry["merged_groups"][0]["destinations"]], ["gre27", "bpftun27", "tcptun27"])
+        # dry_run must not mutate cfg
+        self.assertEqual(len(cfg["rules"]), 3)
+
+        with patch("core.config_manager._write_pre_mutation_backup", return_value="config.json.bak.1"), \
+             patch("core.config_manager.save_config", return_value=True):
+            ok_ap, st_ap, res_ap = consolidate_dsr_direct_rules(
+                cfg, dry_run=False, priority_order=["gre27", "bpftun27", "tcptun27"]
+            )
+        self.assertTrue(ok_ap)
+        self.assertEqual(st_ap, 200)
+        self.assertEqual(res_ap["backup"], "config.json.bak.1")
+        self.assertEqual(len(cfg["rules"]), 1)
+        merged = cfg["rules"][0]
+        self.assertEqual(merged["id"], "rule-4001")
+        self.assertEqual(merged["category"], "KINGX")
+        self.assertEqual(merged["created_at"], 1700000005.0)
+        self.assertEqual(
+            [(d["priority"], d["ingress_iface"], d["target"]) for d in merged["destinations"]],
+            [(1, "gre27", "10.80.27.2"), (2, "bpftun27", "10.92.27.2"), (3, "tcptun27", "10.88.27.2")],
+        )
+
+        # Duplicate endpoint across rules must be skipped safely
+        bad_cfg = {
+            "schema_version": 3,
+            "rules": [
+                _legacy("rule-4001", "10.80.27.2", "gre27", 1.0),
+                _legacy("rule-4001-dup", "10.80.27.2", "bpftun27", 2.0),
+            ],
+        }
+        ok_sk, _, res_sk = consolidate_dsr_direct_rules(bad_cfg, dry_run=True)
+        self.assertTrue(ok_sk)
+        self.assertEqual(res_sk["merged_count"], 0)
+        self.assertEqual(res_sk["skipped_count"], 1)
+
+    def test_multi_ingress_failover_does_not_flush_shared_port_conntrack(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            state_path = os.path.join(tmp, "state.json")
+            rule = self._make_multi_rule(port=4001, engine="kernel_tc", active_priority=1)
+            cfg = {"schema_version": 3, "wan_interface": "eth0", "rules": [rule]}
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(cfg, f)
+            eng = XForwarderEngine(config_path=cfg_path, state_file_path=state_path)
+            eng.config = cfg
+            with patch.object(eng, "_validate_probe_route", return_value=(True, None, "")), \
+                 patch.object(
+                     eng,
+                     "_lookup_probe_result",
+                     return_value={"healthy": True, "packet_loss": 0.0, "packets_sent": 10, "packets_received": 10, "latency_ms": 20.0, "jitter_ms": 1.0},
+                 ), \
+                 patch("core.engine.flush_conntrack") as mock_flush:
+                # Force critical switch P1 -> P2 via dest_metrics stubbing decide_route
+                with patch("core.engine.decide_route", return_value=(2, "critical", 0)):
+                    changed = eng.evaluate_rule(rule, probe_cache={}, now=1000.0)
+            self.assertTrue(changed)
+            self.assertEqual(rule["active_priority"], 2)
+            mock_flush.assert_not_called()
+            self.assertEqual(eng._pending_conntrack_flushes, [])
+
+
 if __name__ == "__main__":
     unittest.main()
