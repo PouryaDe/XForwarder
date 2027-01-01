@@ -510,30 +510,14 @@
     text-align: left !important;
 }
 
-/* Top bar: Port badge on Left, actions on Right; status strip neatly below */
+/* Top bar: Single clean row — Port badge on Left, actions on Right */
 [dir="rtl"] .rule-card .rule-top {
-    display: flex !important;
-    flex-direction: column !important;
-    align-items: stretch !important;
-    width: 100% !important;
-    direction: ltr !important;
-}
-
-[dir="rtl"] .rule-card .rule-top-row {
     display: flex !important;
     flex-direction: row !important;
     justify-content: space-between !important;
     align-items: center !important;
     flex-wrap: wrap !important;
-    width: 100% !important;
-    direction: ltr !important;
-}
-
-[dir="rtl"] .rule-card .rule-meta-strip {
-    display: flex !important;
-    flex-direction: row !important;
-    flex-wrap: wrap !important;
-    align-items: center !important;
+    gap: 8px 10px !important;
     width: 100% !important;
     direction: ltr !important;
 }

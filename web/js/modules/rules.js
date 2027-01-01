@@ -266,27 +266,37 @@ function updateMergeDsrButton(rulesList) {
     }
 }
 
-function formatSharedExitBadgeHtml(sharedExitInfo) {
+function formatSharedExitBadgeHtml(sharedExitInfo, rulePort = null) {
     if (!sharedExitInfo || !sharedExitInfo.target) return '';
     const hostDisp = String(sharedExitInfo.target).includes(':')
         ? `[${escapeHtml(sharedExitInfo.target)}]`
         : escapeHtml(sharedExitInfo.target);
-    const portDisp = escapeHtml(sharedExitInfo.port || '');
+    const portRaw = sharedExitInfo.port || '';
+    const portDisp = escapeHtml(portRaw);
+    const showPort = Boolean(portRaw) && (rulePort === null || rulePort === undefined || String(portRaw) !== String(rulePort));
+    const addrShort = showPort ? `${hostDisp}:${portDisp}` : hostDisp;
+    const addrFull = portRaw ? `${hostDisp}:${portDisp}` : hostDisp;
     const st = String(sharedExitInfo.status || 'unknown').toLowerCase();
     const lossVal = sharedExitInfo.packet_loss;
-    const isDown = (st === 'failed' || st === 'critical' || st === 'down' || (lossVal !== undefined && Number(lossVal) >= 100));
-    const isDegraded = !isDown && (st === 'degraded' || (lossVal !== undefined && Number(lossVal) > 0));
+    const lossNum = (lossVal !== undefined && lossVal !== null) ? Math.round(Number(lossVal)) : null;
+    const isDown = (st === 'failed' || st === 'critical' || st === 'down' || (lossNum !== null && lossNum >= 100));
+    const isDegraded = !isDown && (st === 'degraded' || (lossNum !== null && lossNum > 0));
     const cls = isDown ? 'is-down' : (isDegraded ? 'is-degraded' : '');
-    const latText = (!isDown && sharedExitInfo.latency_ms !== null && sharedExitInfo.latency_ms !== undefined)
+    const latShort = (!isDown && sharedExitInfo.latency_ms !== null && sharedExitInfo.latency_ms !== undefined)
+        ? `${Number(sharedExitInfo.latency_ms).toFixed(1)}ms`
+        : '';
+    const latFull = (!isDown && sharedExitInfo.latency_ms !== null && sharedExitInfo.latency_ms !== undefined)
         ? `${Number(sharedExitInfo.latency_ms).toFixed(1)} ms`
         : '';
-    const lossText = (lossVal !== undefined && lossVal !== null)
-        ? `${Math.round(Number(lossVal))}%`
-        : '';
+    const lossShort = (lossNum !== null && (isDown || lossNum > 0)) ? `${lossNum}%` : '';
+    const lossFull = (lossNum !== null) ? `${lossNum}%` : '';
     const label = isDown
-        ? `${t("status.exit_down", {}, "EXIT DOWN")} · ${hostDisp}:${portDisp}${lossText ? ` · ${lossText}` : ''}`
-        : `${t("rules.dsr_direct_shared_exit", { host: hostDisp, port: portDisp }, `Exit ${hostDisp}:${portDisp}`)}${latText ? ` · ${latText}` : ''}${lossText ? ` · ${lossText}` : ''}`;
-    const tip = sharedExitInfo.reason ? String(sharedExitInfo.reason) : label;
+        ? `${t("status.exit_down", {}, "DOWN")} · ${addrShort}${lossShort ? ` · ${lossShort}` : ''}`
+        : `${addrShort}${latShort ? ` · ${latShort}` : ''}${lossShort ? ` · ${lossShort}` : ''}`;
+    const fullLabel = isDown
+        ? `${t("status.exit_down", {}, "EXIT DOWN")} · ${addrFull}${lossFull ? ` · ${lossFull}` : ''}`
+        : `${t("rules.dsr_direct_shared_exit", { host: hostDisp, port: portDisp }, `Exit ${addrFull}`)}${latFull ? ` · ${latFull}` : ''}${lossFull ? ` · ${lossFull}` : ''}`;
+    const tip = sharedExitInfo.reason ? `${fullLabel} — ${String(sharedExitInfo.reason)}` : fullLabel;
     return `<span class="exit-health-pill ${cls}" title="${escapeHtml(tip)}">${label}</span>`;
 }
 
@@ -1351,68 +1361,58 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         ? (isPassiveMulti
             ? `<span class="mode-chip is-auto" title="${escapeHtml(t("rules.dsr_direct_armed_tooltip", {}, "All enabled DSR Direct ingresses remain armed simultaneously on Exit so Origin failovers work with zero downtime."))}">${escapeHtml(
                 passiveLiveCount > 0
-                    ? t("rules.dsr_direct_always_on_live", { count: multiDirectEnabledCount, live: passiveLiveCount }, `Always-On (${multiDirectEnabledCount}) · ${passiveLiveCount} Live`)
-                    : t("rules.dsr_direct_always_on_idle", { count: multiDirectEnabledCount }, `Always-On (${multiDirectEnabledCount}) · Idle`)
+                    ? t("rules.dsr_direct_always_on_live", { count: multiDirectEnabledCount, live: passiveLiveCount }, `${passiveLiveCount}/${multiDirectEnabledCount} Live`)
+                    : t("rules.dsr_direct_always_on_idle", { count: multiDirectEnabledCount }, `${multiDirectEnabledCount} Armed`)
             )}</span>`
             : (forceOverride > 0
                 ? `<button type="button" class="mode-chip is-forced" onclick="handleOverrideChange(decodeURIComponent('${encodedId}'), 0)" title="${escapeHtml(t("rules.auto_failover", {}, "Click to restore Auto"))}">Forced #${forceOverride} ×</button>`
                 : `<span class="mode-chip is-auto" title="${escapeHtml(t("rules.auto_failover", {}, "Auto Failover"))}">Auto</span>`))
         : '';
-    const sharedExitBadgeHtml = sharedExitInfo ? formatSharedExitBadgeHtml(sharedExitInfo) : '';
+    const sharedExitBadgeHtml = sharedExitInfo ? formatSharedExitBadgeHtml(sharedExitInfo, rule.port) : '';
     const policyBadgeHtml = (sortedDests.length > 1 && !isPassiveMulti) ? formatRulePolicyBadgeHtml(rule, rState) : '';
 
     const bulkCheckHtml = bulkModeActive
         ? `<label class="rule-select-check" onclick="event.stopPropagation()" title="${escapeHtml(t("bulk.select_port", {}, "Select port for bulk edit"))}"><input type="checkbox" ${isBulkSelected ? "checked" : ""} onchange="toggleRuleSelection(decodeURIComponent('${encodedId}'), event)"><span class="rule-select-box"></span></label>`
         : '';
 
-    const ruleMetaChips = [
-        isPassiveMulti ? modeChipHtml : '',
-        sharedExitBadgeHtml,
-        policyBadgeHtml,
-        (!isPassiveMulti && rState.switch_pending_seconds > 0) ? `<span class="badge-pending-switch" title="${escapeHtml(t("rules.switch_pending_tooltip", { prio: rState.candidate_priority || '' }, `Candidate P${rState.candidate_priority || ''} sustained quality advantage. Switching after streak confirmation.`))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>${escapeHtml(t("rules.switch_in", { sec: rState.switch_pending_seconds }, `Switch in ${rState.switch_pending_seconds}s`))}</span>` : '',
-        (!isPassiveMulti && rState.hold_remaining > 0) ? `<span class="badge-cooldown" title="${escapeHtml(t("rules.min_hold_tooltip", {}, "Route held stable to prevent disruption (Min Hold: 10m)"))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 14 14"/></svg>${escapeHtml(t("rules.hold", { sec: rState.hold_remaining }, `Hold ${rState.hold_remaining}s`))}</span>` : ((!isPassiveMulti && rState.cooldown_remaining > 0) ? `<span class="badge-cooldown" title="${escapeHtml(t("rules.cooldown_tooltip", {}, "Post-Critical Cooldown active"))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 14 14"/></svg>${escapeHtml(t("rules.cooldown", { sec: rState.cooldown_remaining }, `Cooldown ${rState.cooldown_remaining}s`))}</span>` : ''),
-        (!isPassiveMulti && rState.is_flapping) ? `<span class="badge-flapping" title="${escapeHtml(t("rules.flapping_tooltip", {}, "Repeated route flapping detected. Cooldown extended."))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>${escapeHtml(t("rules.flap_guard", {}, "Flap Guard"))}</span>` : ''
-    ].filter(Boolean);
-    const ruleMetaStripHtml = ruleMetaChips.length > 0
-        ? `<div class="rule-meta-strip">${ruleMetaChips.join('')}</div>`
-        : '';
-
     return `
         <div class="rule-card${bulkModeActive ? " is-bulk-selectable" : ""}${isBulkSelected ? " is-bulk-selected" : ""}" id="rule-card-${encodedId}">
             <div class="rule-top">
-                <div class="rule-top-row">
-                    <div class="port-badge">
-                        ${bulkCheckHtml}
-                        <div class="port-capsule">
-                            <span class="port-capsule-label">PORT</span>
-                            <span class="port-num"${exclTitleAttr}>${escapeHtml(displayPort)}</span>
-                            <button class="btn-copy port-capsule-copy" onclick="copyText(decodeURIComponent('${encodeURIComponent(copyValue)}'), this)" title="${escapeHtml(t("rules.copy_port_num", {}, "Copy Port Number"))}">${copyPortSvg}</button>
-                        </div>
-                        <span class="proto-pill">${protoText}</span>
-                        ${!isPassiveMulti ? modeChipHtml : ''}
+                <div class="port-badge">
+                    ${bulkCheckHtml}
+                    <div class="port-capsule">
+                        <span class="port-capsule-label">PORT</span>
+                        <span class="port-num"${exclTitleAttr}>${escapeHtml(displayPort)}</span>
+                        <button class="btn-copy port-capsule-copy" onclick="copyText(decodeURIComponent('${encodeURIComponent(copyValue)}'), this)" title="${escapeHtml(t("rules.copy_port_num", {}, "Copy Port Number"))}">${copyPortSvg}</button>
                     </div>
-                    <div class="rule-actions">
-                        <button class="btn btn-secondary btn-sm" onclick="openSwitchLogsModal(decodeURIComponent('${encodedId}'), '${escapeHtml(portKey)}')" title="${escapeHtml(t("rules.switch_logs_tooltip", {}, "Switch Decision Logs & History"))}">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-                        </button>
-                        <button class="btn btn-secondary btn-sm" onclick="openTrafficModal('port', '${escapeHtml(portKey)}')" title="${escapeHtml(t("rules.traffic_analytics_tooltip", {}, "Traffic & Bandwidth Analytics"))}">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-                        </button>
-                        <button class="btn btn-secondary btn-sm btn-rule-copy" onclick="copyRuleJson(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.copy_rule_json", {}, "Copy Port Configuration (JSON)"))}">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                        </button>
-                        <button class="btn btn-secondary btn-sm btn-rule-clone" onclick="openCloneRuleModal(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.clone_rule", {}, "Clone Rule"))}">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/><line x1="15.5" y1="12.5" x2="15.5" y2="18.5"/><line x1="12.5" y1="15.5" x2="18.5" y2="15.5"/></svg>
-                        </button>
-                        <button class="btn btn-secondary btn-sm" onclick="openEditRuleModal(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.edit_rule", {}, "Edit Rule"))}">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-                        </button>
-                        <button class="btn btn-secondary btn-sm" onclick="deleteRule(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.delete_rule", {}, "Delete Rule"))}">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                        </button>
-                    </div>
+                    <span class="proto-pill">${protoText}</span>
+                    ${modeChipHtml}
+                    ${sharedExitBadgeHtml}
+                    ${policyBadgeHtml}
+                    ${(!isPassiveMulti && rState.switch_pending_seconds > 0) ? `<span class="badge-pending-switch" title="${escapeHtml(t("rules.switch_pending_tooltip", { prio: rState.candidate_priority || '' }, `Candidate P${rState.candidate_priority || ''} sustained quality advantage. Switching after streak confirmation.`))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>${escapeHtml(t("rules.switch_in", { sec: rState.switch_pending_seconds }, `Switch in ${rState.switch_pending_seconds}s`))}</span>` : ''}
+                    ${(!isPassiveMulti && rState.hold_remaining > 0) ? `<span class="badge-cooldown" title="${escapeHtml(t("rules.min_hold_tooltip", {}, "Route held stable to prevent disruption (Min Hold: 10m)"))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 14 14"/></svg>${escapeHtml(t("rules.hold", { sec: rState.hold_remaining }, `Hold ${rState.hold_remaining}s`))}</span>` : ((!isPassiveMulti && rState.cooldown_remaining > 0) ? `<span class="badge-cooldown" title="${escapeHtml(t("rules.cooldown_tooltip", {}, "Post-Critical Cooldown active"))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 14 14"/></svg>${escapeHtml(t("rules.cooldown", { sec: rState.cooldown_remaining }, `Cooldown ${rState.cooldown_remaining}s`))}</span>` : '')}
+                    ${(!isPassiveMulti && rState.is_flapping) ? `<span class="badge-flapping" title="${escapeHtml(t("rules.flapping_tooltip", {}, "Repeated route flapping detected. Cooldown extended."))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>${escapeHtml(t("rules.flap_guard", {}, "Flap Guard"))}</span>` : ''}
                 </div>
-                ${ruleMetaStripHtml}
+                <div class="rule-actions">
+                    <button class="btn btn-secondary btn-sm" onclick="openSwitchLogsModal(decodeURIComponent('${encodedId}'), '${escapeHtml(portKey)}')" title="${escapeHtml(t("rules.switch_logs_tooltip", {}, "Switch Decision Logs & History"))}">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                    </button>
+                    <button class="btn btn-secondary btn-sm" onclick="openTrafficModal('port', '${escapeHtml(portKey)}')" title="${escapeHtml(t("rules.traffic_analytics_tooltip", {}, "Traffic & Bandwidth Analytics"))}">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                    </button>
+                    <button class="btn btn-secondary btn-sm btn-rule-copy" onclick="copyRuleJson(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.copy_rule_json", {}, "Copy Port Configuration (JSON)"))}">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    </button>
+                    <button class="btn btn-secondary btn-sm btn-rule-clone" onclick="openCloneRuleModal(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.clone_rule", {}, "Clone Rule"))}">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/><line x1="15.5" y1="12.5" x2="15.5" y2="18.5"/><line x1="12.5" y1="15.5" x2="18.5" y2="15.5"/></svg>
+                    </button>
+                    <button class="btn btn-secondary btn-sm" onclick="openEditRuleModal(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.edit_rule", {}, "Edit Rule"))}">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                    </button>
+                    <button class="btn btn-secondary btn-sm" onclick="deleteRule(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.delete_rule", {}, "Delete Rule"))}">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                    </button>
+                </div>
             </div>
 
             <div class="paths-grid ${sortedDests.length > 1 ? 'paths-timeline' : ''}">
@@ -1553,7 +1553,7 @@ export function renderRuleListRow(rule, rulesState) {
                 ${bulkCheckHtml}
                 <span class="rule-list-port"${exclTitleAttr}>:${escapeHtml(displayPort)}</span>
                 <button class="btn-copy" onclick="copyText(decodeURIComponent('${encodeURIComponent(copyValue)}'))" title="${escapeHtml(t("rules.copy_port_num", {}, "Copy Port"))}">${copyPortSvg}</button>
-                ${sharedExitInfo ? formatSharedExitBadgeHtml(sharedExitInfo) : ''}
+                ${sharedExitInfo ? formatSharedExitBadgeHtml(sharedExitInfo, rule.port) : ''}
                 ${!isPassiveMulti && rState.switch_pending_seconds > 0 ? `<span class="badge-pending-switch" style="font-size:0.68rem; padding:2px 6px;" title="${escapeHtml(t("rules.switch_pending_tooltip", { prio: rState.candidate_priority || '' }, `Switching to P${rState.candidate_priority || ''} in ${rState.switch_pending_seconds}s`))}">${escapeHtml(t("rules.switch_in", { sec: rState.switch_pending_seconds }, `Switch in ${rState.switch_pending_seconds}s`))}</span>` : ''}
                 ${!isPassiveMulti && rState.hold_remaining > 0 ? `<span class="badge-cooldown" style="font-size:0.68rem; padding:2px 6px;" title="${escapeHtml(t("rules.min_hold_tooltip", {}, "Min Hold 10m"))}">${escapeHtml(t("rules.hold", { sec: rState.hold_remaining }, `Hold ${rState.hold_remaining}s`))}</span>` : (!isPassiveMulti && rState.cooldown_remaining > 0 ? `<span class="badge-cooldown" style="font-size:0.68rem; padding:2px 6px;" title="${escapeHtml(t("rules.cooldown_tooltip", {}, "Post-Critical Cooldown active"))}">${escapeHtml(t("rules.cooldown", { sec: rState.cooldown_remaining }, `Cooldown ${rState.cooldown_remaining}s`))}</span>` : '')}
                 ${!isPassiveMulti && rState.is_flapping ? `<span class="badge-flapping" style="font-size:0.68rem; padding:2px 6px;" title="${escapeHtml(t("rules.flapping_tooltip", {}, "Repeated route flapping detected. Cooldown extended."))}">${escapeHtml(t("rules.flap_guard", {}, "Flap"))}</span>` : ''}

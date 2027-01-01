@@ -65,6 +65,38 @@ VIRTUAL_TUNNEL_PREFIXES = (
 
 _BH_IFACE_RE = re.compile(r"^bh\d+$")
 _BPFTUN_PEER_RE = re.compile(r"^bpftun\d+p$")
+_SAFE_IFNAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+# Linux ARPHRD_* kernel link types for virtual L3/overlay tunnel netdevs (sysfs /sys/class/net/<if>/type).
+# Catches arbitrarily named tunnels (e.g. detourch0, detourfra1) without relying solely on name prefixes.
+_VIRTUAL_TUNNEL_ARPHRD_TYPES = frozenset({
+    768,    # ARPHRD_TUNNEL (IPIP)
+    769,    # ARPHRD_TUNNEL6 (IP6IP6)
+    776,    # ARPHRD_SIT (SIT / 6to4)
+    778,    # ARPHRD_IPGRE (GRE)
+    823,    # ARPHRD_IP6GRE (IP6GRE)
+    65534,  # ARPHRD_NONE (TUN / WireGuard / XFRM / FakeTCP / etc.)
+})
+
+
+def _is_kernel_virtual_tunnel_type(ifname: str) -> bool:
+    """Checks Linux sysfs to detect virtual tunnel interfaces regardless of custom naming."""
+    clean = (ifname or "").strip()
+    if not clean or not _SAFE_IFNAME_RE.match(clean):
+        return False
+    sys_dir = f"/sys/class/net/{clean}"
+    type_path = f"{sys_dir}/type"
+    if not os.path.isfile(type_path):
+        return False
+    # Never classify hardware/virtio NICs that expose a backing PCI/bus device
+    if os.path.exists(f"{sys_dir}/device"):
+        return False
+    try:
+        with open(type_path, "r", encoding="utf-8") as f:
+            arphrd = int(f.read().strip())
+        return arphrd in _VIRTUAL_TUNNEL_ARPHRD_TYPES
+    except (OSError, ValueError):
+        return False
 
 
 def is_virtual_tunnel_interface(ifname: str) -> bool:
@@ -74,7 +106,9 @@ def is_virtual_tunnel_interface(ifname: str) -> bool:
     lower = ifname.lower().strip()
     if _BPFTUN_PEER_RE.match(lower):
         return False
-    return bool(_BH_IFACE_RE.match(lower)) or lower.startswith(VIRTUAL_TUNNEL_PREFIXES)
+    if bool(_BH_IFACE_RE.match(lower)) or lower.startswith(VIRTUAL_TUNNEL_PREFIXES):
+        return True
+    return _is_kernel_virtual_tunnel_type(ifname)
 
 
 def is_ignored_interface(ifname: str) -> bool:

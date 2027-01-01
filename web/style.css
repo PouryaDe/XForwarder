@@ -4136,31 +4136,14 @@ input:-webkit-autofill:active {
 
 .rule-top {
     display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 10px;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 10px;
     margin-bottom: 16px;
     padding-bottom: 13px;
     border-bottom: 1px solid var(--border-color);
     min-width: 0;
-}
-
-.rule-top-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    min-width: 0;
-}
-
-.rule-meta-strip {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    min-width: 0;
-    max-width: 100%;
 }
 
 .port-badge {
@@ -7674,10 +7657,6 @@ input:-webkit-autofill:active {
     }
 
     .rule-top {
-        gap: 8px;
-    }
-
-    .rule-top-row {
         flex-wrap: wrap;
         gap: 8px;
         justify-content: space-between;
@@ -18426,30 +18405,14 @@ input#formCategory::-webkit-list-button {
     text-align: left !important;
 }
 
-/* Top bar: Port badge on Left, actions on Right; status strip neatly below */
+/* Top bar: Single clean row — Port badge on Left, actions on Right */
 [dir="rtl"] .rule-card .rule-top {
-    display: flex !important;
-    flex-direction: column !important;
-    align-items: stretch !important;
-    width: 100% !important;
-    direction: ltr !important;
-}
-
-[dir="rtl"] .rule-card .rule-top-row {
     display: flex !important;
     flex-direction: row !important;
     justify-content: space-between !important;
     align-items: center !important;
     flex-wrap: wrap !important;
-    width: 100% !important;
-    direction: ltr !important;
-}
-
-[dir="rtl"] .rule-card .rule-meta-strip {
-    display: flex !important;
-    flex-direction: row !important;
-    flex-wrap: wrap !important;
-    align-items: center !important;
+    gap: 8px 10px !important;
     width: 100% !important;
     direction: ltr !important;
 }

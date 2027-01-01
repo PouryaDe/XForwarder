@@ -499,6 +499,50 @@ class TestModularSubsystems(unittest.TestCase):
         for phys in ("eth0", "ens3", "enp1s0f0", "eno1"):
             self.assertFalse(is_virtual_tunnel_interface(phys), f"Expected physical NIC: {phys}")
 
+    def test_virtual_tunnel_kernel_arphrd_detection(self):
+        """Verifies arbitrarily named L3 tunnels (e.g. detourch0) are detected via sysfs ARPHRD type."""
+        import unittest.mock as mock
+        import io
+        from core.system_info import is_virtual_tunnel_interface
+
+        def fake_isfile(path):
+            return path in (
+                "/sys/class/net/detourch0/type",
+                "/sys/class/net/detourfra1/type",
+                "/sys/class/net/ens3/type",
+                "/sys/class/net/custometh0/type",
+                "/sys/class/net/pcitun0/type",
+            )
+
+        def fake_exists(path):
+            return path in (
+                "/sys/class/net/ens3/device",
+                "/sys/class/net/pcitun0/device",
+            )
+
+        type_map = {
+            "/sys/class/net/detourch0/type": "768\n",   # ARPHRD_TUNNEL (IPIP)
+            "/sys/class/net/detourfra1/type": "778\n",  # ARPHRD_IPGRE (GRE)
+            "/sys/class/net/ens3/type": "1\n",          # ARPHRD_ETHER
+            "/sys/class/net/custometh0/type": "1\n",    # ARPHRD_ETHER (non-tunnel)
+            "/sys/class/net/pcitun0/type": "768\n",     # Guard: has /device symlink -> physical
+        }
+
+        def fake_open(path, *args, **kwargs):
+            if path in type_map:
+                return io.StringIO(type_map[path])
+            raise FileNotFoundError(path)
+
+        with mock.patch("core.system_info.os.path.isfile", side_effect=fake_isfile), \
+             mock.patch("core.system_info.os.path.exists", side_effect=fake_exists), \
+             mock.patch("builtins.open", side_effect=fake_open):
+            self.assertTrue(is_virtual_tunnel_interface("detourch0"))
+            self.assertTrue(is_virtual_tunnel_interface("detourfra1"))
+            self.assertFalse(is_virtual_tunnel_interface("ens3"))
+            self.assertFalse(is_virtual_tunnel_interface("custometh0"))
+            self.assertFalse(is_virtual_tunnel_interface("pcitun0"))
+            self.assertFalse(is_virtual_tunnel_interface("../etc/passwd"))
+
     # =========================================================================
     # 7. Service Manager Tests
     # =========================================================================
