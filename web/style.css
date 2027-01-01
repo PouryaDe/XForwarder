@@ -3907,17 +3907,18 @@ input:-webkit-autofill:active {
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
-    height: 26px;
-    min-height: 26px;
-    min-width: 58px;
-    gap: 4px;
-    padding: 0 7px;
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+    min-height: 28px;
+    gap: 0;
+    padding: 0;
     margin: 0;
     border-radius: 8px;
     font-size: 12px;
     font-weight: 600;
     font-family: var(--font-sans);
-    line-height: 12px;
+    line-height: 0;
     white-space: nowrap;
     color: var(--accent-text);
     background: var(--accent-wash);
@@ -3935,8 +3936,8 @@ input:-webkit-autofill:active {
 
 .tunnel-ports-tag > svg,
 .tunnel-card-footer .btn-tunnel-traffic > svg {
-    width: 12px;
-    height: 12px;
+    width: 13px;
+    height: 13px;
     display: block;
     flex-shrink: 0;
 }
@@ -4080,6 +4081,7 @@ input:-webkit-autofill:active {
     padding: 22px;
     display: flex;
     flex-direction: column;
+    min-width: 0;
     will-change: transform, opacity;
 }
 
@@ -4134,13 +4136,31 @@ input:-webkit-autofill:active {
 
 .rule-top {
     display: flex;
-    justify-content: space-between;
-    align-items: center;
+    flex-direction: column;
+    align-items: stretch;
     gap: 10px;
     margin-bottom: 16px;
     padding-bottom: 13px;
     border-bottom: 1px solid var(--border-color);
+    min-width: 0;
+}
+
+.rule-top-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
     flex-wrap: wrap;
+    min-width: 0;
+}
+
+.rule-meta-strip {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
 }
 
 .port-badge {
@@ -4149,6 +4169,7 @@ input:-webkit-autofill:active {
     gap: 8px;
     flex-wrap: wrap;
     min-width: 0;
+    max-width: 100%;
 }
 
 .port-capsule {
@@ -4159,6 +4180,8 @@ input:-webkit-autofill:active {
     overflow: hidden;
     background: var(--raise-2);
     border: 1px solid var(--line-strong);
+    max-width: 100%;
+    min-width: 0;
 }
 
 .port-capsule-label {
@@ -4174,6 +4197,7 @@ input:-webkit-autofill:active {
     background: color-mix(in srgb, var(--raise-3) 75%, transparent);
     border-right: 1px solid var(--border-color);
     line-height: 1;
+    flex-shrink: 0;
 }
 
 .port-num {
@@ -4184,6 +4208,10 @@ input:-webkit-autofill:active {
     padding: 0 5px 0 9px;
     line-height: 1;
     font-variant-numeric: tabular-nums;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .port-capsule .btn-copy.port-capsule-copy {
@@ -4306,6 +4334,9 @@ input:-webkit-autofill:active {
     display: flex;
     align-items: center;
     gap: 6px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    max-width: 100%;
 }
 
 .rule-actions .btn-sm {
@@ -5506,12 +5537,24 @@ input:-webkit-autofill:active {
     font-family: var(--font-mono);
     font-size: 0.68rem;
     font-weight: 600;
+    line-height: 1.3;
     background: color-mix(in srgb, var(--good) 11%, transparent);
     color: var(--good);
     border: 1px solid color-mix(in srgb, var(--good) 28%, transparent);
     direction: ltr;
     unicode-bidi: embed;
+    max-width: 100%;
+    min-width: 0;
     white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+    .exit-health-pill {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        border-radius: 8px;
+        padding: 3px 8px;
+    }
 }
 
 .exit-health-pill.is-degraded {
@@ -7631,6 +7674,10 @@ input:-webkit-autofill:active {
     }
 
     .rule-top {
+        gap: 8px;
+    }
+
+    .rule-top-row {
         flex-wrap: wrap;
         gap: 8px;
         justify-content: space-between;
@@ -10020,24 +10067,23 @@ input:-webkit-autofill:active {
 
 @container (max-width: 330px) {
     .tunnel-card-footer {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 8px;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
     }
     .tunnel-telemetry-pills {
-        width: 100%;
+        min-width: 0;
     }
     .tunnel-footer-actions {
-        width: 100%;
-        margin-inline-start: 0;
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 6px;
+        margin-inline-start: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
     }
     .tunnel-ports-tag,
     .tunnel-card-footer .btn-tunnel-traffic {
-        width: 100%;
-        min-width: 0;
+        width: 28px;
+        min-width: 28px;
         height: 28px;
         min-height: 28px;
     }
@@ -10080,24 +10126,23 @@ input:-webkit-autofill:active {
         min-width: 28px;
     }
     .tunnel-card-footer {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 8px;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
     }
     .tunnel-telemetry-pills {
-        width: 100%;
+        min-width: 0;
     }
     .tunnel-footer-actions {
-        width: 100%;
-        margin-inline-start: 0;
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 6px;
+        margin-inline-start: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
     }
     .tunnel-ports-tag,
     .tunnel-card-footer .btn-tunnel-traffic {
-        width: 100%;
-        min-width: 0;
+        width: 28px;
+        min-width: 28px;
         height: 28px;
         min-height: 28px;
     }
@@ -18381,11 +18426,29 @@ input#formCategory::-webkit-list-button {
     text-align: left !important;
 }
 
-/* Top bar: Port badge & metrics on Left, actions on Right */
+/* Top bar: Port badge on Left, actions on Right; status strip neatly below */
 [dir="rtl"] .rule-card .rule-top {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    width: 100% !important;
+    direction: ltr !important;
+}
+
+[dir="rtl"] .rule-card .rule-top-row {
     display: flex !important;
     flex-direction: row !important;
     justify-content: space-between !important;
+    align-items: center !important;
+    flex-wrap: wrap !important;
+    width: 100% !important;
+    direction: ltr !important;
+}
+
+[dir="rtl"] .rule-card .rule-meta-strip {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: wrap !important;
     align-items: center !important;
     width: 100% !important;
     direction: ltr !important;

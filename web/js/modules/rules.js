@@ -1156,7 +1156,7 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         const ktcBadgeHtml = isKtcBadge
             ? (ktcIsFallback
                 ? `<span class="path-kv-item" title="${escapeHtml(ktcLive.warning)}"><span class="path-kv-k">eng:</span> <span class="path-kv-v" style="color:var(--accent-amber);">TC→HAProxy</span></span>`
-                : `<span class="path-kv-item"><span class="path-kv-k">eng:</span> <span class="path-kv-v" style="color:var(--accent-emerald);">TC-eBPF</span></span>`)
+                : `<span class="path-kv-item"><span class="path-kv-k">eng:</span> <span class="path-kv-v">TC-eBPF</span></span>`)
             : '';
         const metaKvItems = [
             dest.tunnel_iface ? `<span class="path-kv-item"><span class="path-kv-k">iface:</span> <span class="path-kv-v">${escapeHtml(dest.tunnel_iface)}</span></span>` : '',
@@ -1365,44 +1365,54 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         ? `<label class="rule-select-check" onclick="event.stopPropagation()" title="${escapeHtml(t("bulk.select_port", {}, "Select port for bulk edit"))}"><input type="checkbox" ${isBulkSelected ? "checked" : ""} onchange="toggleRuleSelection(decodeURIComponent('${encodedId}'), event)"><span class="rule-select-box"></span></label>`
         : '';
 
+    const ruleMetaChips = [
+        isPassiveMulti ? modeChipHtml : '',
+        sharedExitBadgeHtml,
+        policyBadgeHtml,
+        (!isPassiveMulti && rState.switch_pending_seconds > 0) ? `<span class="badge-pending-switch" title="${escapeHtml(t("rules.switch_pending_tooltip", { prio: rState.candidate_priority || '' }, `Candidate P${rState.candidate_priority || ''} sustained quality advantage. Switching after streak confirmation.`))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>${escapeHtml(t("rules.switch_in", { sec: rState.switch_pending_seconds }, `Switch in ${rState.switch_pending_seconds}s`))}</span>` : '',
+        (!isPassiveMulti && rState.hold_remaining > 0) ? `<span class="badge-cooldown" title="${escapeHtml(t("rules.min_hold_tooltip", {}, "Route held stable to prevent disruption (Min Hold: 10m)"))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 14 14"/></svg>${escapeHtml(t("rules.hold", { sec: rState.hold_remaining }, `Hold ${rState.hold_remaining}s`))}</span>` : ((!isPassiveMulti && rState.cooldown_remaining > 0) ? `<span class="badge-cooldown" title="${escapeHtml(t("rules.cooldown_tooltip", {}, "Post-Critical Cooldown active"))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 14 14"/></svg>${escapeHtml(t("rules.cooldown", { sec: rState.cooldown_remaining }, `Cooldown ${rState.cooldown_remaining}s`))}</span>` : ''),
+        (!isPassiveMulti && rState.is_flapping) ? `<span class="badge-flapping" title="${escapeHtml(t("rules.flapping_tooltip", {}, "Repeated route flapping detected. Cooldown extended."))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>${escapeHtml(t("rules.flap_guard", {}, "Flap Guard"))}</span>` : ''
+    ].filter(Boolean);
+    const ruleMetaStripHtml = ruleMetaChips.length > 0
+        ? `<div class="rule-meta-strip">${ruleMetaChips.join('')}</div>`
+        : '';
+
     return `
         <div class="rule-card${bulkModeActive ? " is-bulk-selectable" : ""}${isBulkSelected ? " is-bulk-selected" : ""}" id="rule-card-${encodedId}">
             <div class="rule-top">
-                <div class="port-badge">
-                    ${bulkCheckHtml}
-                    <div class="port-capsule">
-                        <span class="port-capsule-label">PORT</span>
-                        <span class="port-num"${exclTitleAttr}>${escapeHtml(displayPort)}</span>
-                        <button class="btn-copy port-capsule-copy" onclick="copyText(decodeURIComponent('${encodeURIComponent(copyValue)}'), this)" title="${escapeHtml(t("rules.copy_port_num", {}, "Copy Port Number"))}">${copyPortSvg}</button>
+                <div class="rule-top-row">
+                    <div class="port-badge">
+                        ${bulkCheckHtml}
+                        <div class="port-capsule">
+                            <span class="port-capsule-label">PORT</span>
+                            <span class="port-num"${exclTitleAttr}>${escapeHtml(displayPort)}</span>
+                            <button class="btn-copy port-capsule-copy" onclick="copyText(decodeURIComponent('${encodeURIComponent(copyValue)}'), this)" title="${escapeHtml(t("rules.copy_port_num", {}, "Copy Port Number"))}">${copyPortSvg}</button>
+                        </div>
+                        <span class="proto-pill">${protoText}</span>
+                        ${!isPassiveMulti ? modeChipHtml : ''}
                     </div>
-                    <span class="proto-pill">${protoText}</span>
-                    ${modeChipHtml}
-                    ${sharedExitBadgeHtml}
-                    ${policyBadgeHtml}
-                    ${!isPassiveMulti && rState.switch_pending_seconds > 0 ? `<span class="badge-pending-switch" title="${escapeHtml(t("rules.switch_pending_tooltip", { prio: rState.candidate_priority || '' }, `Candidate P${rState.candidate_priority || ''} sustained quality advantage. Switching after streak confirmation.`))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>${escapeHtml(t("rules.switch_in", { sec: rState.switch_pending_seconds }, `Switch in ${rState.switch_pending_seconds}s`))}</span>` : ''}
-                    ${!isPassiveMulti && rState.hold_remaining > 0 ? `<span class="badge-cooldown" title="${escapeHtml(t("rules.min_hold_tooltip", {}, "Route held stable to prevent disruption (Min Hold: 10m)"))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 14 14"/></svg>${escapeHtml(t("rules.hold", { sec: rState.hold_remaining }, `Hold ${rState.hold_remaining}s`))}</span>` : (!isPassiveMulti && rState.cooldown_remaining > 0 ? `<span class="badge-cooldown" title="${escapeHtml(t("rules.cooldown_tooltip", {}, "Post-Critical Cooldown active"))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 14 14"/></svg>${escapeHtml(t("rules.cooldown", { sec: rState.cooldown_remaining }, `Cooldown ${rState.cooldown_remaining}s`))}</span>` : '')}
-                    ${!isPassiveMulti && rState.is_flapping ? `<span class="badge-flapping" title="${escapeHtml(t("rules.flapping_tooltip", {}, "Repeated route flapping detected. Cooldown extended."))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>${escapeHtml(t("rules.flap_guard", {}, "Flap Guard"))}</span>` : ''}
+                    <div class="rule-actions">
+                        <button class="btn btn-secondary btn-sm" onclick="openSwitchLogsModal(decodeURIComponent('${encodedId}'), '${escapeHtml(portKey)}')" title="${escapeHtml(t("rules.switch_logs_tooltip", {}, "Switch Decision Logs & History"))}">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                        </button>
+                        <button class="btn btn-secondary btn-sm" onclick="openTrafficModal('port', '${escapeHtml(portKey)}')" title="${escapeHtml(t("rules.traffic_analytics_tooltip", {}, "Traffic & Bandwidth Analytics"))}">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                        </button>
+                        <button class="btn btn-secondary btn-sm btn-rule-copy" onclick="copyRuleJson(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.copy_rule_json", {}, "Copy Port Configuration (JSON)"))}">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                        </button>
+                        <button class="btn btn-secondary btn-sm btn-rule-clone" onclick="openCloneRuleModal(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.clone_rule", {}, "Clone Rule"))}">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/><line x1="15.5" y1="12.5" x2="15.5" y2="18.5"/><line x1="12.5" y1="15.5" x2="18.5" y2="15.5"/></svg>
+                        </button>
+                        <button class="btn btn-secondary btn-sm" onclick="openEditRuleModal(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.edit_rule", {}, "Edit Rule"))}">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                        </button>
+                        <button class="btn btn-secondary btn-sm" onclick="deleteRule(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.delete_rule", {}, "Delete Rule"))}">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                        </button>
+                    </div>
                 </div>
-                <div class="rule-actions">
-                    <button class="btn btn-secondary btn-sm" onclick="openSwitchLogsModal(decodeURIComponent('${encodedId}'), '${escapeHtml(portKey)}')" title="${escapeHtml(t("rules.switch_logs_tooltip", {}, "Switch Decision Logs & History"))}">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-                    </button>
-                    <button class="btn btn-secondary btn-sm" onclick="openTrafficModal('port', '${escapeHtml(portKey)}')" title="${escapeHtml(t("rules.traffic_analytics_tooltip", {}, "Traffic & Bandwidth Analytics"))}">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-                    </button>
-                    <button class="btn btn-secondary btn-sm btn-rule-copy" onclick="copyRuleJson(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.copy_rule_json", {}, "Copy Port Configuration (JSON)"))}">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                    </button>
-                    <button class="btn btn-secondary btn-sm btn-rule-clone" onclick="openCloneRuleModal(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.clone_rule", {}, "Clone Rule"))}">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/><line x1="15.5" y1="12.5" x2="15.5" y2="18.5"/><line x1="12.5" y1="15.5" x2="18.5" y2="15.5"/></svg>
-                    </button>
-                    <button class="btn btn-secondary btn-sm" onclick="openEditRuleModal(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.edit_rule", {}, "Edit Rule"))}">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-                    </button>
-                    <button class="btn btn-secondary btn-sm" onclick="deleteRule(decodeURIComponent('${encodedId}'))" title="${escapeHtml(t("rules.delete_rule", {}, "Delete Rule"))}">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                    </button>
-                </div>
+                ${ruleMetaStripHtml}
             </div>
 
             <div class="paths-grid ${sortedDests.length > 1 ? 'paths-timeline' : ''}">

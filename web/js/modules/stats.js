@@ -929,8 +929,8 @@ function _renderTunnelLossBadge(t, isUp, useRecent = false) {
 
 function _formatTunnelRate(bps) {
     const mb = (Number(bps) || 0) / 1048576;
-    if (mb <= 0) return "0.00 MB";
-    return mb >= 10 ? `${mb.toFixed(1)} MB` : `${mb.toFixed(2)} MB`;
+    if (mb <= 0) return "0.00 MB/s";
+    return mb >= 10 ? `${mb.toFixed(1)} MB/s` : `${mb.toFixed(2)} MB/s`;
 }
 
 export function renderNetworkTopology(network) {
@@ -1044,11 +1044,13 @@ export function renderNetworkTopology(network) {
                 const testBtnTitle = canTest
                     ? t("overview.tunnel_test_title", { iface: tName, target: pingTargetClean }, `Test Ping & Packet Loss (${tName} -> ${pingTargetClean})`)
                     : (!isUp ? "Interface is DOWN" : "No tunnel peer IP available");
+                const testingTitle = t("overview.tunnel_testing", {}, "Testing...");
                 const testBtnHtml = isTesting
-                    ? `<button type="button" class="btn-tunnel-traffic btn-tunnel-test is-testing" disabled title="${escapeHtml(testBtnTitle)}"><span class="btn-spinner" style="width:10px;height:10px;display:inline-block;"></span><span>${escapeHtml(t("overview.tunnel_testing", {}, "Testing..."))}</span></button>`
-                    : `<button type="button" class="btn-tunnel-traffic btn-tunnel-test" ${canTest ? `onclick="testTopologyTunnel(decodeURIComponent('${encodedTName}'), decodeURIComponent('${encodedTarget}'), this)"` : "disabled"} title="${escapeHtml(testBtnTitle)}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>${escapeHtml(t("overview.tunnel_test", {}, "Test"))}</span></button>`;
+                    ? `<button type="button" class="btn-tunnel-traffic btn-tunnel-test is-testing" disabled title="${escapeHtml(testingTitle)}" aria-label="${escapeHtml(testingTitle)}"><span class="btn-spinner" style="width:12px;height:12px;display:inline-block;"></span></button>`
+                    : `<button type="button" class="btn-tunnel-traffic btn-tunnel-test" ${canTest ? `onclick="testTopologyTunnel(decodeURIComponent('${encodedTName}'), decodeURIComponent('${encodedTarget}'), this)"` : "disabled"} title="${escapeHtml(testBtnTitle)}" aria-label="${escapeHtml(testBtnTitle)}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></button>`;
 
-                const statsBtnHtml = `<button type="button" class="btn-tunnel-traffic" onclick="openTrafficModal('tunnel', decodeURIComponent('${encodedTName}'))" title="View Tunnel Bandwidth Analytics"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span>${escapeHtml(t("overview.tunnel_stats", {}, "Stats"))}</span></button>`;
+                const statsTitle = `${t("overview.tunnel_stats", {}, "Stats")} — View Tunnel Bandwidth Analytics (${tName})`;
+                const statsBtnHtml = `<button type="button" class="btn-tunnel-traffic" onclick="openTrafficModal('tunnel', decodeURIComponent('${encodedTName}'))" title="${escapeHtml(statsTitle)}" aria-label="${escapeHtml(statsTitle)}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></button>`;
 
                 const portUsage = getTunnelPortUsage(effTun, currentRules);
                 const portCls = portUsage.activeCount > 0 ? "has-active" : (portUsage.totalCount > 0 ? "has-standby" : "");
@@ -1059,9 +1061,9 @@ export function renderNetworkTopology(network) {
                 const tipMore = (portUsage.activeCount > 0 ? portUsage.activePorts.length : portUsage.configuredPorts.length) > 12 ? ", ..." : "";
                 const portTitle = portUsage.totalCount === 0
                     ? t("overview.tunnel_ports_none", {}, "No rules using this tunnel")
-                    : `${portUsage.activeCount > 0 ? "Active" : "Standby"}: ${tipList}${tipMore} (${portUsage.activeCount}/${portUsage.totalCount})`;
-                const portsSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>`;
-                const portsBadgeHtml = `<button type="button" class="tunnel-ports-tag ${portCls} is-clickable" onclick="openTunnelPorts(decodeURIComponent('${encodedTName}'))" title="${escapeHtml(portTitle)}">${portsSvg}<span>${escapeHtml(portText)}</span></button>`;
+                    : `${portText} · ${portUsage.activeCount > 0 ? "Active" : "Standby"}: ${tipList}${tipMore} (${portUsage.activeCount}/${portUsage.totalCount})`;
+                const portsSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>`;
+                const portsBadgeHtml = `<button type="button" class="tunnel-ports-tag ${portCls} is-clickable" onclick="openTunnelPorts(decodeURIComponent('${encodedTName}'))" title="${escapeHtml(portTitle)}" aria-label="${escapeHtml(portTitle)}">${portsSvg}</button>`;
 
                 const cleanType = String(effTun.type || "").replace(/\s+Tunnel\b/gi, "").replace(/\/\s*$/, "").trim();
                 const isReverse = effTun.direction === "reverse";
