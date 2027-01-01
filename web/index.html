@@ -325,7 +325,7 @@
                     </div>
                     <div class="brand-text">
                         <span class="brand-title" data-i18n="brand.title">XForwarder</span>
-                        <span class="brand-badge" id="brandVersionBadge">v1.36.0</span>
+                        <span class="brand-badge" id="brandVersionBadge">v1.37.0</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-close" id="btnCloseSidebar" title="Close Menu">
@@ -679,6 +679,16 @@
                                 <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
                             </svg>
                             <span data-i18n="bulk.mode_btn">Bulk Edit</span>
+                        </button>
+                        <button type="button" class="btn btn-secondary btn-merge-dsr" id="btnMergeDsrRules" style="display:none;" title="Merge duplicate DSR Direct port rules into one always-on card">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <circle cx="6" cy="6" r="2.5"></circle>
+                                <circle cx="6" cy="18" r="2.5"></circle>
+                                <circle cx="18" cy="12" r="2.5"></circle>
+                                <path d="M8.5 6.8L15.6 11"></path>
+                                <path d="M8.5 17.2L15.6 13"></path>
+                            </svg>
+                            <span id="btnMergeDsrRulesLabel">Merge DSR</span>
                         </button>
                     </div>
                 </div>
@@ -2387,7 +2397,7 @@
                             <div class="updates-telemetry-grid">
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.installed_version">Installed Version</span>
-                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.36.0</span>
+                                    <span class="update-tile-value font-mono text-emerald" id="valInstalledVersion">v1.37.0</span>
                                 </div>
                                 <div class="update-stat-tile">
                                     <span class="update-tile-label" data-i18n="security.local_commit">Local Git Commit</span>
@@ -4868,6 +4878,31 @@
                 <button type="button" class="btn btn-secondary" id="btnCancelDsrRouteModal" data-i18n="modal.cancel">Cancel</button>
                 <button type="button" class="btn btn-secondary" id="btnDsrModalPreflight" data-i18n="dsr_routing.btn_preflight">Check Zero-Loop</button>
                 <button type="button" class="btn btn-primary" id="btnDsrModalApply" data-i18n="dsr_routing.btn_apply">Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Merge Duplicate DSR Direct Rules Modal -->
+    <div class="modal-backdrop" id="mergeDsrModal">
+        <div class="modal-card" style="max-width: 640px;">
+            <div class="modal-header">
+                <div>
+                    <h3 data-i18n="dsr_merge.modal_title">Merge DSR Direct Rules</h3>
+                    <p class="modal-subtitle" data-i18n="dsr_merge.modal_subtitle">Preview merging duplicate single-ingress DSR Direct cards that share the same port, spoof IP, and exit target.</p>
+                </div>
+                <button type="button" class="modal-close" id="btnCloseMergeDsrModal">&times;</button>
+            </div>
+            <div class="form-group">
+                <label for="mergeDsrOrderInput" data-i18n="dsr_merge.order_label">Preferred Priority Order (optional, comma-separated)</label>
+                <div class="merge-dsr-order-row">
+                    <input type="text" id="mergeDsrOrderInput" class="form-control ltr-mono" placeholder="e.g. gre27, bpftun27, tcptun27" autocomplete="off" spellcheck="false">
+                    <button type="button" class="btn btn-secondary btn-sm" id="btnMergeDsrPreview" data-i18n="dsr_merge.btn_preview">Refresh Preview</button>
+                </div>
+            </div>
+            <div id="mergeDsrPreviewBody" class="merge-dsr-preview-body"></div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" id="btnCancelMergeDsrModal" data-i18n="modal.cancel">Cancel</button>
+                <button type="button" class="btn btn-primary" id="btnConfirmMergeDsrModal" disabled data-i18n="dsr_merge.btn_confirm">Confirm Merge</button>
             </div>
         </div>
     </div>

@@ -60,7 +60,8 @@ from core.config_manager import (
     CONFIG_PATH as DEFAULT_CONFIG_PATH, LEGACY_CONFIG_PATH, LOCAL_CONFIG_PATH,
     STATE_FILE_PATH, LEGACY_STATE_FILE_PATH, get_rule_port_bounds,
     split_port_interval_excluding, get_protected_ports, is_nftables_type,
-    get_destination_backends, IFACE_NAME_REGEX
+    get_destination_backends, IFACE_NAME_REGEX,
+    is_passive_multi_ingress_dsr_direct, has_shared_dsr_exit
 )
 from core.prober import (
     is_private_or_tunnel_target, validate_probe_route,
@@ -73,6 +74,7 @@ from core.prober import (
 from core.firewall import (
     is_ipv6_supported, apply_nftables, flush_conntrack, build_nft_lb_dnat_entries,
     ensure_fq_qdisc, ensure_dsr_direct_policy_routing, reconcile_dsr_direct_kernel_routes,
+    dsr_ingress_counter_name,
     DSR_DIRECT_STATE_PATH, DSR_DIRECT_TABLE_BASE, DSR_DIRECT_PRIO_BASE,
     DSR_DIRECT_MARK_BASE, DSR_DIRECT_MAX_SLOTS
 )
@@ -109,15 +111,23 @@ except ImportError:
 
 try:
     from core.metrics import parse_ping_output, sanitize_target_host, LossMonitorScheduler
-    from core.traffic import TrafficCollector, read_haproxy_backend_health
+    from core.traffic import (
+        TrafficCollector, read_haproxy_backend_health,
+        DsrIngressActivityTracker, read_nftables_dsr_ingress_stats
+    )
     from core.auto_updater import AutoUpdateScheduler
 except ImportError:
     from metrics import parse_ping_output, sanitize_target_host, LossMonitorScheduler
     try:
-        from traffic import TrafficCollector, read_haproxy_backend_health
+        from traffic import (
+            TrafficCollector, read_haproxy_backend_health,
+            DsrIngressActivityTracker, read_nftables_dsr_ingress_stats
+        )
     except ImportError:
         TrafficCollector = None
         read_haproxy_backend_health = lambda sock_path=None: {}
+        DsrIngressActivityTracker = None
+        read_nftables_dsr_ingress_stats = None
     try:
         from auto_updater import AutoUpdateScheduler
     except ImportError:
@@ -152,13 +162,16 @@ class XForwarderEngine:
                 "dsr_exit_tc": False
             },
             "rules_state": {},
-            "recent_switches": []
+            "recent_switches": [],
+            "dsr_ingress_activity": {}
         }
         self._last_dsr_ktc_ports: Set[int] = set()
         self._last_dsr_ktc_pairs: Set[Tuple[int, int]] = set()
         self._last_dsr_ktc_entries: List[Dict[str, Any]] = []
         self._dsr_ktc_fallback_pending: bool = False
         self._dsr_ktc_fallback_ts: float = 0.0
+        self._dsr_activity_tracker: Optional[Any] = DsrIngressActivityTracker() if DsrIngressActivityTracker else None
+        self._last_dsr_activity_ts: float = 0.0
         self._load_initial_runtime_state()
         self._last_applied_rules: Optional[str] = None
         self._last_sync_error_fp: Optional[str] = None
@@ -544,6 +557,7 @@ class XForwarderEngine:
 
         unique_targets: Dict[str, Dict[str, Any]] = {}
         invalid_results: Dict[str, Dict[str, Any]] = {}
+        invalid_dsr_reasons: Dict[str, str] = {}
 
         for rule in rules:
             for dest in rule.get("destinations", []):
@@ -572,6 +586,11 @@ class XForwarderEngine:
                     }
                     is_valid, iface, reason = self._validate_probe_route(probe_dest)
                     if not is_valid:
+                        if d_type_low == "nftables_dsr_direct":
+                            # Defer cache eviction until all rules are scanned so a down ingress_iface
+                            # cannot poison healthy siblings sharing the same 3rd-hop exit_target.
+                            invalid_dsr_reasons[clean_target] = reason
+                            continue
                         invalid_results[clean_target] = {
                             "healthy": False,
                             "packets_sent": count,
@@ -594,6 +613,23 @@ class XForwarderEngine:
                                 "iface": iface,
                                 "dest": probe_dest
                             }
+
+        for dsr_tgt, dsr_reason in invalid_dsr_reasons.items():
+            if dsr_tgt not in unique_targets:
+                invalid_results[dsr_tgt] = {
+                    "healthy": False,
+                    "packets_sent": count,
+                    "packets_received": 0,
+                    "packet_loss": 100.0,
+                    "latency_ms": None,
+                    "jitter_ms": 0.0,
+                    "reason": dsr_reason,
+                }
+                with self._target_lock:
+                    self._target_probe_cache.pop(dsr_tgt, None)
+                    self._target_last_probe_time.pop(dsr_tgt, None)
+                    self._target_last_fast_check.pop(dsr_tgt, None)
+                    self._target_history.pop(dsr_tgt, None)
 
         # Evict stale target entries for rules that have been removed
         with self._target_lock:
@@ -837,9 +873,20 @@ class XForwarderEngine:
         rule: Dict[str, Any],
         target: str,
         clean_tgt: str,
-        iface: Optional[str]
+        iface: Optional[str],
+        route_valid: bool = True,
     ) -> Dict[str, Any]:
         """Retrieves cached probe result or executes an on-demand destination check."""
+        if not route_valid and str(dest.get("type", "")).lower().strip() == "nftables_dsr_direct":
+            return {
+                "healthy": False,
+                "packets_sent": int(self.config.get("probe_count", 10)),
+                "packets_received": 0,
+                "packet_loss": 100.0,
+                "latency_ms": None,
+                "jitter_ms": 0.0,
+                "reason": "Ingress interface missing or down",
+            }
         probe_key = (clean_tgt, iface)
         if probe_cache is not None and probe_key in probe_cache:
             return probe_cache[probe_key]
@@ -1388,7 +1435,19 @@ class XForwarderEngine:
                 stat["fingerprint"] = curr_fp
                 stat["samples"] = []
 
-            check_res = self._lookup_probe_result(probe_cache, dest, rule, target, clean_tgt, iface)
+            is_dsr_direct_invalid = (dest_type == "nftables_dsr_direct" and not is_valid)
+            if is_dsr_direct_invalid:
+                check_res = {
+                    "healthy": False,
+                    "packets_sent": int(self.config.get("probe_count", 10)),
+                    "packets_received": 0,
+                    "packet_loss": 100.0,
+                    "latency_ms": None,
+                    "jitter_ms": 0.0,
+                    "reason": route_err or "Ingress interface missing or down",
+                }
+            else:
+                check_res = self._lookup_probe_result(probe_cache, dest, rule, target, clean_tgt, iface, route_valid=is_valid)
 
             # If active priority destination suffered 100% loss in this cycle:
             # Run adaptive fast burst to confirm total outage in < 1s
@@ -1450,7 +1509,11 @@ class XForwarderEngine:
             # If target-level shared history exists, use target-level metrics
             has_target_history = False
             shared_status = None
-            if check_res.get("healthy", True) and float(check_res.get("packet_loss", 0.0)) < 100.0:
+            if (
+                not is_dsr_direct_invalid
+                and check_res.get("healthy", True)
+                and float(check_res.get("packet_loss", 0.0)) < 100.0
+            ):
                 with self._target_lock:
                     thist = self._target_history.get(clean_tgt)
                     if thist and "short_agg" in thist:
@@ -1463,9 +1526,12 @@ class XForwarderEngine:
 
             if not has_target_history:
                 sample = summarize_cycle(check_res, now)
-                if "samples" not in stat or not isinstance(stat["samples"], list):
-                    stat["samples"] = []
-                stat["samples"].append(sample)
+                if is_dsr_direct_invalid:
+                    stat["samples"] = [sample]
+                elif "samples" not in stat or not isinstance(stat["samples"], list):
+                    stat["samples"] = [sample]
+                else:
+                    stat["samples"].append(sample)
 
                 # Prune samples older than quality_window_seconds
                 stat["samples"] = [s for s in stat["samples"] if (now - float(s[0])) <= window_sec]
@@ -1511,15 +1577,31 @@ class XForwarderEngine:
                 priority_bias=bias
             )
 
-            effective_reason = l4_fail_reason or reason
-            stat["status"] = status
+            effective_reason = (route_err or reason) if is_dsr_direct_invalid else (l4_fail_reason or reason)
+            stat["status"] = "failed" if is_dsr_direct_invalid else status
             stat["reason"] = effective_reason
-            stat["packet_loss"] = long_agg["packet_loss"]
-            stat["short_loss"] = short_agg["packet_loss"]
-            stat["latency_ms"] = long_agg["avg_latency_ms"] if long_agg["avg_latency_ms"] is not None else check_res.get("latency_ms")
-            stat["jitter_ms"] = long_agg["jitter_ms"]
+            stat["packet_loss"] = 100.0 if is_dsr_direct_invalid else long_agg["packet_loss"]
+            stat["short_loss"] = 100.0 if is_dsr_direct_invalid else short_agg["packet_loss"]
+            stat["latency_ms"] = None if is_dsr_direct_invalid else (long_agg["avg_latency_ms"] if long_agg["avg_latency_ms"] is not None else check_res.get("latency_ms"))
+            stat["jitter_ms"] = 0.0 if is_dsr_direct_invalid else long_agg["jitter_ms"]
             stat["composite_score"] = long_score
             stat["fill_ratio"] = long_agg["fill_ratio"]
+
+            if dest_type == "nftables_dsr_direct":
+                in_iface = str(dest.get("ingress_iface") or "").strip()
+                iface_up = bool(is_valid) if in_iface else True
+                act_map = (self.runtime_state.get("dsr_ingress_activity") or {}).get(str(rule_port), {})
+                act = act_map.get(in_iface, {}) if in_iface else {}
+                stat["iface_up"] = iface_up
+                stat["ingress_last_seen_ts"] = float(act.get("last_active_ts", 0.0) or 0.0)
+                if iface_up:
+                    stat["ingress_live"] = bool(act.get("is_live", False))
+                    stat["ingress_rx_bps"] = float(act.get("rx_bps", 0.0) or 0.0)
+                    stat["ingress_rx_pps"] = float(act.get("rx_pps", 0.0) or 0.0)
+                else:
+                    stat["ingress_live"] = False
+                    stat["ingress_rx_bps"] = 0.0
+                    stat["ingress_rx_pps"] = 0.0
 
             if status == "healthy":
                 stat["consecutive_fails"] = 0
@@ -1541,6 +1623,50 @@ class XForwarderEngine:
                 "latency_ms": stat.get("latency_ms"),
                 "is_relay": bool(dest.get("is_relay", False))
             }
+
+        # ── Passive Always-On Mode for Pure Multi-Ingress DSR Direct Rules ──
+        if is_passive_multi_ingress_dsr_direct(rule):
+            rule_state["passive_multi_ingress"] = True
+            shared = has_shared_dsr_exit(rule)
+            if shared is not None:
+                exit_ip, exit_port = shared
+                exit_stat = None
+                for d_e in enabled_dests:
+                    p_e = d_e.get("priority", 1)
+                    st_e = rule_state["dest_stats"].get(f"prio_{p_e}", {})
+                    if st_e.get("iface_up", True):
+                        exit_stat = st_e
+                        break
+                if exit_stat is None and enabled_dests:
+                    exit_stat = rule_state["dest_stats"].get(f"prio_{enabled_dests[0].get('priority', 1)}", {})
+                rule_state["shared_exit"] = {
+                    "target": exit_ip,
+                    "port": exit_port,
+                    "status": exit_stat.get("status", "unknown") if exit_stat else "unknown",
+                    "reason": exit_stat.get("reason", "") if exit_stat else "",
+                    "latency_ms": exit_stat.get("latency_ms") if exit_stat else None,
+                    "packet_loss": exit_stat.get("packet_loss", 0.0) if exit_stat else 0.0,
+                }
+            else:
+                rule_state["shared_exit"] = None
+
+            stable_prio = enabled_prios[0] if enabled_prios else current_active
+            rule["force_override"] = 0
+            rule["active_priority"] = stable_prio
+            rule_state["last_force_override"] = 0
+            rule_state["active_priority"] = stable_prio
+            rule_state["switch_pending_seconds"] = 0
+            rule_state["candidate_priority"] = None
+            rule_state["switch_candidate"] = None
+            rule_state["switch_streak_start"] = 0.0
+            rule_state["hold_remaining"] = 0
+            rule_state["cooldown_remaining"] = 0
+            rule_state["is_flapping"] = False
+            rule_state["last_switch_reason"] = "passive_always_on"
+            return False
+
+        rule_state["passive_multi_ingress"] = False
+        rule_state["shared_exit"] = None
 
         # ── Decision Logic ──
         target_active = current_active
@@ -1671,7 +1797,7 @@ class XForwarderEngine:
                         and (bool(pol_params.get("flush_on_threshold_breach", False)) or curr_loss_val >= 15.0 or curr_stat_str in ("failed", "critical"))
                     )
                 )
-                and not (is_multi_direct_stay and decision_reason != "override")
+                and not is_multi_direct_stay
             )
             self._hot_toggle_rule_priority(rule, old_prio=current_active, new_prio=target_active, is_critical=is_crit)
 
@@ -1959,6 +2085,7 @@ class XForwarderEngine:
         nft_extra_forward_rules = []
         nft_mangle_prerouting_rules = []
         dsr_direct_items: List[Dict[str, Any]] = []
+        dsr_ingress_counters: Dict[int, Set[str]] = {}
         seen_dsr_direct_keys: Set[Tuple[str, str, int]] = set()
         dsr_direct_iface_peers: Dict[str, Set[str]] = {}
         seen_snat: Set[Tuple[str, str, str]] = set()
@@ -2472,6 +2599,9 @@ class XForwarderEngine:
             exit_p = it["exit_p"]
             send_proxy = it["send_proxy"]
             comment_clean = it["comment_clean"]
+            dsr_cname = dsr_ingress_counter_name(client_p, ingress_iface)
+            if dsr_cname:
+                dsr_ingress_counters.setdefault(client_p, set()).add(ingress_iface)
 
             if it["eff_engine"] == "kernel_tc":
                 active_ktc_entries.append({
@@ -2520,6 +2650,10 @@ class XForwarderEngine:
                     nft_extra_forward_rules.append(
                         f'        iifname "{ingress_iface}" ip daddr {raw_exit} tcp dport {exit_p} ct mark {fwmark} counter name cnt_in_{client_p}'
                     )
+                    if dsr_cname:
+                        nft_extra_forward_rules.append(
+                            f'        iifname "{ingress_iface}" ip daddr {raw_exit} tcp dport {exit_p} ct mark {fwmark} counter name {dsr_cname}'
+                        )
                     nft_extra_forward_rules.append(
                         f'        ct direction reply ip saddr {raw_exit} tcp sport {exit_p} ct mark {fwmark} counter name cnt_out_{client_p}'
                     )
@@ -2531,6 +2665,10 @@ class XForwarderEngine:
                         nft_extra_forward_rules.append(
                             f'        iifname "{ingress_iface}" ip daddr {raw_exit} udp dport {exit_p} counter name cnt_in_{client_p}'
                         )
+                        if dsr_cname:
+                            nft_extra_forward_rules.append(
+                                f'        iifname "{ingress_iface}" ip daddr {raw_exit} udp dport {exit_p} counter name {dsr_cname}'
+                            )
                         nft_extra_forward_rules.append(
                             f'        oifname "{ingress_iface}" ip saddr {raw_exit} udp sport {exit_p} counter name cnt_out_{client_p}'
                         )
@@ -2553,6 +2691,10 @@ class XForwarderEngine:
             nft_input_rules.append(
                 f'        iifname "{ingress_iface}" ip daddr {clean_target} tcp dport {backend_p} counter name cnt_in_{client_p}'
             )
+            if dsr_cname:
+                nft_input_rules.append(
+                    f'        iifname "{ingress_iface}" ip daddr {clean_target} tcp dport {backend_p} counter name {dsr_cname}'
+                )
             nft_raw_output_rules.append(
                 f'        ip saddr {clean_target} tcp sport {backend_p} notrack'
             )
@@ -2581,6 +2723,10 @@ class XForwarderEngine:
                                 nft_extra_forward_rules.append(
                                     f'        iifname "{ingress_iface}" ip daddr {raw_exit} udp dport {exit_p} counter name cnt_in_{client_p}'
                                 )
+                                if dsr_cname:
+                                    nft_extra_forward_rules.append(
+                                        f'        iifname "{ingress_iface}" ip daddr {raw_exit} udp dport {exit_p} counter name {dsr_cname}'
+                                    )
                                 nft_extra_forward_rules.append(
                                     f'        oifname "{ingress_iface}" ip saddr {raw_exit} udp sport {exit_p} counter name cnt_out_{client_p}'
                                 )
@@ -2614,6 +2760,10 @@ class XForwarderEngine:
                 nft_input_rules.append(
                     f'        iifname "{ingress_iface}" ip daddr {clean_target} udp dport {backend_p} counter name cnt_in_{client_p}'
                 )
+                if dsr_cname:
+                    nft_input_rules.append(
+                        f'        iifname "{ingress_iface}" ip daddr {clean_target} udp dport {backend_p} counter name {dsr_cname}'
+                    )
                 nft_raw_postrouting_rules.append(
                     f'        oifname "{ingress_iface}" ip saddr {clean_target} udp sport {backend_p} counter name cnt_out_{client_p}'
                 )
@@ -2674,6 +2824,8 @@ class XForwarderEngine:
             nft_kwargs["extra_forward_rules"] = nft_extra_forward_rules
         if nft_mangle_prerouting_rules:
             nft_kwargs["mangle_prerouting_rules"] = nft_mangle_prerouting_rules
+        if dsr_ingress_counters:
+            nft_kwargs["dsr_ingress_counters"] = dsr_ingress_counters
         if dsr_direct_routes:
             nft_kwargs["dsr_direct_routes"] = dsr_direct_routes
         if has_untracked:
@@ -2817,7 +2969,8 @@ class XForwarderEngine:
         raw_postrouting_rules: Optional[List[str]] = None,
         extra_forward_rules: Optional[List[str]] = None,
         dsr_direct_routes: Optional[List[Dict[str, Any]]] = None,
-        mangle_prerouting_rules: Optional[List[str]] = None
+        mangle_prerouting_rules: Optional[List[str]] = None,
+        dsr_ingress_counters: Optional[Dict[int, Set[str]]] = None,
     ) -> Tuple[bool, Optional[str]]:
         rule_ports: Set[int] = set()
         rule_ranges: Set[str] = set()
@@ -2874,6 +3027,8 @@ class XForwarderEngine:
             apply_kwargs["extra_forward_rules"] = extra_forward_rules
         if mangle_prerouting_rules:
             apply_kwargs["mangle_prerouting_rules"] = mangle_prerouting_rules
+        if dsr_ingress_counters:
+            apply_kwargs["dsr_ingress_counters"] = dsr_ingress_counters
         if dsr_direct_routes:
             apply_kwargs["dsr_direct_routes"] = dsr_direct_routes
         if has_untracked:
@@ -3009,6 +3164,35 @@ class XForwarderEngine:
         else:
             heal_legacy_tunnel_mss_and_sysctls(apply_live_nft=True)
 
+    def _has_enabled_dsr_direct(self, rules: List[Dict[str, Any]]) -> bool:
+        return any(
+            isinstance(d, dict)
+            and d.get("enabled", True)
+            and str(d.get("type", "")).lower().strip() == "nftables_dsr_direct"
+            for r in (rules or [])
+            for d in (r.get("destinations") or [])
+        )
+
+    def _sample_dsr_ingress_activity(self, rules: List[Dict[str, Any]], now_ts: Optional[float] = None) -> None:
+        """Samples per-(port, ingress_iface) nftables `cnt_dsr_*` counters every 5s in memory."""
+        tracker = getattr(self, "_dsr_activity_tracker", None)
+        if not tracker or not read_nftables_dsr_ingress_stats:
+            return
+        if not self._has_enabled_dsr_direct(rules):
+            if self.runtime_state.get("dsr_ingress_activity"):
+                self.runtime_state["dsr_ingress_activity"] = {}
+            return
+        ts = time.time() if now_ts is None else float(now_ts)
+        last_ts = float(getattr(self, "_last_dsr_activity_ts", 0.0) or 0.0)
+        if last_ts > 0.0 and (ts - last_ts) < 5.0:
+            return
+        try:
+            raw = read_nftables_dsr_ingress_stats()
+            self.runtime_state["dsr_ingress_activity"] = tracker.update(raw, now=ts)
+            self._last_dsr_activity_ts = ts
+        except Exception:
+            pass
+
     def run_loop(self) -> None:
         self.running = True
         print("[INFO] XForwarder Core Engine started.")
@@ -3065,6 +3249,7 @@ class XForwarderEngine:
                     for rid in stale_ids:
                         del self.runtime_state["rules_state"][rid]
 
+                    self._sample_dsr_ingress_activity(rules)
                     probe_cache = self._probe_all_destinations(rules)
 
                     changed_priorities: Dict[str, int] = {}
@@ -3180,7 +3365,8 @@ class XForwarderEngine:
                         self._save_state_file()
 
                     interval = int(self.config.get("check_interval_seconds", 8))
-                    self._wake_event.wait(timeout=max(3, interval))
+                    wait_timeout = min(max(3, interval), 5) if self._has_enabled_dsr_direct(rules) else max(3, interval)
+                    self._wake_event.wait(timeout=wait_timeout)
                     self._wake_event.clear()
                 except Exception as e:
                     print(f"[ERROR] Exception in xforwarder loop: {e}", file=sys.stderr)

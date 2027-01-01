@@ -137,20 +137,157 @@ function getDestExitTarget(dest) {
 }
 
 /**
- * Returns true when a rule's active enabled destination is `nftables_dsr_direct`
- * and 2+ enabled `nftables_dsr_direct` entries exist (all armed simultaneously on Exit).
+ * Returns true iff `rule` has >= 2 enabled destinations and every enabled
+ * destination is `nftables_dsr_direct` (passive always-on Exit mode).
  * @param {Object} rule - Forwarding rule object
  * @returns {boolean}
  */
-export function isMultiIngressDsrDirectRule(rule) {
+export function isPassiveMultiIngressDsrDirectRule(rule) {
     if (!rule || !Array.isArray(rule.destinations)) return false;
     const enabledDests = rule.destinations.filter(d => d && d.enabled !== false);
     if (enabledDests.length < 2) return false;
-    const activePrio = rule.active_priority || 1;
-    const activeDest = enabledDests.find(d => (d.priority || 1) === activePrio) || enabledDests[0];
-    if (!activeDest || String(activeDest.type || '').toLowerCase() !== 'nftables_dsr_direct') return false;
-    const directCount = enabledDests.filter(d => String(d.type || '').toLowerCase() === 'nftables_dsr_direct').length;
-    return directCount >= 2;
+    return enabledDests.every(d => String(d.type || '').toLowerCase().trim() === 'nftables_dsr_direct');
+}
+
+/**
+ * Backward-compatible alias for `isPassiveMultiIngressDsrDirectRule`.
+ */
+export function isMultiIngressDsrDirectRule(rule) {
+    return isPassiveMultiIngressDsrDirectRule(rule);
+}
+
+/**
+ * Returns `{ target, port }` iff every enabled `nftables_dsr_direct` entry has a
+ * non-empty `exit_target` and all share the exact same `(target, port)`.
+ * @param {Object} rule - Forwarding rule object
+ * @returns {{target: string, port: number}|null}
+ */
+export function getSharedDsrExit(rule) {
+    if (!rule || !Array.isArray(rule.destinations)) return null;
+    const enabledDirect = rule.destinations.filter(
+        d => d && d.enabled !== false && String(d.type || '').toLowerCase().trim() === 'nftables_dsr_direct'
+    );
+    if (enabledDirect.length === 0) return null;
+    const rulePort = parseInt(rule.port || 0, 10) || 0;
+    let shared = null;
+    for (const d of enabledDirect) {
+        const rawExit = String(d.exit_target || '').trim().replace(/^\[|\]$/g, '').toLowerCase();
+        if (!rawExit) return null;
+        const exitPort = parseInt(d.exit_port || rulePort || 0, 10) || 0;
+        if (exitPort <= 0 || exitPort > 65535) return null;
+        if (!shared) {
+            shared = { target: rawExit, port: exitPort };
+        } else if (shared.target !== rawExit || shared.port !== exitPort) {
+            return null;
+        }
+    }
+    return shared;
+}
+
+/**
+ * Formats bytes/sec into a compact human-readable rate string.
+ * @param {number} bps - Bytes per second
+ * @returns {string}
+ */
+export function formatCompactRate(bps) {
+    const v = Number(bps || 0);
+    if (!Number.isFinite(v) || v <= 0) return '0 B/s';
+    if (v >= 1048576) return `${(v / 1048576).toFixed(1)} MB/s`;
+    if (v >= 1024) {
+        return v >= 102400 ? `${Math.round(v / 1024)} KB/s` : `${(v / 1024).toFixed(1)} KB/s`;
+    }
+    return `${Math.round(v)} B/s`;
+}
+
+/**
+ * Counts duplicate single-ingress `nftables_dsr_direct` rule groups eligible for
+ * `POST /api/rules/consolidate-dsr-direct`.
+ * @param {Array<Object>} rulesList - Current forwarding rules
+ * @returns {number}
+ */
+export function countConsolidatableDsrGroups(rulesList) {
+    if (!Array.isArray(rulesList) || rulesList.length < 2) return 0;
+    const groups = new Map();
+    for (const r of rulesList) {
+        if (!r || typeof r !== 'object') continue;
+        if (r.port_range || (Array.isArray(r.excluded_ports) && r.excluded_ports.length > 0)) continue;
+        const sp = parseInt(r.port || 0, 10) || 0;
+        if (sp <= 0 || sp > 65535) continue;
+        const proto = String(r.protocol || 'both').toLowerCase().trim();
+        if (proto !== 'tcp' && proto !== 'both') continue;
+        const enDests = (Array.isArray(r.destinations) ? r.destinations : []).filter(d => d && d.enabled !== false);
+        if (enDests.length === 0) continue;
+        if (!enDests.every(d => String(d.type || '').toLowerCase().trim() === 'nftables_dsr_direct')) continue;
+        const sigs = new Set();
+        let ok = true;
+        for (const d of enDests) {
+            const inIf = String(d.ingress_iface || '').trim();
+            const spoof = String(d.spoof_ip || '').trim().replace(/^\[|\]$/g, '').toLowerCase();
+            const exitT = String(d.exit_target || '').trim().replace(/^\[|\]$/g, '').toLowerCase();
+            const tgt = String(d.target || '').trim().replace(/^\[|\]$/g, '');
+            if (!inIf || !spoof || !tgt) {
+                ok = false;
+                break;
+            }
+            const exitP = exitT ? (parseInt(d.exit_port || sp, 10) || 0) : 0;
+            if (exitT && (exitP <= 0 || exitP > 65535)) {
+                ok = false;
+                break;
+            }
+            sigs.add(`${spoof}|${exitT}|${exitP}`);
+        }
+        if (!ok || sigs.size !== 1) continue;
+        const sig = Array.from(sigs)[0];
+        const cat = String(r.category || '').trim().toLowerCase();
+        const gkey = `${cat}|${sp}|${proto}|${sig}`;
+        groups.set(gkey, (groups.get(gkey) || 0) + 1);
+    }
+    let count = 0;
+    for (const sz of groups.values()) {
+        if (sz >= 2) count += 1;
+    }
+    return count;
+}
+
+function updateMergeDsrButton(rulesList) {
+    if (typeof document === "undefined") return;
+    const btn = document.getElementById("btnMergeDsrRules");
+    const label = document.getElementById("btnMergeDsrRulesLabel");
+    if (!btn) return;
+    const groupCount = countConsolidatableDsrGroups(rulesList);
+    if (groupCount > 0) {
+        btn.style.display = "";
+        btn.title = t("dsr_merge.btn_title", {}, "Merge duplicate DSR Direct port rules into one always-on card");
+        if (label) {
+            label.textContent = t("dsr_merge.btn", { count: groupCount }, `Merge DSR (${groupCount})`);
+        }
+    } else {
+        btn.style.display = "none";
+    }
+}
+
+function formatSharedExitBadgeHtml(sharedExitInfo) {
+    if (!sharedExitInfo || !sharedExitInfo.target) return '';
+    const hostDisp = String(sharedExitInfo.target).includes(':')
+        ? `[${escapeHtml(sharedExitInfo.target)}]`
+        : escapeHtml(sharedExitInfo.target);
+    const portDisp = escapeHtml(sharedExitInfo.port || '');
+    const st = String(sharedExitInfo.status || 'unknown').toLowerCase();
+    const lossVal = sharedExitInfo.packet_loss;
+    const isDown = (st === 'failed' || st === 'critical' || st === 'down' || (lossVal !== undefined && Number(lossVal) >= 100));
+    const isDegraded = !isDown && (st === 'degraded' || (lossVal !== undefined && Number(lossVal) > 0));
+    const cls = isDown ? 'is-down' : (isDegraded ? 'is-degraded' : '');
+    const latText = (!isDown && sharedExitInfo.latency_ms !== null && sharedExitInfo.latency_ms !== undefined)
+        ? `${Number(sharedExitInfo.latency_ms).toFixed(1)} ms`
+        : '';
+    const lossText = (lossVal !== undefined && lossVal !== null)
+        ? `${Math.round(Number(lossVal))}%`
+        : '';
+    const label = isDown
+        ? `${t("status.exit_down", {}, "EXIT DOWN")} · ${hostDisp}:${portDisp}${lossText ? ` · ${lossText}` : ''}`
+        : `${t("rules.dsr_direct_shared_exit", { host: hostDisp, port: portDisp }, `Exit ${hostDisp}:${portDisp}`)}${latText ? ` · ${latText}` : ''}${lossText ? ` · ${lossText}` : ''}`;
+    const tip = sharedExitInfo.reason ? String(sharedExitInfo.reason) : label;
+    return `<span class="exit-health-pill ${cls}" title="${escapeHtml(tip)}">${label}</span>`;
 }
 
 function getTargetIpRuleCountMap(rulesList) {
@@ -619,13 +756,24 @@ export function computeRulesFingerprint(filteredRules, rulesState) {
         ? ktcLive.entries.map(e => `${e.tunnel_ip}:${e.backend_port}`).sort().join(',')
         : '';
     const globalDsrEngSig = String(getGlobalFailoverConfigCache()?.default_dsr_exit_engine || 'haproxy');
+    const dsrAct = lastRuntime?.dsr_ingress_activity || {};
+    const dsrActSig = Object.keys(dsrAct).sort().map(p => {
+        const ifMap = dsrAct[p] || {};
+        return `${p}:${Object.keys(ifMap).sort().map(iface => {
+            const e = ifMap[iface] || {};
+            const live = Boolean(e.is_live);
+            const rateBucket = live ? formatCompactRate(e.rx_bps) : 'idle';
+            return `${iface}=${live ? 1 : 0}:${rateBucket}`;
+        }).join(',')}`;
+    }).join('|');
     const parts = [
         `v:${currentViewMode}`,
         `s:${currentSort}`,
         `f:${activeFilter}`,
         `q:${searchQuery}`,
         `len:${filteredRules.length}`,
-        `ktc:${globalDsrEngSig}:${ktcLive.active ? 1 : 0}:${ktcPortsSig}:${ktcEntriesSig}:${ktcLive.warning || ''}`
+        `ktc:${globalDsrEngSig}:${ktcLive.active ? 1 : 0}:${ktcPortsSig}:${ktcEntriesSig}:${ktcLive.warning || ''}`,
+        `dact:${dsrActSig}`
     ];
     filteredRules.forEach(r => {
         const id = getRuleId(r);
@@ -633,16 +781,21 @@ export function computeRulesFingerprint(filteredRules, rulesState) {
         const activePrio = r.active_priority || 1;
         const ds = (st.dest_stats && st.dest_stats[`prio_${activePrio}`]) || {};
         const destSummary = (r.destinations || []).map(d => {
+            const dStat = (st.dest_stats && st.dest_stats[`prio_${d.priority}`]) || {};
+            const dLive = Boolean(dStat.ingress_live);
+            const dRate = dLive ? formatCompactRate(dStat.ingress_rx_bps) : 'idle';
             const lbList = (d.lb_enabled && Array.isArray(d.lb_targets))
                 ? d.lb_targets.map(m => `${m.target}:${m.port_range || m.port || ''}:${m.weight || 1}:${m.tunnel_iface || ''}:${m.enabled !== false}`).join(',')
                 : '';
-            const mStats = (st.dest_stats && st.dest_stats[`prio_${d.priority}`] && Array.isArray(st.dest_stats[`prio_${d.priority}`].lb_members))
-                ? st.dest_stats[`prio_${d.priority}`].lb_members.map(ms => `${ms.target}:${ms.active_in_pool}:${ms.status}:${ms.latency_ms}`).join(',')
+            const mStats = Array.isArray(dStat.lb_members)
+                ? dStat.lb_members.map(ms => `${ms.target}:${ms.active_in_pool}:${ms.status}:${ms.latency_ms}`).join(',')
                 : '';
-            return `${d.priority}:${d.type || ''}:${d.target}:${d.port}:${d.spoof_ip || ''}:${d.ingress_iface || ''}:${d.tunnel_iface || ''}:${d.snat_ip || ''}:${d.exit_target || ''}:${d.exit_port || ''}:${d.dsr_exit_engine || 'inherit'}:${d.enabled !== false}:${Boolean(d.lb_enabled)}:${d.lb_mode || ''}:${lbList}:${mStats}`;
+            return `${d.priority}:${d.type || ''}:${d.target}:${d.port}:${d.spoof_ip || ''}:${d.ingress_iface || ''}:${d.tunnel_iface || ''}:${d.snat_ip || ''}:${d.exit_target || ''}:${d.exit_port || ''}:${d.dsr_exit_engine || 'inherit'}:${d.enabled !== false}:${Boolean(d.lb_enabled)}:${d.lb_mode || ''}:${dStat.iface_up === false ? 0 : 1}:${dLive ? 1 : 0}:${dRate}:${dStat.status || ''}:${dStat.latency_ms || ''}:${lbList}:${mStats}`;
         }).join('|');
+        const se = st.shared_exit || null;
+        const seSig = se ? `${se.target}:${se.port}:${se.status || ''}:${se.latency_ms || ''}:${se.packet_loss || 0}` : '';
         const polSig = `${r.failover_policy || 'inherit'}:${JSON.stringify(r.failover_params || {})}:${r.max_primary_latency_ms || ''}:${st.effective_policy || ''}`;
-        parts.push(`${id}:${r.port}:${activePrio}:${r.force_override || 0}:${r.category || ''}:${polSig}:${ds.status || ''}:${ds.latency_ms || ''}:${destSummary}`);
+        parts.push(`${id}:${r.port}:${activePrio}:${r.force_override || 0}:${r.category || ''}:${polSig}:${ds.status || ''}:${ds.latency_ms || ''}:${seSig}:${destSummary}`);
     });
     return parts.join(';');
 }
@@ -838,9 +991,22 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
     const sortedDests = (rule.destinations && rule.destinations.length > 0)
         ? [...rule.destinations].sort((a, b) => (a.priority || 1) - (b.priority || 1))
         : [{ priority: 1, type: 'haproxy', target: 'Not configured', port: rule.port }];
-    const isMultiDirectRule = isMultiIngressDsrDirectRule(rule);
-    const multiDirectEnabledCount = isMultiDirectRule
-        ? sortedDests.filter(d => d.enabled !== false && String(d.type || '').toLowerCase() === 'nftables_dsr_direct').length
+    const isPassiveMulti = isPassiveMultiIngressDsrDirectRule(rule);
+    const multiDirectEnabledCount = isPassiveMulti
+        ? sortedDests.filter(d => d.enabled !== false).length
+        : 0;
+    const localSharedExit = isPassiveMulti ? getSharedDsrExit(rule) : null;
+    const sharedExitInfo = localSharedExit
+        ? ((rState.shared_exit && String(rState.shared_exit.target || '').toLowerCase() === localSharedExit.target && Number(rState.shared_exit.port) === localSharedExit.port)
+            ? rState.shared_exit
+            : { target: localSharedExit.target, port: localSharedExit.port, status: 'unknown', reason: '', latency_ms: null, packet_loss: 0 })
+        : null;
+    const passiveLiveCount = isPassiveMulti
+        ? sortedDests.reduce((acc, d, idx) => {
+            if (d.enabled === false) return acc;
+            const st = destStats[`prio_${d.priority || (idx + 1)}`] || {};
+            return acc + (st.iface_up !== false && st.ingress_live ? 1 : 0);
+        }, 0)
         : 0;
 
     const copyPortSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2.5" ry="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
@@ -853,11 +1019,16 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         const isFailover = isActive && !isPrimary;
         const isForcedThis = forceOverride === prio;
         const isEnabled = dest.enabled !== undefined ? Boolean(dest.enabled) : true;
-        const isArmedDirect = Boolean(isMultiDirectRule && isEnabled && String(dest.type || '').toLowerCase() === 'nftables_dsr_direct');
+        const isDsrDirect = String(dest.type || '').toLowerCase() === 'nftables_dsr_direct';
+        const isArmedDirect = Boolean(isPassiveMulti && isEnabled && isDsrDirect);
 
         const stat = destStats[`prio_${prio}`] || {};
+        const ifaceUp = isDsrDirect ? (stat.iface_up !== false) : true;
+        const isLiveIngress = isDsrDirect && isEnabled && ifaceUp && Boolean(stat.ingress_live);
+        const rxBps = Number(stat.ingress_rx_bps || 0);
+        const rateText = formatCompactRate(rxBps);
         const isHealthy = (stat.status === 'healthy');
-        const isDown = (stat.status === 'failed' || stat.status === 'down' || (stat.packet_loss !== undefined && parseInt(stat.packet_loss) >= 100));
+        const isDown = (!ifaceUp) || (stat.status === 'failed' || stat.status === 'down' || (stat.packet_loss !== undefined && parseInt(stat.packet_loss) >= 100));
 
         let statusLabel = t("status.standby", {}, 'Standby');
         let statusClass = 'status-standby';
@@ -865,19 +1036,19 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
             statusLabel = t("status.off", {}, 'Off');
             statusClass = 'status-disabled';
         } else if (isArmedDirect) {
-            if (isDown) {
-                statusLabel = t("status.down", {}, 'Down');
+            if (!ifaceUp) {
+                statusLabel = t("status.iface_down", {}, 'IFACE DOWN');
                 statusClass = 'status-failed';
-            } else if (stat.status === 'critical') {
-                statusLabel = t("status.critical", {}, 'Critical');
-                statusClass = 'status-failed';
-            } else if (stat.status === 'degraded') {
-                statusLabel = t("status.degraded", {}, 'Degraded');
-                statusClass = 'status-degraded';
+            } else if (isLiveIngress) {
+                statusLabel = `${t("status.live", {}, 'LIVE')} · ${rateText}`;
+                statusClass = 'status-live';
             } else {
-                statusLabel = t("status.always_on", {}, 'ALWAYS-ON');
-                statusClass = 'status-healthy';
+                statusLabel = `${t("status.armed", {}, 'ARMED')} · ${t("status.idle", {}, 'Idle')}`;
+                statusClass = 'status-armed';
             }
+        } else if (isDsrDirect && !ifaceUp) {
+            statusLabel = t("status.iface_down", {}, 'IFACE DOWN');
+            statusClass = 'status-failed';
         } else if (isActive && !isDown) {
             statusLabel = isForcedThis ? t("status.forced", {}, 'Forced') : t("status.active", {}, 'Active');
             statusClass = isForcedThis ? 'status-degraded' : 'status-healthy';
@@ -908,11 +1079,11 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
 
         const isDegraded = (stat.status === 'degraded');
         const isProblem = isDown || isDegraded || (stat.status === 'critical');
-        const fullReason = (stat.reason && isProblem) ? String(stat.reason) : '';
+        const fullReason = (stat.reason && (isProblem || !ifaceUp)) ? String(stat.reason) : '';
         const conciseReason = fullReason ? formatConciseReason(fullReason) : '';
         const commentText = escapeHtml(dest.comment || '');
         let metaText = '';
-        if (conciseReason) {
+        if (conciseReason && (!localSharedExit || !ifaceUp)) {
             const prefix = commentText ? `${commentText} · ` : '';
             const reasonClass = isDown ? 'text-rose' : 'text-amber';
             metaText = `<span class="${reasonClass}" title="${escapeHtml(fullReason)}">${prefix}${escapeHtml(conciseReason)}</span>`;
@@ -924,19 +1095,25 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         if (!isEnabled) {
             pathBoxClasses.push('is-disabled');
         } else if (isArmedDirect) {
-            pathBoxClasses.push('is-active');
-        } else if (isActive) {
-            pathBoxClasses.push(isFailover ? 'is-failover' : 'is-active');
-        }
-        if (isDown && isEnabled) {
-            pathBoxClasses.push('is-down');
+            if (!ifaceUp) pathBoxClasses.push('is-down');
+            else if (isLiveIngress) pathBoxClasses.push('is-live');
+            else pathBoxClasses.push('is-armed');
+        } else {
+            if (isActive) {
+                pathBoxClasses.push(isFailover ? 'is-failover' : 'is-active');
+            }
+            if (isDown) {
+                pathBoxClasses.push('is-down');
+            }
         }
 
         const nodeClasses = ['timeline-node'];
         if (!isEnabled) {
             nodeClasses.push('is-disabled');
         } else if (isArmedDirect) {
-            nodeClasses.push(isForcedThis ? 'is-forced' : 'is-active');
+            if (!ifaceUp) nodeClasses.push('is-down');
+            else if (isLiveIngress) nodeClasses.push('is-live');
+            else nodeClasses.push('is-armed');
         } else if (isActive) {
             nodeClasses.push(isForcedThis ? 'is-forced' : 'is-active');
         } else if (isDown) {
@@ -944,14 +1121,14 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         }
 
         const showTimeline = sortedDests.length > 1;
-        const canForceClick = showTimeline && isEnabled;
+        const canForceClick = showTimeline && isEnabled && !isPassiveMulti;
         const nodeAction = canForceClick
             ? `onclick="handleOverrideChange(decodeURIComponent('${encodedId}'), ${isForcedThis ? 0 : prio})"`
             : 'disabled';
         const nodeTitle = !isEnabled
             ? escapeHtml(t("status.off", {}, "Path is disabled"))
-            : (isArmedDirect
-                ? escapeHtml(t("rules.dsr_direct_node_tooltip", { prio }, `Priority #${prio} (Origin reference). All enabled DSR Direct ingresses remain armed simultaneously on Exit.`))
+            : (isPassiveMulti
+                ? escapeHtml(t("rules.dsr_direct_passive_node_tooltip", { prio }, `Passive always-on ingress #${prio}. Live traffic is detected automatically; manual override does not apply.`))
                 : (showTimeline
                     ? (isForcedThis
                         ? escapeHtml(t("rules.auto_failover", {}, "Click to restore Auto"))
@@ -1146,8 +1323,13 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
                     </div>
                     <div class="path-meta-badges">
                         <div class="telemetry-capsule">
-                            ${latencyBadge}
-                            ${loss50Badge}
+                            ${isArmedDirect && localSharedExit
+                                ? (!ifaceUp
+                                    ? `<span class="dsr-rate-pill is-down">${escapeHtml(t("status.iface_down", {}, "IFACE DOWN"))}</span>`
+                                    : (isLiveIngress
+                                        ? `<span class="dsr-rate-pill is-live">● ${escapeHtml(rateText)}</span>`
+                                        : `<span class="dsr-rate-pill is-idle">${escapeHtml(t("status.idle", {}, "Idle"))}</span>`))
+                                : `${isDsrDirect && isEnabled && ifaceUp && isLiveIngress ? `<span class="dsr-rate-pill is-live">● ${escapeHtml(rateText)}</span>` : ''}${latencyBadge}${loss50Badge}`}
                         </div>
                     </div>
                 </div>
@@ -1166,13 +1348,18 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
         : "";
     const protoText = escapeHtml(String(rule.protocol || 'tcp+udp').replace('+', '/').toUpperCase());
     const modeChipHtml = sortedDests.length > 1
-        ? (isMultiDirectRule
-            ? `<span class="mode-chip is-auto" title="${escapeHtml(t("rules.dsr_direct_armed_tooltip", {}, "All enabled DSR Direct ingresses remain armed simultaneously on Exit so Origin failovers work with zero downtime."))}">${escapeHtml(t("rules.dsr_direct_always_on_mode", { count: multiDirectEnabledCount }, `Always-On (${multiDirectEnabledCount})`))}</span>`
+        ? (isPassiveMulti
+            ? `<span class="mode-chip is-auto" title="${escapeHtml(t("rules.dsr_direct_armed_tooltip", {}, "All enabled DSR Direct ingresses remain armed simultaneously on Exit so Origin failovers work with zero downtime."))}">${escapeHtml(
+                passiveLiveCount > 0
+                    ? t("rules.dsr_direct_always_on_live", { count: multiDirectEnabledCount, live: passiveLiveCount }, `Always-On (${multiDirectEnabledCount}) · ${passiveLiveCount} Live`)
+                    : t("rules.dsr_direct_always_on_idle", { count: multiDirectEnabledCount }, `Always-On (${multiDirectEnabledCount}) · Idle`)
+            )}</span>`
             : (forceOverride > 0
                 ? `<button type="button" class="mode-chip is-forced" onclick="handleOverrideChange(decodeURIComponent('${encodedId}'), 0)" title="${escapeHtml(t("rules.auto_failover", {}, "Click to restore Auto"))}">Forced #${forceOverride} ×</button>`
                 : `<span class="mode-chip is-auto" title="${escapeHtml(t("rules.auto_failover", {}, "Auto Failover"))}">Auto</span>`))
         : '';
-    const policyBadgeHtml = sortedDests.length > 1 ? formatRulePolicyBadgeHtml(rule, rState) : '';
+    const sharedExitBadgeHtml = sharedExitInfo ? formatSharedExitBadgeHtml(sharedExitInfo) : '';
+    const policyBadgeHtml = (sortedDests.length > 1 && !isPassiveMulti) ? formatRulePolicyBadgeHtml(rule, rState) : '';
 
     const bulkCheckHtml = bulkModeActive
         ? `<label class="rule-select-check" onclick="event.stopPropagation()" title="${escapeHtml(t("bulk.select_port", {}, "Select port for bulk edit"))}"><input type="checkbox" ${isBulkSelected ? "checked" : ""} onchange="toggleRuleSelection(decodeURIComponent('${encodedId}'), event)"><span class="rule-select-box"></span></label>`
@@ -1190,10 +1377,11 @@ export function renderRuleCard(rule, rulesState, ipCountsMap = null) {
                     </div>
                     <span class="proto-pill">${protoText}</span>
                     ${modeChipHtml}
+                    ${sharedExitBadgeHtml}
                     ${policyBadgeHtml}
-                    ${rState.switch_pending_seconds > 0 ? `<span class="badge-pending-switch" title="${escapeHtml(t("rules.switch_pending_tooltip", { prio: rState.candidate_priority || '' }, `Candidate P${rState.candidate_priority || ''} sustained quality advantage. Switching after streak confirmation.`))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>${escapeHtml(t("rules.switch_in", { sec: rState.switch_pending_seconds }, `Switch in ${rState.switch_pending_seconds}s`))}</span>` : ''}
-                    ${rState.hold_remaining > 0 ? `<span class="badge-cooldown" title="${escapeHtml(t("rules.min_hold_tooltip", {}, "Route held stable to prevent disruption (Min Hold: 10m)"))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 14 14"/></svg>${escapeHtml(t("rules.hold", { sec: rState.hold_remaining }, `Hold ${rState.hold_remaining}s`))}</span>` : (rState.cooldown_remaining > 0 ? `<span class="badge-cooldown" title="${escapeHtml(t("rules.cooldown_tooltip", {}, "Post-Critical Cooldown active"))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 14 14"/></svg>${escapeHtml(t("rules.cooldown", { sec: rState.cooldown_remaining }, `Cooldown ${rState.cooldown_remaining}s`))}</span>` : '')}
-                    ${rState.is_flapping ? `<span class="badge-flapping" title="${escapeHtml(t("rules.flapping_tooltip", {}, "Repeated route flapping detected. Cooldown extended."))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>${escapeHtml(t("rules.flap_guard", {}, "Flap Guard"))}</span>` : ''}
+                    ${!isPassiveMulti && rState.switch_pending_seconds > 0 ? `<span class="badge-pending-switch" title="${escapeHtml(t("rules.switch_pending_tooltip", { prio: rState.candidate_priority || '' }, `Candidate P${rState.candidate_priority || ''} sustained quality advantage. Switching after streak confirmation.`))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>${escapeHtml(t("rules.switch_in", { sec: rState.switch_pending_seconds }, `Switch in ${rState.switch_pending_seconds}s`))}</span>` : ''}
+                    ${!isPassiveMulti && rState.hold_remaining > 0 ? `<span class="badge-cooldown" title="${escapeHtml(t("rules.min_hold_tooltip", {}, "Route held stable to prevent disruption (Min Hold: 10m)"))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 14 14"/></svg>${escapeHtml(t("rules.hold", { sec: rState.hold_remaining }, `Hold ${rState.hold_remaining}s`))}</span>` : (!isPassiveMulti && rState.cooldown_remaining > 0 ? `<span class="badge-cooldown" title="${escapeHtml(t("rules.cooldown_tooltip", {}, "Post-Critical Cooldown active"))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 14 14"/></svg>${escapeHtml(t("rules.cooldown", { sec: rState.cooldown_remaining }, `Cooldown ${rState.cooldown_remaining}s`))}</span>` : '')}
+                    ${!isPassiveMulti && rState.is_flapping ? `<span class="badge-flapping" title="${escapeHtml(t("rules.flapping_tooltip", {}, "Repeated route flapping detected. Cooldown extended."))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>${escapeHtml(t("rules.flap_guard", {}, "Flap Guard"))}</span>` : ''}
                 </div>
                 <div class="rule-actions">
                     <button class="btn btn-secondary btn-sm" onclick="openSwitchLogsModal(decodeURIComponent('${encodedId}'), '${escapeHtml(portKey)}')" title="${escapeHtml(t("rules.switch_logs_tooltip", {}, "Switch Decision Logs & History"))}">
@@ -1235,7 +1423,13 @@ export function renderRuleListRow(rule, rulesState) {
     const sortedDests = (rule.destinations && rule.destinations.length > 0)
         ? [...rule.destinations].sort((a, b) => (a.priority || 1) - (b.priority || 1))
         : [{ priority: 1, type: 'haproxy', target: 'Not configured', port: rule.port }];
-    const isMultiDirectRule = isMultiIngressDsrDirectRule(rule);
+    const isPassiveMulti = isPassiveMultiIngressDsrDirectRule(rule);
+    const localSharedExit = isPassiveMulti ? getSharedDsrExit(rule) : null;
+    const sharedExitInfo = localSharedExit
+        ? ((rState.shared_exit && String(rState.shared_exit.target || '').toLowerCase() === localSharedExit.target && Number(rState.shared_exit.port) === localSharedExit.port)
+            ? rState.shared_exit
+            : { target: localSharedExit.target, port: localSharedExit.port, status: 'unknown', reason: '', latency_ms: null, packet_loss: 0 })
+        : null;
 
     const copyPortSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
 
@@ -1246,19 +1440,28 @@ export function renderRuleListRow(rule, rulesState) {
         const isPrimary = prio === 1;
         const isFailover = isActive && !isPrimary;
         const stat = destStats[`prio_${prio}`] || {};
-        const isHealthy = (stat.status === 'healthy');
-        const isDown = (stat.status === 'failed' || stat.status === 'down' || (stat.packet_loss !== undefined && parseInt(stat.packet_loss) >= 100));
-
+        const isDsrDirect = String(dest.type || '').toLowerCase() === 'nftables_dsr_direct';
         const isEnabled = dest.enabled !== undefined ? Boolean(dest.enabled) : true;
-        const isArmedDirect = Boolean(isMultiDirectRule && isEnabled && String(dest.type || '').toLowerCase() === 'nftables_dsr_direct');
+        const isArmedDirect = Boolean(isPassiveMulti && isEnabled && isDsrDirect);
+        const ifaceUp = isDsrDirect ? (stat.iface_up !== false) : true;
+        const isLiveIngress = isDsrDirect && isEnabled && ifaceUp && Boolean(stat.ingress_live);
+        const rateText = formatCompactRate(stat.ingress_rx_bps);
+        const isHealthy = (stat.status === 'healthy');
+        const isDown = (!ifaceUp) || (stat.status === 'failed' || stat.status === 'down' || (stat.packet_loss !== undefined && parseInt(stat.packet_loss) >= 100));
+
         let pillClass = 'rule-list-path-pill';
         if (!isEnabled) pillClass += ' is-disabled';
-        else if (isArmedDirect) pillClass += ' is-active';
-        else if (isActive) pillClass += (isFailover ? ' is-failover' : ' is-active');
-        if (isDown && isEnabled) pillClass += ' is-down';
+        else if (isArmedDirect) {
+            if (!ifaceUp) pillClass += ' is-down';
+            else if (isLiveIngress) pillClass += ' is-live';
+            else pillClass += ' is-armed';
+        } else {
+            if (isActive) pillClass += (isFailover ? ' is-failover' : ' is-active');
+            if (isDown) pillClass += ' is-down';
+        }
 
         let latText = '';
-        if (stat.latency_ms !== null && stat.latency_ms !== undefined && stat.latency_ms > 0) {
+        if (!localSharedExit && stat.latency_ms !== null && stat.latency_ms !== undefined && stat.latency_ms > 0) {
             latText = ` · ${stat.latency_ms}ms`;
         }
 
@@ -1267,18 +1470,19 @@ export function renderRuleListRow(rule, rulesState) {
         const rawExitTarget = getDestExitTarget(dest);
         const lossLookupTarget = (rawExitTarget || rawTarget).toLowerCase().replace(/^\[|\]$/g, "");
         const lossInfo = (stat && stat.loss_50) || (lastLatestLoss && lastLatestLoss[lossLookupTarget]) || null;
-        const loss50Inline = formatLoss50Inline(lossInfo, stat.packet_loss);
+        const loss50Inline = localSharedExit ? '' : formatLoss50Inline(lossInfo, stat.packet_loss);
         const targetDisplay = rawTarget.includes(':') ? `[${escapeHtml(rawTarget)}]` : escapeHtml(rawTarget);
 
         let dotColor = 'var(--accent-emerald)';
         if (!isEnabled) dotColor = 'var(--text-muted)';
+        else if (isArmedDirect) dotColor = !ifaceUp ? 'var(--accent-rose)' : (isLiveIngress ? 'var(--good)' : 'var(--text-muted)');
         else if (isDown) dotColor = 'var(--accent-rose)';
         else if (!isHealthy) dotColor = 'var(--accent-amber)';
 
         const statusDetail = stat.reason ? ` · ${stat.reason}` : (stat.status ? ` · ${String(stat.status).toUpperCase()}` : '');
 
         const destPortLabel = dest.port_range ? `${dest.port_range} (1:1)` : (dest.port || rule.port);
-        const exitSuffix = rawExitTarget ? ` → ${rawExitTarget.includes(':') ? `[${escapeHtml(rawExitTarget)}]` : escapeHtml(rawExitTarget)}:${escapeHtml(dest.exit_port || rule.port)}` : '';
+        const exitSuffix = (!localSharedExit && rawExitTarget) ? ` → ${rawExitTarget.includes(':') ? `[${escapeHtml(rawExitTarget)}]` : escapeHtml(rawExitTarget)}:${escapeHtml(dest.exit_port || rule.port)}` : '';
         const destExtraNote = [
             dest.tunnel_iface || "",
             dest.ingress_iface ? `in:${dest.ingress_iface}` : "",
@@ -1291,6 +1495,15 @@ export function renderRuleListRow(rule, rulesState) {
         const lbTitleDetail = isLbPool
             ? ` | Pool: ${dest.lb_targets.map(m => `${m.target}:${m.port_range || m.port || rule.port}(w=${m.weight || 1})`).join(', ')}`
             : '';
+        const stateTagHtml = isArmedDirect
+            ? (!ifaceUp
+                ? `<span style="font-size:0.68rem; font-weight:700; color:var(--bad); text-transform:uppercase;">${escapeHtml(t("status.iface_down", {}, "IFACE DOWN"))}</span>`
+                : (isLiveIngress
+                    ? `<span style="font-size:0.68rem; font-weight:700; color:var(--good); text-transform:uppercase; direction:ltr; unicode-bidi:embed;">${escapeHtml(`${t("status.live", {}, "LIVE")} · ${rateText}`)}</span>`
+                    : `<span style="font-size:0.68rem; font-weight:600; color:var(--text-muted); text-transform:uppercase;">${escapeHtml(t("status.armed", {}, "ARMED"))}</span>`))
+            : (isDsrDirect && isEnabled && !ifaceUp
+                ? `<span style="font-size:0.68rem; font-weight:700; color:var(--bad); text-transform:uppercase;">${escapeHtml(t("status.iface_down", {}, "IFACE DOWN"))}</span>`
+                : (isActive && isEnabled ? `<span style="font-size:0.68rem; font-weight:700; color:${isFailover ? 'var(--accent-amber)' : 'var(--accent-mint)'}; text-transform:uppercase;">${isFailover ? escapeHtml(t("status.failover", {}, "FAILOVER")) : escapeHtml(t("status.active", {}, "ACTIVE"))}</span>` : ''));
         return `
             <div class="${pillClass}" title="Priority #${prio}: ${escapeHtml(formatDestTypeLabel(dest.type))} ${targetDisplay}:${escapeHtml(destPortLabel)}${destExtraNote ? ` (${escapeHtml(destExtraNote)})` : ''}${escapeHtml(lbTitleDetail)}${latText}${escapeHtml(statusDetail)}">
                 <span style="width:7px; height:7px; border-radius:50%; background:${dotColor}; display:inline-block;"></span>
@@ -1299,7 +1512,7 @@ export function renderRuleListRow(rule, rulesState) {
                 <span class="font-mono" style="color:var(--text-secondary); font-size:0.75rem;">${lbSummaryLabel}</span>
                 ${latText && isEnabled ? `<span class="font-mono" style="color:var(--accent-mint); font-size:0.72rem;">${latText}</span>` : ''}
                 ${isEnabled ? loss50Inline : ''}
-                ${isArmedDirect ? `<span style="font-size:0.68rem; font-weight:700; color:var(--accent-mint); text-transform:uppercase;" title="${escapeHtml(t("rules.dsr_direct_armed_tooltip", {}, "All enabled DSR Direct ingresses remain armed simultaneously on Exit so Origin failovers work with zero downtime."))}">${escapeHtml(t("status.always_on", {}, "ALWAYS-ON"))}</span>` : (isActive && isEnabled ? `<span style="font-size:0.68rem; font-weight:700; color:${isFailover ? 'var(--accent-amber)' : 'var(--accent-mint)'}; text-transform:uppercase;">${isFailover ? escapeHtml(t("status.failover", {}, "FAILOVER")) : escapeHtml(t("status.active", {}, "ACTIVE"))}</span>` : '')}
+                ${stateTagHtml}
                 <button type="button" 
                         class="btn-list-dest-toggle ${isEnabled ? 'is-enabled' : 'is-disabled'}" 
                         onclick="toggleDestinationEnabled(event, decodeURIComponent('${encodedId}'), ${prio})"
@@ -1330,9 +1543,10 @@ export function renderRuleListRow(rule, rulesState) {
                 ${bulkCheckHtml}
                 <span class="rule-list-port"${exclTitleAttr}>:${escapeHtml(displayPort)}</span>
                 <button class="btn-copy" onclick="copyText(decodeURIComponent('${encodeURIComponent(copyValue)}'))" title="${escapeHtml(t("rules.copy_port_num", {}, "Copy Port"))}">${copyPortSvg}</button>
-                ${rState.switch_pending_seconds > 0 ? `<span class="badge-pending-switch" style="font-size:0.68rem; padding:2px 6px;" title="${escapeHtml(t("rules.switch_pending_tooltip", { prio: rState.candidate_priority || '' }, `Switching to P${rState.candidate_priority || ''} in ${rState.switch_pending_seconds}s`))}">${escapeHtml(t("rules.switch_in", { sec: rState.switch_pending_seconds }, `Switch in ${rState.switch_pending_seconds}s`))}</span>` : ''}
-                ${rState.hold_remaining > 0 ? `<span class="badge-cooldown" style="font-size:0.68rem; padding:2px 6px;" title="${escapeHtml(t("rules.min_hold_tooltip", {}, "Min Hold 10m"))}">${escapeHtml(t("rules.hold", { sec: rState.hold_remaining }, `Hold ${rState.hold_remaining}s`))}</span>` : (rState.cooldown_remaining > 0 ? `<span class="badge-cooldown" style="font-size:0.68rem; padding:2px 6px;" title="${escapeHtml(t("rules.cooldown_tooltip", {}, "Post-Critical Cooldown active"))}">${escapeHtml(t("rules.cooldown", { sec: rState.cooldown_remaining }, `Cooldown ${rState.cooldown_remaining}s`))}</span>` : '')}
-                ${rState.is_flapping ? `<span class="badge-flapping" style="font-size:0.68rem; padding:2px 6px;" title="${escapeHtml(t("rules.flapping_tooltip", {}, "Repeated route flapping detected. Cooldown extended."))}">${escapeHtml(t("rules.flap_guard", {}, "Flap"))}</span>` : ''}
+                ${sharedExitInfo ? formatSharedExitBadgeHtml(sharedExitInfo) : ''}
+                ${!isPassiveMulti && rState.switch_pending_seconds > 0 ? `<span class="badge-pending-switch" style="font-size:0.68rem; padding:2px 6px;" title="${escapeHtml(t("rules.switch_pending_tooltip", { prio: rState.candidate_priority || '' }, `Switching to P${rState.candidate_priority || ''} in ${rState.switch_pending_seconds}s`))}">${escapeHtml(t("rules.switch_in", { sec: rState.switch_pending_seconds }, `Switch in ${rState.switch_pending_seconds}s`))}</span>` : ''}
+                ${!isPassiveMulti && rState.hold_remaining > 0 ? `<span class="badge-cooldown" style="font-size:0.68rem; padding:2px 6px;" title="${escapeHtml(t("rules.min_hold_tooltip", {}, "Min Hold 10m"))}">${escapeHtml(t("rules.hold", { sec: rState.hold_remaining }, `Hold ${rState.hold_remaining}s`))}</span>` : (!isPassiveMulti && rState.cooldown_remaining > 0 ? `<span class="badge-cooldown" style="font-size:0.68rem; padding:2px 6px;" title="${escapeHtml(t("rules.cooldown_tooltip", {}, "Post-Critical Cooldown active"))}">${escapeHtml(t("rules.cooldown", { sec: rState.cooldown_remaining }, `Cooldown ${rState.cooldown_remaining}s`))}</span>` : '')}
+                ${!isPassiveMulti && rState.is_flapping ? `<span class="badge-flapping" style="font-size:0.68rem; padding:2px 6px;" title="${escapeHtml(t("rules.flapping_tooltip", {}, "Repeated route flapping detected. Cooldown extended."))}">${escapeHtml(t("rules.flap_guard", {}, "Flap"))}</span>` : ''}
             </div>
 
             <div class="rule-list-mid">
@@ -1462,6 +1676,7 @@ export function renderRules(rules, runtime) {
     }
 
     if (!rules || rules.length === 0) {
+        updateMergeDsrButton([]);
         lastRenderedRulesFingerprint = "__empty__";
         rulesContainer.className = "rules-container";
         rulesContainer.innerHTML = `
@@ -1473,6 +1688,7 @@ export function renderRules(rules, runtime) {
         return;
     }
 
+    updateMergeDsrButton(rules);
     const rulesState = (runtime && runtime.rules_state) ? runtime.rules_state : {};
 
     const matchedTunnelIps = new Set();
@@ -1676,6 +1892,13 @@ export async function handleOverrideChange(ruleId, val, fetchStatusCallback) {
     if (existingPending && existingPending.inFlight) return;
 
     const rule = (currentRules || []).find(x => getRuleId(x) === ruleId);
+    if (rule && isPassiveMultiIngressDsrDirectRule(rule)) {
+        showToast(
+            t("rules.dsr_direct_override_noop_toast", {}, "All enabled DSR Direct ingresses are armed simultaneously; manual override is disabled."),
+            "info"
+        );
+        return;
+    }
     const prevForce = rule ? (rule.force_override || 0) : 0;
     const prevActive = rule ? (rule.active_priority || 1) : 1;
 
@@ -1993,8 +2216,159 @@ export function setRulesSearch(query) {
     renderRules(currentRules, lastRuntime);
 }
 
+let _mergeDsrFetchCb = null;
+
+function _parseMergeOrderInput() {
+    const inp = document.getElementById("mergeDsrOrderInput");
+    if (!inp) return null;
+    const items = String(inp.value || "")
+        .split(",")
+        .map(s => s.trim())
+        .filter(Boolean);
+    return items.length > 0 ? items : null;
+}
+
+export function closeMergeDsrModal() {
+    const modal = document.getElementById("mergeDsrModal");
+    if (modal) modal.classList.remove("open");
+}
+
+export async function refreshMergeDsrPreview() {
+    const body = document.getElementById("mergeDsrPreviewBody");
+    const btnConfirm = document.getElementById("btnConfirmMergeDsrModal");
+    if (!body) return;
+    body.innerHTML = `<div class="merge-dsr-summary">${escapeHtml(t("status.checking", {}, "Checking..."))}</div>`;
+    if (btnConfirm) btnConfirm.disabled = true;
+    try {
+        const payload = { dry_run: true };
+        const order = _parseMergeOrderInput();
+        if (order) payload.priority_order = order;
+        const res = await fetch(`${API_BASE}/rules/consolidate-dsr-direct`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            body.innerHTML = `<div class="merge-dsr-skipped">${escapeHtml(data.error || "Preview failed")}</div>`;
+            return;
+        }
+        const groups = Array.isArray(data.merged_groups) ? data.merged_groups : [];
+        const skipped = Array.isArray(data.skipped_groups) ? data.skipped_groups : [];
+        if (groups.length === 0) {
+            body.innerHTML = `<div class="merge-dsr-summary">${escapeHtml(t("dsr_merge.empty", {}, "No duplicate DSR Direct rule groups found to merge."))}</div>`;
+            return;
+        }
+        const summaryHtml = `<div class="merge-dsr-summary">${escapeHtml(
+            t("dsr_merge.summary", {
+                before: data.before_count,
+                after: data.after_count,
+                count: data.merged_count
+            }, `${data.before_count} rules → ${data.after_count} rules (${data.merged_count} group(s) merged)`)
+        )}</div>`;
+        const groupsHtml = groups.map(g => {
+            const cat = g.category ? `${escapeHtml(g.category)} · ` : '';
+            const exitTxt = g.exit_target ? ` → ${escapeHtml(g.exit_target)}` : '';
+            const destChips = (Array.isArray(g.destinations) ? g.destinations : []).map(d =>
+                `<span class="merge-dsr-group-chip">#${escapeHtml(d.priority)} ${escapeHtml(d.ingress_iface || '')} (${escapeHtml(d.target || '')}:${escapeHtml(d.port || g.port)})</span>`
+            ).join('');
+            return `
+                <div class="merge-dsr-group">
+                    <div class="merge-dsr-group-head">
+                        <span>${cat}:${escapeHtml(g.port)}${exitTxt}</span>
+                        <span>${escapeHtml((g.source_rule_ids || []).length)} → 1</span>
+                    </div>
+                    <div class="merge-dsr-group-list">${destChips}</div>
+                </div>
+            `;
+        }).join('');
+        const skippedHtml = skipped.length > 0
+            ? `<div class="merge-dsr-skipped"><strong>${escapeHtml(t("dsr_merge.skipped_title", {}, "Skipped (conflicts)"))}:</strong> ${skipped.map(s => `:${escapeHtml(s.port)} (${escapeHtml(s.reason || '')})`).join(', ')}</div>`
+            : '';
+        body.innerHTML = summaryHtml + groupsHtml + skippedHtml;
+        if (btnConfirm) btnConfirm.disabled = false;
+    } catch (err) {
+        body.innerHTML = `<div class="merge-dsr-skipped">${escapeHtml(String(err || "Network error"))}</div>`;
+    }
+}
+
+export async function openMergeDsrModal(fetchStatusCallback) {
+    if (typeof fetchStatusCallback === "function") _mergeDsrFetchCb = fetchStatusCallback;
+    const modal = document.getElementById("mergeDsrModal");
+    if (!modal) return;
+    modal.classList.add("open");
+    await refreshMergeDsrPreview();
+}
+
+export async function confirmMergeDsr() {
+    const btnConfirm = document.getElementById("btnConfirmMergeDsrModal");
+    if (btnConfirm) btnConfirm.disabled = true;
+    try {
+        const payload = { dry_run: false };
+        const order = _parseMergeOrderInput();
+        if (order) payload.priority_order = order;
+        const res = await fetch(`${API_BASE}/rules/consolidate-dsr-direct`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            showToast(
+                t("dsr_merge.toast_error", { error: data.error || "Unknown error" }, `Failed to merge DSR Direct rules: ${data.error || "Unknown error"}`),
+                "error"
+            );
+            if (btnConfirm) btnConfirm.disabled = false;
+            return;
+        }
+        closeMergeDsrModal();
+        if (data.merged_count > 0) {
+            showToast(
+                t("dsr_merge.toast_success", {
+                    count: data.merged_count,
+                    before: data.before_count,
+                    after: data.after_count,
+                    backup: data.backup || "saved"
+                }, `Merged ${data.merged_count} group(s) (${data.before_count} → ${data.after_count}). Backup: ${data.backup || "saved"}`)
+            );
+        } else {
+            showToast(t("dsr_merge.toast_none", {}, "No groups needed merging."), "info");
+        }
+        if (typeof _mergeDsrFetchCb === "function") {
+            await _mergeDsrFetchCb();
+        }
+    } catch (err) {
+        showToast(
+            t("dsr_merge.toast_error", { error: String(err || "Network error") }, `Failed to merge DSR Direct rules: ${String(err || "Network error")}`),
+            "error"
+        );
+        if (btnConfirm) btnConfirm.disabled = false;
+    }
+}
+
+function initMergeDsrControls(fetchStatusCallback) {
+    _mergeDsrFetchCb = fetchStatusCallback || null;
+    const btnOpen = document.getElementById("btnMergeDsrRules");
+    const btnClose = document.getElementById("btnCloseMergeDsrModal");
+    const btnCancel = document.getElementById("btnCancelMergeDsrModal");
+    const btnPreview = document.getElementById("btnMergeDsrPreview");
+    const btnConfirm = document.getElementById("btnConfirmMergeDsrModal");
+    const modal = document.getElementById("mergeDsrModal");
+    if (btnOpen) btnOpen.addEventListener("click", () => openMergeDsrModal(fetchStatusCallback));
+    if (btnClose) btnClose.addEventListener("click", closeMergeDsrModal);
+    if (btnCancel) btnCancel.addEventListener("click", closeMergeDsrModal);
+    if (btnPreview) btnPreview.addEventListener("click", refreshMergeDsrPreview);
+    if (btnConfirm) btnConfirm.addEventListener("click", confirmMergeDsr);
+    if (modal) {
+        modal.addEventListener("click", (e) => {
+            if (e.target === modal) closeMergeDsrModal();
+        });
+    }
+}
+
 export function initRulesViewControls(fetchStatusCallback) {
     renderRulesSkeleton();
+    initMergeDsrControls(fetchStatusCallback);
     const btnViewCards = document.getElementById("btnViewCards");
     const btnViewList = document.getElementById("btnViewList");
     const selectSort = document.getElementById("selectSortRules");

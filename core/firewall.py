@@ -321,6 +321,71 @@ def build_nft_lb_dnat_entries(
 
 
 IFACE_NAME_REGEX = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,14}$")
+_DSR_INGRESS_COUNTER_RE = re.compile(r"^cnt_dsr_([1-9][0-9]*)_([a-zA-Z0-9_]+)$")
+
+
+def dsr_ingress_counter_name(port: int, iface: str) -> str:
+    """
+    Deterministically and bijectively encodes `(port, iface)` into an nftables
+    counter name using only `[a-zA-Z0-9_]`:
+      '_' -> '__', '-' -> '_h', '.' -> '_d'.
+    Returns '' for out-of-range ports or invalid interface names.
+    """
+    try:
+        port_int = int(port)
+    except (TypeError, ValueError):
+        return ""
+    if not (1 <= port_int <= 65535):
+        return ""
+    clean_iface = str(iface or "").strip()
+    if not clean_iface or not IFACE_NAME_REGEX.match(clean_iface):
+        return ""
+    encoded = clean_iface.replace("_", "__").replace("-", "_h").replace(".", "_d")
+    return f"cnt_dsr_{port_int}_{encoded}"
+
+
+def parse_dsr_ingress_counter_name(name: str) -> Optional[Tuple[int, str]]:
+    """
+    Exact single-pass left-to-right inverse of `dsr_ingress_counter_name()`.
+    Ensures sequences like `a__h` decode unambiguously to `a_h`.
+    """
+    if not isinstance(name, str):
+        return None
+    m = _DSR_INGRESS_COUNTER_RE.match(name)
+    if not m:
+        return None
+    try:
+        port_int = int(m.group(1))
+    except ValueError:
+        return None
+    if not (1 <= port_int <= 65535):
+        return None
+    enc = m.group(2)
+    out: List[str] = []
+    i = 0
+    n = len(enc)
+    while i < n:
+        ch = enc[i]
+        if ch == "_":
+            if i + 1 >= n:
+                return None
+            nxt = enc[i + 1]
+            if nxt == "_":
+                out.append("_")
+            elif nxt == "h":
+                out.append("-")
+            elif nxt == "d":
+                out.append(".")
+            else:
+                return None
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    iface = "".join(out)
+    if not iface or not IFACE_NAME_REGEX.match(iface):
+        return None
+    return port_int, iface
 
 DSR_DIRECT_TABLE_BASE = 42600
 DSR_DIRECT_PRIO_BASE = 12600
@@ -1192,7 +1257,8 @@ def _build_forward_counter_vmaps(
     all_ranges: Set[str],
     excl_counters: List[Tuple[str, str]],
     has_untracked: bool,
-    optimize_maps: bool = True
+    optimize_maps: bool = True,
+    dsr_ingress_counters: Optional[Dict[int, Set[str]]] = None,
 ) -> Tuple[List[str], List[str], List[str]]:
     """
     Builds O(1) vmap counter chains & maps when >= 2 single ports exist,
@@ -1208,7 +1274,15 @@ def _build_forward_counter_vmaps(
         in_elems: List[str] = []
         out_elems: List[str] = []
         for p in sorted_ports:
-            vmap_chains.append(f"    chain c_in_{p} {{ counter name cnt_in_{p}; }}")
+            dsr_stmts: List[str] = []
+            for d_if in sorted((dsr_ingress_counters or {}).get(p) or set()):
+                cname = dsr_ingress_counter_name(p, d_if)
+                if cname:
+                    dsr_stmts.append(f'iifname "{d_if}" counter name {cname};')
+            in_body = f"counter name cnt_in_{p};"
+            if dsr_stmts:
+                in_body = f"{in_body} {' '.join(dsr_stmts)}"
+            vmap_chains.append(f"    chain c_in_{p} {{ {in_body} }}")
             vmap_chains.append(f"    chain c_out_{p} {{ counter name cnt_out_{p}; }}")
             in_elems.append(f"{p} : jump c_in_{p}")
             out_elems.append(f"{p} : jump c_out_{p}")
@@ -1226,6 +1300,11 @@ def _build_forward_counter_vmaps(
             forward_lines.append(f"        tcp sport {p} counter name cnt_out_{p}")
             forward_lines.append(f"        udp dport {p} counter name cnt_in_{p}")
             forward_lines.append(f"        udp sport {p} counter name cnt_out_{p}")
+            for d_if in sorted((dsr_ingress_counters or {}).get(p) or set()):
+                cname = dsr_ingress_counter_name(p, d_if)
+                if cname:
+                    forward_lines.append(f'        tcp dport {p} iifname "{d_if}" counter name {cname}')
+                    forward_lines.append(f'        udp dport {p} iifname "{d_if}" counter name {cname}')
 
     for pr in sorted(all_ranges):
         cname = pr.replace("-", "_")
@@ -1262,7 +1341,8 @@ def _build_family_table(
     route_output_rules: Optional[List[str]] = None,
     raw_postrouting_rules: Optional[List[str]] = None,
     extra_forward_rules: Optional[List[str]] = None,
-    mangle_prerouting_rules: Optional[List[str]] = None
+    mangle_prerouting_rules: Optional[List[str]] = None,
+    dsr_ingress_counters: Optional[Dict[int, Set[str]]] = None,
 ) -> str:
     """Renders an isolated table ip/ip6 xfwd_orchestrator block."""
     if family == "ip6" and not (
@@ -1282,7 +1362,12 @@ def _build_family_table(
     raw_defs, opt_raw_rules = _optimize_raw_rules(raw_rules, family, optimize_maps=optimize_maps)
     dnat_defs, opt_dnat_rules = _optimize_dnat_rules(dnat_rules, family, optimize_maps=optimize_maps)
     vmap_defs, vmap_chains, forward_counter_lines = _build_forward_counter_vmaps(
-        all_ports, all_ranges, excl_counters, has_untracked=has_untracked, optimize_maps=optimize_maps
+        all_ports,
+        all_ranges,
+        excl_counters,
+        has_untracked=has_untracked,
+        optimize_maps=optimize_maps,
+        dsr_ingress_counters=dsr_ingress_counters if family == "ip" else None,
     )
 
     decl_blocks: List[str] = []
@@ -1432,7 +1517,8 @@ def generate_nftables_ruleset(
     route_output_rules: Optional[List[str]] = None,
     raw_postrouting_rules: Optional[List[str]] = None,
     extra_forward_rules: Optional[List[str]] = None,
-    mangle_prerouting_rules: Optional[List[str]] = None
+    mangle_prerouting_rules: Optional[List[str]] = None,
+    dsr_ingress_counters: Optional[Dict[int, Set[str]]] = None,
 ) -> str:
     """Generates a complete, isolated NFTables ruleset string (O(1) maps/vmaps, syn_mss, DSR stateless/relay/synack/direct/kernel_tc, single ports & ranges)."""
     if enable_ipv6 is None:
@@ -1489,6 +1575,16 @@ def generate_nftables_ruleset(
         counter_defs.append("    counter cnt_out_1_excl { }")
 
     counter_defs_str = "\n".join(counter_defs) + "\n\n" if counter_defs else ""
+    dsr_counter_defs: List[str] = []
+    seen_dsr_cnt: Set[str] = set()
+    for p in sorted((dsr_ingress_counters or {}).keys()):
+        for d_if in sorted((dsr_ingress_counters or {}).get(p) or set()):
+            cname = dsr_ingress_counter_name(p, d_if)
+            if cname and cname not in seen_dsr_cnt:
+                seen_dsr_cnt.add(cname)
+                dsr_counter_defs.append(f"    counter {cname} {{ }}")
+    ip_counter_defs = counter_defs + dsr_counter_defs
+    ip_counter_defs_str = "\n".join(ip_counter_defs) + "\n\n" if ip_counter_defs else ""
 
     ipv4_mss_rules = [r for r in (dsr_mss_rules or []) if "ip6 daddr" not in r]
     ipv6_mss_rules = [r for r in (dsr_mss_rules or []) if "ip6 daddr" in r]
@@ -1502,7 +1598,7 @@ def generate_nftables_ruleset(
             snat_rules=ipv4_snat_rules,
             mss_rules=ipv4_mss_rules,
             extra_chains=ipv4_extra_chains,
-            counter_defs_str=counter_defs_str,
+            counter_defs_str=ip_counter_defs_str,
             all_ports=all_ports,
             all_ranges=all_ranges,
             excl_counters=excl_counters,
@@ -1515,6 +1611,7 @@ def generate_nftables_ruleset(
             raw_postrouting_rules=ipv4_raw_postrouting_rules,
             extra_forward_rules=ipv4_extra_forward_rules,
             mangle_prerouting_rules=ipv4_mangle_prerouting_rules,
+            dsr_ingress_counters=dsr_ingress_counters,
         )
     ]
 
@@ -1564,7 +1661,8 @@ def apply_nftables(
     raw_postrouting_rules: Optional[List[str]] = None,
     extra_forward_rules: Optional[List[str]] = None,
     dsr_direct_routes: Optional[List[Dict[str, Any]]] = None,
-    mangle_prerouting_rules: Optional[List[str]] = None
+    mangle_prerouting_rules: Optional[List[str]] = None,
+    dsr_ingress_counters: Optional[Dict[int, Set[str]]] = None,
 ) -> Tuple[bool, Optional[str], Optional[str]]:
     """
     Validates and atomically applies NFTables ruleset.
@@ -1590,6 +1688,7 @@ def apply_nftables(
         "raw_postrouting_rules": raw_postrouting_rules,
         "extra_forward_rules": extra_forward_rules,
         "mangle_prerouting_rules": mangle_prerouting_rules,
+        "dsr_ingress_counters": dsr_ingress_counters,
     }
     nft_content = generate_nftables_ruleset(dnat_rules, optimize_maps=use_opt, **gen_kwargs)
 

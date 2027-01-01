@@ -2289,10 +2289,10 @@ stream {
             sh_code = f.read()
 
         # 1. Version alignment across stack
-        self.assertIn('APP_VERSION = "1.36.0"', svc_mgr)
-        self.assertIn('SCRIPT_VERSION="1.36.0"', sh_code)
-        self.assertIn('id="brandVersionBadge">v1.36.0</span>', html)
-        self.assertIn('id="valInstalledVersion">v1.36.0</span>', html)
+        self.assertIn('APP_VERSION = "1.37.0"', svc_mgr)
+        self.assertIn('SCRIPT_VERSION="1.37.0"', sh_code)
+        self.assertIn('id="brandVersionBadge">v1.37.0</span>', html)
+        self.assertIn('id="valInstalledVersion">v1.37.0</span>', html)
         self.assertIn(":focus-visible", style_css)
         self.assertIn("outline: none;", style_css)
         self.assertIn("#confirmModal {\n    z-index: 1200;\n}", style_css)
@@ -5092,6 +5092,150 @@ assert.equal(opt2.style.display, "");
                 timeout=15,
             )
             self.assertEqual(proc.returncode, 0, f"JS ip-combo unit tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+
+    def test_dsr_passive_override_safety_and_batch_skip(self):
+        """Ensures POST /api/override and /api/override/batch never flush or override passive multi-ingress DSR Direct rules."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            state_path = os.path.join(tmp, "state.json")
+            passive_rule = {
+                "id": "rule-4001",
+                "port": 4001,
+                "protocol": "tcp",
+                "active_priority": 1,
+                "force_override": 0,
+                "destinations": [
+                    {"priority": 1, "type": "nftables_dsr_direct", "target": "10.80.27.2", "port": 4001, "spoof_ip": "198.51.100.1", "ingress_iface": "gre27", "exit_target": "203.0.113.5", "exit_port": 4001, "enabled": True},
+                    {"priority": 2, "type": "nftables_dsr_direct", "target": "10.92.27.2", "port": 4001, "spoof_ip": "198.51.100.1", "ingress_iface": "bpftun27", "exit_target": "203.0.113.5", "exit_port": 4001, "enabled": True},
+                ],
+            }
+            normal_rule = {
+                "id": "rule-443",
+                "port": 443,
+                "protocol": "tcp",
+                "active_priority": 1,
+                "force_override": 0,
+                "destinations": [
+                    {"priority": 1, "type": "haproxy", "target": "203.0.113.10", "port": 443, "enabled": True},
+                    {"priority": 2, "type": "nftables", "target": "10.80.1.2", "port": 443, "enabled": True},
+                ],
+            }
+            cfg = {"schema_version": 3, "rules": [passive_rule, normal_rule]}
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(cfg, f)
+            with open(state_path, "w", encoding="utf-8") as f:
+                json.dump({"runtime": {"rules_state": {}}}, f)
+
+            import core.web_server as ws
+            tok = "test-dsr-override-token"
+            with SESSION_LOCK:
+                ACTIVE_SESSIONS[tok] = {
+                    "username": "admin",
+                    "created_at": time.time(),
+                    "last_active": time.time(),
+                    "expires_at": time.time() + 3600,
+                }
+            srv = HTTPServer(("127.0.0.1", 0), XForwarderWebHandler)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                def _post(path, payload):
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}{path}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Cookie": f"xfwd_session={tok}"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
+
+                with patch.object(ws, "load_config", side_effect=lambda: json.load(open(cfg_path, "r", encoding="utf-8"))), \
+                     patch.object(ws, "save_config", side_effect=lambda c: (json.dump(c, open(cfg_path, "w", encoding="utf-8")) or True)), \
+                     patch.object(ws, "load_state", side_effect=lambda: json.load(open(state_path, "r", encoding="utf-8"))), \
+                     patch.object(ws, "update_state_rules", return_value=True), \
+                     patch.object(ws, "sync_rules_and_notify", return_value=(True, [])), \
+                     patch.object(ws, "_safe_flush_port_conntrack") as mock_flush:
+                    code1, body1 = _post("/api/override", {"rule_id": "rule-4001", "force_override": 2})
+                    self.assertEqual(code1, 200)
+                    self.assertTrue(body1["ok"])
+                    self.assertTrue(body1["noop"])
+                    self.assertTrue(body1["passive_multi_ingress"])
+                    self.assertEqual(body1["force_override"], 0)
+                    mock_flush.assert_not_called()
+
+                    code2, body2 = _post("/api/override/batch", {"force_override": 2})
+                    self.assertEqual(code2, 200)
+                    self.assertTrue(body2["ok"])
+                    self.assertEqual(body2["skipped_passive_count"], 1)
+                    self.assertEqual(body2["count"], 1)
+                    mock_flush.assert_called_once_with(443)
+                    saved = json.load(open(cfg_path, "r", encoding="utf-8"))
+                    r_map = {r["id"]: r for r in saved["rules"]}
+                    self.assertEqual(r_map["rule-4001"]["force_override"], 0)
+                    self.assertEqual(r_map["rule-4001"]["active_priority"], 1)
+                    self.assertEqual(r_map["rule-443"]["force_override"], 2)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                with SESSION_LOCK:
+                    ACTIVE_SESSIONS.pop(tok, None)
+
+    def test_dsr_passive_i18n_and_rules_js_helpers(self):
+        """Checks symmetric EN/FA i18n keys and pure JS helpers in web/js/modules/rules.js."""
+        i18n_text = open(os.path.join(REPO_ROOT, "web", "js", "modules", "i18n.js"), "r", encoding="utf-8").read()
+        required_keys = [
+            "status.live", "status.armed", "status.idle", "status.iface_down", "status.exit_down",
+            "rules.dsr_direct_always_on_live", "rules.dsr_direct_always_on_idle",
+            "rules.dsr_direct_passive_node_tooltip", "rules.dsr_direct_override_noop_toast",
+            "dsr_merge.btn", "dsr_merge.modal_title", "dsr_merge.btn_confirm",
+            "dsr_merge.summary", "dsr_merge.empty", "dsr_merge.toast_success",
+        ]
+        for k in required_keys:
+            self.assertGreaterEqual(i18n_text.count(f'"{k}":'), 2, f"Missing EN or FA key: {k}")
+
+        html_text = open(os.path.join(REPO_ROOT, "web", "index.html"), "r", encoding="utf-8").read()
+        self.assertIn('id="btnMergeDsrRules"', html_text)
+        self.assertIn('id="mergeDsrModal"', html_text)
+
+        import shutil
+        import subprocess
+        node_bin = shutil.which("node")
+        if node_bin:
+            js_script = """
+import assert from "node:assert/strict";
+globalThis.localStorage = { getItem: () => null, setItem: () => {} };
+globalThis.document = {
+    getElementById: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {}
+};
+globalThis.window = { addEventListener: () => {}, location: { origin: "http://127.0.0.1:8090", pathname: "/" } };
+const rulesMod = await import("./web/js/modules/rules.js");
+const multi = {
+    id: "rule-4001", port: 4001, protocol: "tcp", category: "KINGX",
+    destinations: [
+        { priority: 1, type: "nftables_dsr_direct", target: "10.80.27.2", port: 4001, spoof_ip: "198.51.100.1", ingress_iface: "gre27", exit_target: "203.0.113.5", exit_port: 4001, enabled: true },
+        { priority: 2, type: "nftables_dsr_direct", target: "10.92.27.2", port: 4001, spoof_ip: "198.51.100.1", ingress_iface: "bpftun27", exit_target: "203.0.113.5", exit_port: 4001, enabled: true },
+    ]
+};
+assert.equal(rulesMod.isPassiveMultiIngressDsrDirectRule(multi), true);
+assert.deepEqual(rulesMod.getSharedDsrExit(multi), { target: "203.0.113.5", port: 4001 });
+assert.equal(rulesMod.formatCompactRate(0), "0 B/s");
+assert.equal(rulesMod.formatCompactRate(1572864), "1.5 MB/s");
+assert.equal(rulesMod.formatCompactRate(655360), "640 KB/s");
+const dup1 = { id: "r1", port: 4002, protocol: "tcp", category: "KINGX", destinations: [{ priority: 1, type: "nftables_dsr_direct", target: "10.80.27.2", port: 4002, spoof_ip: "198.51.100.1", ingress_iface: "gre27", exit_target: "203.0.113.5", exit_port: 4002, enabled: true }] };
+const dup2 = { id: "r2", port: 4002, protocol: "tcp", category: "KINGX", destinations: [{ priority: 1, type: "nftables_dsr_direct", target: "10.92.27.2", port: 4002, spoof_ip: "198.51.100.1", ingress_iface: "bpftun27", exit_target: "203.0.113.5", exit_port: 4002, enabled: true }] };
+assert.equal(rulesMod.countConsolidatableDsrGroups([multi, dup1, dup2]), 1);
+"""
+            proc = subprocess.run(
+                [node_bin, "--input-type=module", "-e", js_script],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, f"JS DSR passive helper tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
 
 
 if __name__ == "__main__":

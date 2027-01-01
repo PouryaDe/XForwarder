@@ -34,7 +34,7 @@ from core.config_manager import (
     get_config_path, get_state_file_path, validate_rule,
     get_rule_port_bounds, ports_overlap, rules_ports_overlap,
     find_dsr_backend_conflict, apply_bulk_rules_patch, rename_rule_category,
-    consolidate_dsr_direct_rules,
+    consolidate_dsr_direct_rules, is_passive_multi_ingress_dsr_direct,
     get_rule_effective_id, get_rule_all_ids, rule_matches_target_id, find_rule_index,
     _CONFIG_MUTATION_LOCK,
     export_config_data, import_config_data, is_valid_target,
@@ -1415,33 +1415,54 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
         idx = XForwarderWebHandler._find_rule_index(self, rules, rule_id)
         matched_rule = rules[idx] if idx is not None else None
         matched_rule_id = (_get_rule_effective_id(matched_rule) or rule_id) if matched_rule else rule_id
-        if matched_rule is not None:
-            r = matched_rule
-            r["force_override"] = override_prio
-            if override_prio > 0:
-                r["active_priority"] = override_prio
-            else:
-                state = load_state()
-                r_state = state.get("runtime", {}).get("rules_state", {}).get(matched_rule_id, {})
-                r_state["last_switch_time"] = 0
-                r_state["cooldown_remaining"] = 0
-                dest_stats = r_state.get("dest_stats", {})
-                dests = sorted(r.get("destinations", []), key=lambda d: d.get("priority", 99))
-                current_prio = r.get("active_priority", 1)
-                if callable(pick_best_now):
-                    r["active_priority"] = pick_best_now(dest_stats, dests, current_prio)
-                else:
-                    chosen = None
-                    for d in dests:
-                        p = d.get("priority", 1)
-                        st = dest_stats.get(f"prio_{p}", {})
-                        if st.get("status") == "healthy" and st.get("packet_loss", 0) <= 25:
-                            chosen = p
-                            break
-                    r["active_priority"] = chosen if chosen is not None else (dests[0].get("priority", 1) if dests else 1)
         if not matched_rule:
             self.send_json({"ok": False, "error": "Rule not found"}, 404)
             return
+
+        if is_passive_multi_ingress_dsr_direct(matched_rule):
+            cur_active = int(matched_rule.get("active_priority") or 1)
+            if int(matched_rule.get("force_override") or 0) != 0:
+                matched_rule["force_override"] = 0
+                save_config(cfg)
+                update_state_rules({
+                    matched_rule_id: {
+                        "last_force_override": 0,
+                    }
+                })
+            self.send_json({
+                "ok": True,
+                "noop": True,
+                "passive_multi_ingress": True,
+                "rule_id": matched_rule_id,
+                "force_override": 0,
+                "active_priority": cur_active,
+                "message": "All enabled DSR Direct ingresses are armed simultaneously; override is not applicable.",
+            })
+            return
+
+        r = matched_rule
+        r["force_override"] = override_prio
+        if override_prio > 0:
+            r["active_priority"] = override_prio
+        else:
+            state = load_state()
+            r_state = state.get("runtime", {}).get("rules_state", {}).get(matched_rule_id, {})
+            r_state["last_switch_time"] = 0
+            r_state["cooldown_remaining"] = 0
+            dest_stats = r_state.get("dest_stats", {})
+            dests = sorted(r.get("destinations", []), key=lambda d: d.get("priority", 99))
+            current_prio = r.get("active_priority", 1)
+            if callable(pick_best_now):
+                r["active_priority"] = pick_best_now(dest_stats, dests, current_prio)
+            else:
+                chosen = None
+                for d in dests:
+                    p = d.get("priority", 1)
+                    st = dest_stats.get(f"prio_{p}", {})
+                    if st.get("status") == "healthy" and st.get("packet_loss", 0) <= 25:
+                        chosen = p
+                        break
+                r["active_priority"] = chosen if chosen is not None else (dests[0].get("priority", 1) if dests else 1)
 
         if save_config(cfg):
             update_state_rules({
@@ -2000,7 +2021,19 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
             rules = cfg.get("rules", [])
             state = load_state()
             rules_state = state.get("runtime", {}).get("rules_state", {})
+            active_rules = []
+            skipped_passive_count = 0
+            passive_reset_updates: Dict[str, Dict[str, Any]] = {}
             for r in rules:
+                if is_passive_multi_ingress_dsr_direct(r):
+                    if int(r.get("force_override") or 0) != 0:
+                        r["force_override"] = 0
+                        r_id = r.get("id")
+                        if r_id:
+                            passive_reset_updates[r_id] = {"last_force_override": 0}
+                    skipped_passive_count += 1
+                    continue
+                active_rules.append(r)
                 r["force_override"] = override_prio
                 r_id = r.get("id")
                 r_state = rules_state.get(r_id, {})
@@ -2025,21 +2058,24 @@ class XForwarderWebHandler(BaseHTTPRequestHandler):
                         r["active_priority"] = chosen if chosen is not None else (dests[0].get("priority", 1) if dests else 1)
 
             if save_config(cfg):
-                batch_updates = {
-                    r.get("id"): {
-                        "active_priority": r["active_priority"],
-                        "last_force_override": override_prio,
-                        "last_switch_time": 0,
-                        "cooldown_remaining": 0
-                    } for r in rules if r.get("id")
-                }
-                update_state_rules(batch_updates)
-                sync_ok, sync_errors = sync_rules_and_notify(max_retries=2)
-                for r in rules:
+                batch_updates = dict(passive_reset_updates)
+                for r in active_rules:
+                    if r.get("id"):
+                        batch_updates[r.get("id")] = {
+                            "active_priority": r["active_priority"],
+                            "last_force_override": override_prio,
+                            "last_switch_time": 0,
+                            "cooldown_remaining": 0
+                        }
+                if batch_updates:
+                    update_state_rules(batch_updates)
+                sync_ok, sync_errors = (sync_rules_and_notify(max_retries=2) if active_rules else (True, []))
+                for r in active_rules:
                     _safe_flush_port_conntrack(r.get("port", 0))
                 self.send_json({
                     "ok": True,
-                    "count": len(rules),
+                    "count": len(active_rules),
+                    "skipped_passive_count": skipped_passive_count,
                     "force_override": override_prio,
                     "sync_ok": sync_ok,
                     "sync_errors": sync_errors

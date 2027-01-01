@@ -2379,7 +2379,8 @@
 }
 
 .path-box.is-active .timeline-node,
-.path-box.is-failover .timeline-node {
+.path-box.is-failover .timeline-node,
+.path-box.is-live .timeline-node {
     left: -40px;
 }
 
@@ -2393,6 +2394,27 @@
     background: var(--accent);
     color: #ffffff;
     border-color: transparent;
+}
+
+.timeline-node.is-live {
+    background: var(--good);
+    color: #062118;
+    border-color: transparent;
+    box-shadow: 0 0 0 4px var(--raise), 0 0 12px color-mix(in srgb, var(--good) 52%, transparent);
+    cursor: default;
+}
+
+.timeline-node.is-live:hover,
+.timeline-node.is-armed:hover {
+    transform: none;
+    border-color: var(--line-strong);
+}
+
+.timeline-node.is-armed {
+    background: var(--raise-2);
+    color: var(--text-muted);
+    border-color: var(--line-strong);
+    cursor: default;
 }
 
 .timeline-node.is-forced {
@@ -2424,6 +2446,39 @@
     border-color: color-mix(in srgb, var(--accent) 44%, transparent);
     background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 10%, transparent), transparent 75%), var(--raise-2);
     border-left: 3px solid var(--accent);
+}
+
+.path-box.is-live {
+    border-color: color-mix(in srgb, var(--good) 48%, transparent);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--good) 11%, transparent), transparent 75%), var(--raise-2);
+    border-left: 3px solid var(--good);
+}
+
+.path-box.is-armed {
+    border-color: var(--line);
+    background: var(--raise-2);
+}
+
+.path-box.is-armed > :not(.timeline-node) {
+    opacity: 0.78;
+}
+
+.path-box.is-armed:hover > :not(.timeline-node) {
+    opacity: 0.96;
+}
+
+[data-theme="light"] .path-box.is-live {
+    border-color: color-mix(in srgb, var(--good) 52%, transparent);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--good) 9%, transparent), transparent 78%), var(--raise-2);
+}
+
+[data-theme="light"] .path-box.is-armed {
+    border-color: var(--line);
+    background: var(--raise-2);
+}
+
+[data-theme="light"] .timeline-node.is-live {
+    color: #ffffff;
 }
 
 .path-box.is-failover {
@@ -3173,6 +3228,185 @@
 .path-header .status-chip.status-degraded {
     background: color-mix(in srgb, var(--warn) 13%, transparent);
     color: var(--warn);
+}
+
+.path-header .status-chip.status-armed {
+    background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+    color: var(--text-muted);
+}
+
+.path-header .status-chip.status-armed .status-indicator {
+    background: transparent;
+    border: 1.5px solid var(--text-muted);
+    box-sizing: border-box;
+}
+
+.path-header .status-chip.status-live {
+    background: color-mix(in srgb, var(--good) 16%, transparent);
+    color: var(--good);
+}
+
+.path-header .status-chip.status-live .status-indicator {
+    background: var(--good);
+    box-shadow: 0 0 6px color-mix(in srgb, var(--good) 65%, transparent);
+}
+
+.status-armed { color: var(--text-muted); }
+.status-armed .status-indicator { background: transparent; border: 1.5px solid var(--text-muted); box-sizing: border-box; }
+.status-live { color: var(--good); }
+.status-live .status-indicator { background: var(--good); }
+
+.exit-health-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 600;
+    background: color-mix(in srgb, var(--good) 11%, transparent);
+    color: var(--good);
+    border: 1px solid color-mix(in srgb, var(--good) 28%, transparent);
+    direction: ltr;
+    unicode-bidi: embed;
+    white-space: nowrap;
+}
+
+.exit-health-pill.is-degraded {
+    background: color-mix(in srgb, var(--warn) 13%, transparent);
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 34%, transparent);
+}
+
+.exit-health-pill.is-down {
+    background: color-mix(in srgb, var(--bad) 14%, transparent);
+    color: var(--bad);
+    border-color: color-mix(in srgb, var(--bad) 38%, transparent);
+}
+
+.dsr-rate-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: 0.70rem;
+    font-weight: 700;
+    direction: ltr;
+    unicode-bidi: embed;
+    white-space: nowrap;
+}
+
+.dsr-rate-pill.is-live {
+    background: color-mix(in srgb, var(--good) 14%, transparent);
+    color: var(--good);
+}
+
+.dsr-rate-pill.is-idle {
+    background: color-mix(in srgb, var(--text-muted) 12%, transparent);
+    color: var(--text-muted);
+    font-weight: 600;
+}
+
+.dsr-rate-pill.is-down {
+    background: color-mix(in srgb, var(--bad) 14%, transparent);
+    color: var(--bad);
+}
+
+.btn-merge-dsr {
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--line-strong));
+    color: var(--accent-text);
+}
+
+.btn-merge-dsr:hover {
+    background: var(--accent-wash);
+}
+
+.merge-dsr-order-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.merge-dsr-order-row .form-control {
+    flex: 1;
+}
+
+.merge-dsr-preview-body {
+    max-height: 320px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 16px;
+}
+
+.merge-dsr-summary {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--accent-wash);
+    color: var(--accent-text);
+    font-size: 0.84rem;
+    font-weight: 600;
+}
+
+.merge-dsr-group {
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--raise-2);
+    border: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.merge-dsr-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 0.80rem;
+    font-weight: 700;
+    direction: ltr;
+    unicode-bidi: embed;
+}
+
+.merge-dsr-group-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.merge-dsr-group-chip {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--raise);
+    border: 1px solid var(--line);
+    direction: ltr;
+    unicode-bidi: embed;
+}
+
+.merge-dsr-skipped {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--warn) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--warn) 32%, transparent);
+    font-size: 0.78rem;
+    color: var(--warn);
+}
+
+.rule-list-path-pill.is-live {
+    border-color: color-mix(in srgb, var(--good) 48%, transparent);
+    background: color-mix(in srgb, var(--good) 10%, transparent);
+}
+
+.rule-list-path-pill.is-armed {
+    opacity: 0.76;
 }
 
 .path-dest {

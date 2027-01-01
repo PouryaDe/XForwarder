@@ -311,6 +311,67 @@ def is_nftables_type(dest_type: Any) -> bool:
     return str(dest_type or "").lower().strip() in NFTABLES_TYPES
 
 
+def is_passive_multi_ingress_dsr_direct(rule: Dict[str, Any]) -> bool:
+    """
+    Returns True iff `rule` has >= 2 enabled destinations and every enabled
+    destination uses `nftables_dsr_direct` (simultaneous always-on Exit mode).
+    """
+    if not isinstance(rule, dict):
+        return False
+    dests = rule.get("destinations")
+    if not isinstance(dests, list):
+        return False
+    enabled_dests = [d for d in dests if isinstance(d, dict) and d.get("enabled", True)]
+    if len(enabled_dests) < 2:
+        return False
+    return all(
+        str(d.get("type", "")).lower().strip() == "nftables_dsr_direct"
+        for d in enabled_dests
+    )
+
+
+def has_shared_dsr_exit(rule: Dict[str, Any]) -> Optional[Tuple[str, int]]:
+    """
+    Inspects all enabled `nftables_dsr_direct` destinations on `rule`.
+    Returns `(normalized_exit_target, exit_port)` iff every enabled entry has a
+    non-empty `exit_target` and all share the exact same `(exit_target, exit_port)`.
+    """
+    if not isinstance(rule, dict):
+        return None
+    dests = rule.get("destinations")
+    if not isinstance(dests, list):
+        return None
+    enabled_direct = [
+        d for d in dests
+        if isinstance(d, dict)
+        and d.get("enabled", True)
+        and str(d.get("type", "")).lower().strip() == "nftables_dsr_direct"
+    ]
+    if not enabled_direct:
+        return None
+    try:
+        rule_port = int(rule.get("port") or 0)
+    except (TypeError, ValueError):
+        rule_port = 0
+    shared: Optional[Tuple[str, int]] = None
+    for d in enabled_direct:
+        raw_exit = str(d.get("exit_target") or "").strip().strip("[]").lower()
+        if not raw_exit:
+            return None
+        try:
+            exit_port = int(d.get("exit_port") or rule_port or 0)
+        except (TypeError, ValueError):
+            return None
+        if exit_port <= 0 or exit_port > 65535:
+            return None
+        cur = (raw_exit, exit_port)
+        if shared is None:
+            shared = cur
+        elif cur != shared:
+            return None
+    return shared
+
+
 def sanitize_comment(raw: Any, max_len: int = 64) -> str:
     """Sanitizes user comments/labels against control chars and config/HTML delimiters."""
     s = str(raw or "").strip()[:max_len]

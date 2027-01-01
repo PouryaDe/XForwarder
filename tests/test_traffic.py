@@ -923,5 +923,96 @@ class TestTrafficSubsystem(unittest.TestCase):
         self.assertEqual(srv_after["total_bytes"], 10000)
 
 
+    def test_dsr_ingress_counters_parser_and_no_double_counting(self):
+        from core.traffic import parse_nftables_dsr_ingress_counters_json
+
+        raw_json = json.dumps({
+            "nftables": [
+                {"counter": {"family": "ip", "table": "xfwd_orchestrator", "name": "cnt_in_4001", "packets": 100, "bytes": 50000}},
+                {"counter": {"family": "ip", "table": "xfwd_orchestrator", "name": "cnt_out_4001", "packets": 120, "bytes": 90000}},
+                {"counter": {"family": "ip", "table": "xfwd_orchestrator", "name": "cnt_dsr_4001_gre27", "packets": 60, "bytes": 30000}},
+                {"counter": {"family": "ip", "table": "xfwd_orchestrator", "name": "cnt_dsr_4001_eth0_d10", "packets": 40, "bytes": 20000}},
+                {"counter": {"family": "ip", "table": "xfwd_orchestrator", "name": "cnt_dsr_4001_a___h", "packets": 5, "bytes": 500}},
+                {"counter": {"family": "ip", "table": "xfwd_orchestrator", "name": "cnt_dsr_4001_a__h", "packets": 2, "bytes": 200}},
+                {"counter": {"family": "ip", "table": "xfwd_orchestrator", "name": "cnt_dsr_4001_bad_x", "packets": 9, "bytes": 900}},
+            ]
+        })
+        # Port accounting MUST completely ignore cnt_dsr_* (zero double-counting)
+        port_stats = parse_nftables_counters_json(raw_json, include_packets=True)
+        self.assertEqual(port_stats[4001]["rx_bytes"], 50000)
+        self.assertEqual(port_stats[4001]["tx_bytes"], 90000)
+        self.assertEqual(port_stats[4001]["rx_packets"], 100)
+
+        # DSR ingress parser extracts ONLY valid cnt_dsr_* entries
+        dsr_stats = parse_nftables_dsr_ingress_counters_json(raw_json)
+        self.assertEqual(dsr_stats[(4001, "gre27")], {"rx_bytes": 30000, "rx_packets": 60})
+        self.assertEqual(dsr_stats[(4001, "eth0.10")], {"rx_bytes": 20000, "rx_packets": 40})
+        self.assertEqual(dsr_stats[(4001, "a_-")], {"rx_bytes": 500, "rx_packets": 5})
+        self.assertEqual(dsr_stats[(4001, "a_h")], {"rx_bytes": 200, "rx_packets": 2})
+        self.assertEqual(len(dsr_stats), 4)
+
+    def test_dsr_ingress_activity_tracker_lifecycle(self):
+        from core.traffic import DsrIngressActivityTracker
+
+        tracker = DsrIngressActivityTracker(active_window_seconds=15.0, min_byte_delta=64, min_pkt_delta=1)
+        # First read: baseline only (is_live=False)
+        s0 = tracker.update({
+            (4001, "gre27"): {"rx_bytes": 10000, "rx_packets": 20},
+            (4001, "bpftun27"): {"rx_bytes": 5000, "rx_packets": 10},
+        }, now=100.0)
+        self.assertFalse(s0["4001"]["gre27"]["is_live"])
+        self.assertEqual(s0["4001"]["gre27"]["rx_bps"], 0.0)
+
+        # Traffic starts on gre27
+        s1 = tracker.update({
+            (4001, "gre27"): {"rx_bytes": 60000, "rx_packets": 70},
+            (4001, "bpftun27"): {"rx_bytes": 5000, "rx_packets": 10},
+        }, now=105.0)
+        self.assertTrue(s1["4001"]["gre27"]["is_live"])
+        self.assertAlmostEqual(s1["4001"]["gre27"]["rx_bps"], 10000.0, places=2)
+        self.assertAlmostEqual(s1["4001"]["gre27"]["rx_pps"], 10.0, places=2)
+        self.assertFalse(s1["4001"]["bpftun27"]["is_live"])
+
+        # S2 transition: both briefly live while draining gre27 -> bpftun27
+        s2 = tracker.update({
+            (4001, "gre27"): {"rx_bytes": 62000, "rx_packets": 72},
+            (4001, "bpftun27"): {"rx_bytes": 45000, "rx_packets": 50},
+        }, now=110.0)
+        self.assertTrue(s2["4001"]["gre27"]["is_live"])
+        self.assertTrue(s2["4001"]["bpftun27"]["is_live"])
+
+        # Within 15s hysteresis window (120 - 110 = 10 <= 15): gre27 still live
+        s3 = tracker.update({
+            (4001, "gre27"): {"rx_bytes": 62000, "rx_packets": 72},
+            (4001, "bpftun27"): {"rx_bytes": 95000, "rx_packets": 100},
+        }, now=120.0)
+        self.assertTrue(s3["4001"]["gre27"]["is_live"])
+        self.assertTrue(s3["4001"]["bpftun27"]["is_live"])
+
+        # After 15s (126 - 110 = 16 > 15): gre27 transitions to idle
+        s4 = tracker.update({
+            (4001, "gre27"): {"rx_bytes": 62000, "rx_packets": 72},
+            (4001, "bpftun27"): {"rx_bytes": 145000, "rx_packets": 150},
+        }, now=126.0)
+        self.assertFalse(s4["4001"]["gre27"]["is_live"])
+        self.assertTrue(s4["4001"]["bpftun27"]["is_live"])
+
+        # Counter reset (nft reload): zero fake spike
+        s5 = tracker.update({
+            (4001, "gre27"): {"rx_bytes": 0, "rx_packets": 0},
+            (4001, "bpftun27"): {"rx_bytes": 100, "rx_packets": 1},
+        }, now=131.0)
+        self.assertEqual(s5["4001"]["gre27"]["rx_bps"], 0.0)
+        self.assertFalse(s5["4001"]["gre27"]["is_live"])
+        self.assertEqual(s5["4001"]["bpftun27"]["rx_bps"], 0.0)
+
+        # Stale pruning (>300s absent)
+        s6 = tracker.update({
+            (4001, "bpftun27"): {"rx_bytes": 100, "rx_packets": 1},
+        }, now=435.0)
+        self.assertNotIn("gre27", s6["4001"])
+        self.assertIn("bpftun27", s6["4001"])
+
+
 if __name__ == "__main__":
     unittest.main()

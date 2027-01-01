@@ -24,6 +24,11 @@ import subprocess
 from datetime import datetime, timedelta
 from typing import Dict, List, Any, Optional, Tuple, Set
 
+try:
+    from core.firewall import parse_dsr_ingress_counter_name
+except ImportError:
+    from firewall import parse_dsr_ingress_counter_name
+
 DEFAULT_DB_DIR = "/etc/xforwarder"
 LEGACY_DB_DIR = "/etc/forward-manager"
 DB_FILENAME = "metrics.db"
@@ -506,6 +511,157 @@ def read_nftables_port_stats() -> Dict[int, Dict[str, int]]:
         except Exception:
             pass
     return combined
+
+
+def parse_nftables_dsr_ingress_counters_json(json_text: str) -> Dict[Tuple[int, str], Dict[str, int]]:
+    """
+    Parses 'nft -j list counters' JSON output extracting ONLY per-ingress `cnt_dsr_*`
+    counters via `parse_dsr_ingress_counter_name()`.
+    Returns: {(port, iface): {"rx_bytes": int, "rx_packets": int}}.
+    """
+    out: Dict[Tuple[int, str], Dict[str, int]] = {}
+    if not json_text or not json_text.strip():
+        return out
+    try:
+        data = json.loads(json_text)
+        for item in data.get("nftables", []):
+            c = item.get("counter")
+            if not isinstance(c, dict):
+                continue
+            parsed = parse_dsr_ingress_counter_name(str(c.get("name") or ""))
+            if parsed is None:
+                continue
+            try:
+                bytes_cnt = max(0, int(c.get("bytes") or 0))
+                pkts_cnt = max(0, int(c.get("packets") or 0))
+            except (TypeError, ValueError):
+                continue
+            out[parsed] = {"rx_bytes": bytes_cnt, "rx_packets": pkts_cnt}
+    except Exception:
+        pass
+    return out
+
+
+def read_nftables_dsr_ingress_stats() -> Dict[Tuple[int, str], Dict[str, int]]:
+    """Reads `cnt_dsr_*` counters from `table ip xfwd_orchestrator` (returns {} on Windows/errors)."""
+    if sys.platform == "win32":
+        return {}
+    try:
+        cmd = ["nft", "-j", "list", "counters", "table", "ip", "xfwd_orchestrator"]
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=1.5)
+        if res.returncode == 0 and res.stdout:
+            return parse_nftables_dsr_ingress_counters_json(res.stdout)
+    except Exception:
+        pass
+    return {}
+
+
+class DsrIngressActivityTracker:
+    """
+    Pure in-memory per-(port, ingress_iface) DSR Direct activity tracker.
+    Never writes to SQLite; immune to nftables reload/counter resets.
+    """
+
+    def __init__(
+        self,
+        active_window_seconds: float = 15.0,
+        min_byte_delta: int = 64,
+        min_pkt_delta: int = 1,
+        stale_prune_seconds: float = 300.0,
+    ):
+        self.active_window_seconds = float(active_window_seconds)
+        self.min_byte_delta = int(min_byte_delta)
+        self.min_pkt_delta = int(min_pkt_delta)
+        self.stale_prune_seconds = float(stale_prune_seconds)
+        self._lock = threading.Lock()
+        self._entries: Dict[Tuple[int, str], Dict[str, Any]] = {}
+
+    def update(
+        self,
+        raw_stats: Dict[Tuple[int, str], Dict[str, int]],
+        now: Optional[float] = None,
+    ) -> Dict[str, Dict[str, Dict[str, Any]]]:
+        ts = time.time() if now is None else float(now)
+        with self._lock:
+            seen_keys: Set[Tuple[int, str]] = set()
+            for key, vals in (raw_stats or {}).items():
+                if not isinstance(key, tuple) or len(key) != 2 or not isinstance(vals, dict):
+                    continue
+                try:
+                    port_int = int(key[0])
+                except (TypeError, ValueError):
+                    continue
+                iface = str(key[1] or "").strip()
+                if port_int <= 0 or not iface:
+                    continue
+                try:
+                    cur_bytes = max(0, int(vals.get("rx_bytes") or 0))
+                    cur_pkts = max(0, int(vals.get("rx_packets") or 0))
+                except (TypeError, ValueError):
+                    continue
+
+                norm_key = (port_int, iface)
+                seen_keys.add(norm_key)
+                entry = self._entries.get(norm_key)
+                if entry is None:
+                    self._entries[norm_key] = {
+                        "last_bytes": cur_bytes,
+                        "last_packets": cur_pkts,
+                        "last_read_ts": ts,
+                        "last_seen_ts": ts,
+                        "last_active_ts": 0.0,
+                        "rx_bps": 0.0,
+                        "rx_pps": 0.0,
+                    }
+                    continue
+
+                dt = ts - float(entry["last_read_ts"])
+                prev_bytes = int(entry["last_bytes"])
+                prev_pkts = int(entry["last_packets"])
+                if cur_bytes < prev_bytes or cur_pkts < prev_pkts:
+                    # Counter reset / nft table reload: reset baseline cleanly with zero fake spike
+                    rx_d = 0
+                    pkt_d = 0
+                else:
+                    rx_d = cur_bytes - prev_bytes
+                    pkt_d = cur_pkts - prev_pkts
+
+                if dt > 0.0:
+                    entry["rx_bps"] = rx_d / dt
+                    entry["rx_pps"] = pkt_d / dt
+                    if rx_d >= self.min_byte_delta or pkt_d >= self.min_pkt_delta:
+                        entry["last_active_ts"] = ts
+                else:
+                    entry["rx_bps"] = 0.0
+                    entry["rx_pps"] = 0.0
+
+                entry["last_bytes"] = cur_bytes
+                entry["last_packets"] = cur_pkts
+                entry["last_read_ts"] = ts
+                entry["last_seen_ts"] = ts
+
+            for k in list(self._entries.keys()):
+                if k not in seen_keys:
+                    if (ts - float(self._entries[k]["last_seen_ts"])) > self.stale_prune_seconds:
+                        del self._entries[k]
+                    else:
+                        self._entries[k]["rx_bps"] = 0.0
+                        self._entries[k]["rx_pps"] = 0.0
+
+            snapshot: Dict[str, Dict[str, Dict[str, Any]]] = {}
+            for (port_int, iface), entry in sorted(self._entries.items()):
+                last_active = float(entry["last_active_ts"])
+                is_live = (last_active > 0.0) and ((ts - last_active) <= self.active_window_seconds)
+                port_key = str(port_int)
+                if port_key not in snapshot:
+                    snapshot[port_key] = {}
+                snapshot[port_key][iface] = {
+                    "rx_bps": round(float(entry["rx_bps"]), 2),
+                    "rx_pps": round(float(entry["rx_pps"]), 2),
+                    "is_live": bool(is_live),
+                    "last_active_ts": last_active,
+                }
+            return snapshot
 
 
 class TrafficCollector:
